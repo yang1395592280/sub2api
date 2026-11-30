@@ -1,14 +1,28 @@
 package handler
 
 import (
+	"encoding/json"
 	"errors"
+	"net/http"
 	"strconv"
+	"strings"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
+	"github.com/gorilla/websocket"
 )
+
+var agentRemoteWSUpgrader = websocket.Upgrader{
+	ReadBufferSize:  8192,
+	WriteBufferSize: 8192,
+	CheckOrigin: func(r *http.Request) bool {
+		// Authentication is enforced strictly by JWT before upgrade.
+		return true
+	},
+}
 
 type LoomexAgentHandler struct {
 	agentService    *service.LoomexAgentService
@@ -186,4 +200,223 @@ func (h *LoomexAgentHandler) ListMyFeedbacks(c *gin.Context) {
 		"page":      page,
 		"page_size": pageSize,
 	})
+}
+
+// ── Phase 4: PC × Mobile Remote Sync & WebSocket Relay Hub ──
+
+func (h *LoomexAgentHandler) SyncPushSnapshot(c *gin.Context) {
+	subject, ok := middleware.GetAuthSubjectFromContext(c)
+	if !ok {
+		response.Unauthorized(c, "User not authenticated")
+		return
+	}
+	var snap service.RemoteDeviceSnapshot
+	if err := c.ShouldBindJSON(&snap); err != nil {
+		response.BadRequest(c, "Invalid snapshot payload")
+		return
+	}
+	if err := h.agentService.UpsertRemoteSnapshot(c.Request.Context(), subject.UserID, snap); err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	response.Success(c, gin.H{"ok": true})
+}
+
+func (h *LoomexAgentHandler) SyncListDevices(c *gin.Context) {
+	subject, ok := middleware.GetAuthSubjectFromContext(c)
+	if !ok {
+		response.Unauthorized(c, "User not authenticated")
+		return
+	}
+	devices, err := h.agentService.ListRemoteDevices(c.Request.Context(), subject.UserID)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, gin.H{"devices": devices})
+}
+
+func (h *LoomexAgentHandler) SyncDispatchCommand(c *gin.Context) {
+	subject, ok := middleware.GetAuthSubjectFromContext(c)
+	if !ok {
+		response.Unauthorized(c, "User not authenticated")
+		return
+	}
+	var cmd service.RemoteCommand
+	if err := c.ShouldBindJSON(&cmd); err != nil {
+		response.BadRequest(c, "Invalid command payload")
+		return
+	}
+	dispatched, err := h.agentService.DispatchRemoteCommand(c.Request.Context(), subject.UserID, cmd)
+	if err != nil {
+		if errors.Is(err, service.ErrRemoteApprovalAlreadyResolved) {
+			response.Error(c, http.StatusConflict, err.Error())
+			return
+		}
+		if errors.Is(err, service.ErrRemoteCommandInvalid) {
+			response.BadRequest(c, err.Error())
+			return
+		}
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, dispatched)
+}
+
+func (h *LoomexAgentHandler) SyncPollCommands(c *gin.Context) {
+	subject, ok := middleware.GetAuthSubjectFromContext(c)
+	if !ok {
+		response.Unauthorized(c, "User not authenticated")
+		return
+	}
+	deviceID := strings.TrimSpace(c.Query("device_id"))
+	cmds, err := h.agentService.PollRemoteCommands(c.Request.Context(), subject.UserID, deviceID)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, gin.H{"commands": cmds})
+}
+
+func (h *LoomexAgentHandler) SyncNotifyUIResolved(c *gin.Context) {
+	subject, ok := middleware.GetAuthSubjectFromContext(c)
+	if !ok {
+		response.Unauthorized(c, "User not authenticated")
+		return
+	}
+	var req struct {
+		DeviceID   string `json:"device_id"`
+		RequestID  string `json:"request_id"`
+		ResolvedBy string `json:"resolved_by"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "Invalid ui_resolved payload")
+		return
+	}
+	resolvedBy := strings.TrimSpace(req.ResolvedBy)
+	if resolvedBy == "" {
+		resolvedBy = "pc"
+	}
+	claimed := h.agentService.NotifyApprovalResolved(c.Request.Context(), subject.UserID, req.DeviceID, req.RequestID, resolvedBy)
+	response.Success(c, gin.H{"claimed": claimed})
+}
+
+func (h *LoomexAgentHandler) SyncWebSocket(c *gin.Context) {
+	subject, ok := middleware.GetAuthSubjectFromContext(c)
+	if !ok {
+		response.Unauthorized(c, "User not authenticated")
+		return
+	}
+	role := strings.ToLower(strings.TrimSpace(c.DefaultQuery("role", "mobile")))
+	if role != "pc" {
+		role = "mobile"
+	}
+	deviceID := strings.TrimSpace(c.Query("device_id"))
+
+	conn, err := agentRemoteWSUpgrader.Upgrade(c.Writer, c.Request, nil)
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+
+	client := h.agentService.RegisterWSClient(subject.UserID, role, deviceID)
+	defer h.agentService.UnregisterWSClient(client)
+
+	// Send initial devices snapshot right after mobile connects.
+	if role == "mobile" {
+		if devices, err := h.agentService.ListRemoteDevices(c.Request.Context(), subject.UserID); err == nil {
+			if raw, err := json.Marshal(map[string]any{
+				"type":    "initial_devices",
+				"devices": devices,
+			}); err == nil {
+				select {
+				case client.Send <- raw:
+				default:
+				}
+			}
+		}
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		pingTicker := time.NewTicker(30 * time.Second)
+		defer pingTicker.Stop()
+		for {
+			select {
+			case msg, ok := <-client.Send:
+				_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+				if !ok {
+					_ = conn.WriteMessage(websocket.CloseMessage, []byte{})
+					return
+				}
+				if err := conn.WriteMessage(websocket.TextMessage, msg); err != nil {
+					return
+				}
+			case <-pingTicker.C:
+				_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+				if err := conn.WriteMessage(websocket.PingMessage, nil); err != nil {
+					return
+				}
+			}
+		}
+	}()
+
+	conn.SetReadLimit(256 * 1024)
+	_ = conn.SetReadDeadline(time.Now().Add(90 * time.Second))
+	conn.SetPongHandler(func(string) error {
+		return conn.SetReadDeadline(time.Now().Add(90 * time.Second))
+	})
+
+	for {
+		_, data, err := conn.ReadMessage()
+		if err != nil {
+			break
+		}
+		_ = conn.SetReadDeadline(time.Now().Add(90 * time.Second))
+		var envelope struct {
+			Type       string                        `json:"type"`
+			Snapshot   *service.RemoteDeviceSnapshot `json:"snapshot,omitempty"`
+			Command    *service.RemoteCommand        `json:"command,omitempty"`
+			DeviceID   string                        `json:"device_id,omitempty"`
+			RequestID  string                        `json:"request_id,omitempty"`
+			ResolvedBy string                        `json:"resolved_by,omitempty"`
+		}
+		if json.Unmarshal(data, &envelope) != nil {
+			continue
+		}
+		switch envelope.Type {
+		case "ping":
+			if raw, err := json.Marshal(map[string]any{"type": "pong", "ts": time.Now().UnixMilli()}); err == nil {
+				select {
+				case client.Send <- raw:
+				default:
+				}
+			}
+		case "snapshot":
+			if role == "pc" && envelope.Snapshot != nil {
+				if envelope.Snapshot.DeviceID == "" {
+					envelope.Snapshot.DeviceID = deviceID
+				}
+				_ = h.agentService.UpsertRemoteSnapshot(c.Request.Context(), subject.UserID, *envelope.Snapshot)
+			}
+		case "ui_resolved":
+			if envelope.RequestID != "" {
+				devID := envelope.DeviceID
+				if devID == "" {
+					devID = deviceID
+				}
+				by := envelope.ResolvedBy
+				if by == "" {
+					by = role
+				}
+				h.agentService.NotifyApprovalResolved(c.Request.Context(), subject.UserID, devID, envelope.RequestID, by)
+			}
+		case "command":
+			if envelope.Command != nil {
+				_, _ = h.agentService.DispatchRemoteCommand(c.Request.Context(), subject.UserID, *envelope.Command)
+			}
+		}
+	}
+	<-done
 }

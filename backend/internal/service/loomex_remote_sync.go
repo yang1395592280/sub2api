@@ -1,0 +1,545 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	redisKeyRemoteSnapshotPrefix   = "loomex:agent:sync:snap:"
+	redisKeyRemoteCmdQueuePrefix   = "loomex:agent:sync:cmds:"
+	redisKeyRemoteUILockPrefix     = "loomex:agent:sync:ui_lock:"
+	remoteSnapshotTTL              = 5 * time.Minute
+	remoteCmdQueueTTL              = 2 * time.Minute
+	remoteUILockTTL                = 10 * time.Minute
+	remoteMaxSessionsPerSnapshot   = 25
+	remoteMaxTurnsPerSession       = 12
+	remoteMaxPendingCommandsPerDev = 30
+)
+
+var (
+	ErrRemoteApprovalAlreadyResolved = errors.New("该请求已在其他设备处理完成")
+	ErrRemoteCommandInvalid          = errors.New("无效的远程控制指令")
+)
+
+type RemoteTurnProcessItem struct {
+	Kind   string `json:"kind"`
+	Title  string `json:"title"`
+	Detail string `json:"detail,omitempty"`
+	Status string `json:"status,omitempty"`
+}
+
+type RemoteTurnSummary struct {
+	ID           string                  `json:"id"`
+	Role         string                  `json:"role"`
+	Content      string                  `json:"content"`
+	Status       string                  `json:"status,omitempty"`
+	Error        string                  `json:"error,omitempty"`
+	CreatedAt    int64                   `json:"created_at"`
+	ProcessItems []RemoteTurnProcessItem `json:"process_items,omitempty"`
+}
+
+type RemoteSessionSnapshot struct {
+	SessionID         string              `json:"session_id"`
+	Title             string              `json:"title"`
+	WorkspaceDir      string              `json:"workspace_dir,omitempty"`
+	Status            string              `json:"status"` // "idle" | "running" | "needs_approval" | "unread"
+	UpdatedAt         int64               `json:"updated_at"`
+	ActiveTurnPreview string              `json:"active_turn_preview,omitempty"`
+	Turns             []RemoteTurnSummary `json:"turns,omitempty"`
+}
+
+type RemotePendingApproval struct {
+	RequestID   string   `json:"request_id"`
+	SessionID   string   `json:"session_id"`
+	Method      string   `json:"method"` // "confirm" | "select" | "input" | "editor"
+	Title       string   `json:"title"`
+	Message     string   `json:"message,omitempty"`
+	Options     []string `json:"options,omitempty"`
+	Placeholder string   `json:"placeholder,omitempty"`
+	CreatedAt   int64    `json:"created_at"`
+}
+
+type RemoteDeviceSnapshot struct {
+	DeviceID         string                  `json:"device_id"`
+	DeviceName       string                  `json:"device_name,omitempty"`
+	OS               string                  `json:"os,omitempty"`
+	Arch             string                  `json:"arch,omitempty"`
+	AppVersion       string                  `json:"app_version,omitempty"`
+	Online           bool                    `json:"online"`
+	UpdatedAt        int64                   `json:"updated_at"`
+	ActiveSessionID  string                  `json:"active_session_id,omitempty"`
+	Sessions         []RemoteSessionSnapshot `json:"sessions"`
+	PendingApprovals []RemotePendingApproval `json:"pending_approvals"`
+}
+
+type RemoteCommand struct {
+	ID        string `json:"id"`
+	DeviceID  string `json:"device_id"`
+	SessionID string `json:"session_id,omitempty"`
+	Type      string `json:"type"` // "prompt" | "abort" | "resolve_ui"
+	Text      string `json:"text,omitempty"`
+	Mode      string `json:"mode,omitempty"` // "queue" | "steer"
+	RequestID string `json:"request_id,omitempty"`
+	Confirmed *bool  `json:"confirmed,omitempty"`
+	Value     string `json:"value,omitempty"`
+	Cancelled bool   `json:"cancelled,omitempty"`
+	CreatedAt int64  `json:"created_at"`
+}
+
+type RemoteWSClient struct {
+	ID       string
+	UserID   int64
+	Role     string // "pc" | "mobile"
+	DeviceID string
+	Send     chan []byte
+}
+
+type loomexRemoteSyncState struct {
+	mu           sync.RWMutex
+	clients      map[int64]map[string]*RemoteWSClient
+	memSnapshots map[string]RemoteDeviceSnapshot // key: userID:deviceID
+	memCommands  map[string][]RemoteCommand      // key: userID:deviceID
+	memUILocks   map[string]uiLockEntry          // key: userID:deviceID:requestID
+}
+
+type uiLockEntry struct {
+	ResolvedBy string
+	ExpiresAt  time.Time
+}
+
+func (s *LoomexAgentService) remote() *loomexRemoteSyncState {
+	s.remoteOnce.Do(func() {
+		s.remoteHub = &loomexRemoteSyncState{
+			clients:      make(map[int64]map[string]*RemoteWSClient),
+			memSnapshots: make(map[string]RemoteDeviceSnapshot),
+			memCommands:  make(map[string][]RemoteCommand),
+			memUILocks:   make(map[string]uiLockEntry),
+		}
+	})
+	return s.remoteHub
+}
+
+func (s *LoomexAgentService) RegisterWSClient(userID int64, role, deviceID string) *RemoteWSClient {
+	id, _ := randomHexBytes(12)
+	client := &RemoteWSClient{
+		ID:       id,
+		UserID:   userID,
+		Role:     strings.ToLower(strings.TrimSpace(role)),
+		DeviceID: strings.TrimSpace(deviceID),
+		Send:     make(chan []byte, 48),
+	}
+	if client.Role != "pc" {
+		client.Role = "mobile"
+	}
+	hub := s.remote()
+	hub.mu.Lock()
+	if hub.clients[userID] == nil {
+		hub.clients[userID] = make(map[string]*RemoteWSClient)
+	}
+	hub.clients[userID][client.ID] = client
+	hub.mu.Unlock()
+	return client
+}
+
+func (s *LoomexAgentService) UnregisterWSClient(client *RemoteWSClient) {
+	if client == nil {
+		return
+	}
+	hub := s.remote()
+	hub.mu.Lock()
+	if userClients, ok := hub.clients[client.UserID]; ok {
+		delete(userClients, client.ID)
+		if len(userClients) == 0 {
+			delete(hub.clients, client.UserID)
+		}
+	}
+	hub.mu.Unlock()
+	close(client.Send)
+}
+
+func (s *LoomexAgentService) broadcastWSEvent(userID int64, targetRole, targetDeviceID string, payload any) {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return
+	}
+	hub := s.remote()
+	hub.mu.RLock()
+	defer hub.mu.RUnlock()
+	userClients := hub.clients[userID]
+	for _, c := range userClients {
+		if targetRole != "" && c.Role != targetRole {
+			continue
+		}
+		if targetDeviceID != "" && c.DeviceID != targetDeviceID {
+			continue
+		}
+		select {
+		case c.Send <- raw:
+		default:
+			// Drop frame for slow client instead of blocking the hub.
+		}
+	}
+}
+
+func sanitizeSnapshot(in RemoteDeviceSnapshot) RemoteDeviceSnapshot {
+	in.DeviceID = strings.TrimSpace(in.DeviceID)
+	in.DeviceName = strings.TrimSpace(in.DeviceName)
+	in.Online = true
+	if in.UpdatedAt <= 0 {
+		in.UpdatedAt = time.Now().UnixMilli()
+	}
+	if len(in.Sessions) > remoteMaxSessionsPerSnapshot {
+		in.Sessions = in.Sessions[:remoteMaxSessionsPerSnapshot]
+	}
+	for i := range in.Sessions {
+		if len(in.Sessions[i].Turns) > remoteMaxTurnsPerSession {
+			start := len(in.Sessions[i].Turns) - remoteMaxTurnsPerSession
+			in.Sessions[i].Turns = in.Sessions[i].Turns[start:]
+		}
+		for j := range in.Sessions[i].Turns {
+			// Bound per-turn text payload to keep sync fast & lightweight.
+			if len(in.Sessions[i].Turns[j].Content) > 16000 {
+				in.Sessions[i].Turns[j].Content = in.Sessions[i].Turns[j].Content[:16000] + "\n…(内容过长已截断)"
+			}
+		}
+	}
+	if in.Sessions == nil {
+		in.Sessions = []RemoteSessionSnapshot{}
+	}
+	if in.PendingApprovals == nil {
+		in.PendingApprovals = []RemotePendingApproval{}
+	}
+	return in
+}
+
+func (s *LoomexAgentService) UpsertRemoteSnapshot(ctx context.Context, userID int64, snap RemoteDeviceSnapshot) error {
+	if userID <= 0 || strings.TrimSpace(snap.DeviceID) == "" {
+		return fmt.Errorf("device_id is required")
+	}
+	snap = sanitizeSnapshot(snap)
+	key := fmt.Sprintf("%d:%s", userID, snap.DeviceID)
+
+	// Filter out any approvals that were already atomically resolved on another device.
+	if len(snap.PendingApprovals) > 0 {
+		filtered := make([]RemotePendingApproval, 0, len(snap.PendingApprovals))
+		for _, p := range snap.PendingApprovals {
+			if !s.isApprovalResolved(ctx, userID, snap.DeviceID, p.RequestID) {
+				filtered = append(filtered, p)
+			}
+		}
+		snap.PendingApprovals = filtered
+	}
+
+	if s.redis != nil {
+		if raw, err := json.Marshal(snap); err == nil {
+			_ = s.redis.Set(ctx, redisKeyRemoteSnapshotPrefix+key, raw, remoteSnapshotTTL).Err()
+		}
+	} else {
+		hub := s.remote()
+		hub.mu.Lock()
+		hub.memSnapshots[key] = snap
+		hub.mu.Unlock()
+	}
+
+	s.broadcastWSEvent(userID, "mobile", "", map[string]any{
+		"type":     "snapshot_update",
+		"snapshot": snap,
+	})
+	return nil
+}
+
+func (s *LoomexAgentService) loadRemoteSnapshot(ctx context.Context, userID int64, deviceID string) (*RemoteDeviceSnapshot, bool) {
+	key := fmt.Sprintf("%d:%s", userID, deviceID)
+	if s.redis != nil {
+		raw, err := s.redis.Get(ctx, redisKeyRemoteSnapshotPrefix+key).Bytes()
+		if err != nil {
+			return nil, false
+		}
+		var snap RemoteDeviceSnapshot
+		if err := json.Unmarshal(raw, &snap); err != nil {
+			return nil, false
+		}
+		return &snap, true
+	}
+	hub := s.remote()
+	hub.mu.RLock()
+	snap, ok := hub.memSnapshots[key]
+	hub.mu.RUnlock()
+	if !ok {
+		return nil, false
+	}
+	return &snap, true
+}
+
+func (s *LoomexAgentService) ListRemoteDevices(ctx context.Context, userID int64) ([]RemoteDeviceSnapshot, error) {
+	registered, err := s.ListUserDevices(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+
+	byID := make(map[string]*RemoteDeviceSnapshot, len(registered))
+	for _, dev := range registered {
+		entry := &RemoteDeviceSnapshot{
+			DeviceID:         dev.DeviceID,
+			DeviceName:       dev.DeviceName,
+			OS:               dev.OS,
+			Arch:             dev.Arch,
+			AppVersion:       dev.AppVersion,
+			Online:           dev.Online,
+			UpdatedAt:        dev.LastSeenAt.UnixMilli(),
+			Sessions:         []RemoteSessionSnapshot{},
+			PendingApprovals: []RemotePendingApproval{},
+		}
+		if snap, ok := s.loadRemoteSnapshot(ctx, userID, dev.DeviceID); ok {
+			entry.Sessions = snap.Sessions
+			entry.PendingApprovals = snap.PendingApprovals
+			entry.ActiveSessionID = snap.ActiveSessionID
+			if snap.UpdatedAt > entry.UpdatedAt {
+				entry.UpdatedAt = snap.UpdatedAt
+			}
+			// Treat device as online if a fresh snapshot arrived within 90s even if heartbeat lagged.
+			if time.Since(time.UnixMilli(snap.UpdatedAt)) <= 90*time.Second {
+				entry.Online = true
+			}
+		}
+		byID[dev.DeviceID] = entry
+	}
+
+	// Include in-memory snapshots for unit tests / devices without DB rows yet.
+	if s.redis == nil {
+		hub := s.remote()
+		hub.mu.RLock()
+		prefix := fmt.Sprintf("%d:", userID)
+		for k, snap := range hub.memSnapshots {
+			if !strings.HasPrefix(k, prefix) {
+				continue
+			}
+			if _, exists := byID[snap.DeviceID]; !exists {
+				copied := snap
+				byID[snap.DeviceID] = &copied
+			}
+		}
+		hub.mu.RUnlock()
+	}
+
+	out := make([]RemoteDeviceSnapshot, 0, len(byID))
+	for _, v := range byID {
+		out = append(out, *v)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Online != out[j].Online {
+			return out[i].Online
+		}
+		return out[i].UpdatedAt > out[j].UpdatedAt
+	})
+	return out, nil
+}
+
+// ClaimApprovalResolution enforces cross-device atomic mutex on a pending UI request_id.
+func (s *LoomexAgentService) ClaimApprovalResolution(ctx context.Context, userID int64, deviceID, requestID, resolvedBy string) (bool, string) {
+	deviceID = strings.TrimSpace(deviceID)
+	requestID = strings.TrimSpace(requestID)
+	if deviceID == "" || requestID == "" {
+		return false, ""
+	}
+	if strings.TrimSpace(resolvedBy) == "" {
+		resolvedBy = "unknown"
+	}
+	key := fmt.Sprintf("%d:%s:%s", userID, deviceID, requestID)
+	if s.redis != nil {
+		ok, err := s.redis.SetNX(ctx, redisKeyRemoteUILockPrefix+key, resolvedBy, remoteUILockTTL).Result()
+		if err != nil {
+			return false, ""
+		}
+		if ok {
+			return true, ""
+		}
+		winner, _ := s.redis.Get(ctx, redisKeyRemoteUILockPrefix+key).Result()
+		return false, winner
+	}
+
+	hub := s.remote()
+	hub.mu.Lock()
+	defer hub.mu.Unlock()
+	now := time.Now()
+	for k, e := range hub.memUILocks {
+		if e.ExpiresAt.Before(now) {
+			delete(hub.memUILocks, k)
+		}
+	}
+	if existing, exists := hub.memUILocks[key]; exists && existing.ExpiresAt.After(now) {
+		return false, existing.ResolvedBy
+	}
+	hub.memUILocks[key] = uiLockEntry{
+		ResolvedBy: resolvedBy,
+		ExpiresAt:  now.Add(remoteUILockTTL),
+	}
+	return true, ""
+}
+
+func (s *LoomexAgentService) isApprovalResolved(ctx context.Context, userID int64, deviceID, requestID string) bool {
+	key := fmt.Sprintf("%d:%s:%s", userID, strings.TrimSpace(deviceID), strings.TrimSpace(requestID))
+	if s.redis != nil {
+		n, err := s.redis.Exists(ctx, redisKeyRemoteUILockPrefix+key).Result()
+		return err == nil && n > 0
+	}
+	hub := s.remote()
+	hub.mu.RLock()
+	e, ok := hub.memUILocks[key]
+	hub.mu.RUnlock()
+	return ok && e.ExpiresAt.After(time.Now())
+}
+
+func (s *LoomexAgentService) removePendingApprovalFromSnapshot(ctx context.Context, userID int64, deviceID, requestID string) {
+	snap, ok := s.loadRemoteSnapshot(ctx, userID, deviceID)
+	if !ok || snap == nil || len(snap.PendingApprovals) == 0 {
+		return
+	}
+	next := make([]RemotePendingApproval, 0, len(snap.PendingApprovals))
+	for _, item := range snap.PendingApprovals {
+		if item.RequestID != requestID {
+			next = append(next, item)
+		}
+	}
+	if len(next) == len(snap.PendingApprovals) {
+		return
+	}
+	snap.PendingApprovals = next
+	key := fmt.Sprintf("%d:%s", userID, deviceID)
+	if s.redis != nil {
+		if raw, err := json.Marshal(snap); err == nil {
+			_ = s.redis.Set(ctx, redisKeyRemoteSnapshotPrefix+key, raw, remoteSnapshotTTL).Err()
+		}
+	} else {
+		hub := s.remote()
+		hub.mu.Lock()
+		hub.memSnapshots[key] = *snap
+		hub.mu.Unlock()
+	}
+}
+
+func (s *LoomexAgentService) NotifyApprovalResolved(ctx context.Context, userID int64, deviceID, requestID, resolvedBy string) bool {
+	claimed, _ := s.ClaimApprovalResolution(ctx, userID, deviceID, requestID, resolvedBy)
+	s.removePendingApprovalFromSnapshot(ctx, userID, deviceID, requestID)
+	s.broadcastWSEvent(userID, "", "", map[string]any{
+		"type":        "ui_resolved",
+		"device_id":   strings.TrimSpace(deviceID),
+		"request_id":  strings.TrimSpace(requestID),
+		"resolved_by": resolvedBy,
+	})
+	return claimed
+}
+
+func (s *LoomexAgentService) DispatchRemoteCommand(ctx context.Context, userID int64, cmd RemoteCommand) (*RemoteCommand, error) {
+	cmd.DeviceID = strings.TrimSpace(cmd.DeviceID)
+	cmd.SessionID = strings.TrimSpace(cmd.SessionID)
+	cmd.Type = strings.ToLower(strings.TrimSpace(cmd.Type))
+	if cmd.DeviceID == "" {
+		return nil, fmt.Errorf("%w: device_id is required", ErrRemoteCommandInvalid)
+	}
+	switch cmd.Type {
+	case "prompt":
+		cmd.Text = strings.TrimSpace(cmd.Text)
+		if cmd.Text == "" {
+			return nil, fmt.Errorf("%w: prompt text is empty", ErrRemoteCommandInvalid)
+		}
+		if cmd.Mode != "steer" {
+			cmd.Mode = "queue"
+		}
+	case "abort":
+		// session_id optional (defaults to active session on PC)
+	case "resolve_ui":
+		cmd.RequestID = strings.TrimSpace(cmd.RequestID)
+		if cmd.RequestID == "" {
+			return nil, fmt.Errorf("%w: request_id is required", ErrRemoteCommandInvalid)
+		}
+		claimed, _ := s.ClaimApprovalResolution(ctx, userID, cmd.DeviceID, cmd.RequestID, "mobile")
+		if !claimed {
+			return nil, ErrRemoteApprovalAlreadyResolved
+		}
+		s.removePendingApprovalFromSnapshot(ctx, userID, cmd.DeviceID, cmd.RequestID)
+		s.broadcastWSEvent(userID, "", "", map[string]any{
+			"type":        "ui_resolved",
+			"device_id":   cmd.DeviceID,
+			"request_id":  cmd.RequestID,
+			"resolved_by": "mobile",
+		})
+	default:
+		return nil, fmt.Errorf("%w: unsupported command type %q", ErrRemoteCommandInvalid, cmd.Type)
+	}
+
+	cmdID, _ := randomHexBytes(12)
+	cmd.ID = "cmd_" + cmdID
+	cmd.CreatedAt = time.Now().UnixMilli()
+
+	// Store in command queue for reliable delivery (HTTP poll fallback / reconnect recovery).
+	qKey := fmt.Sprintf("%d:%s", userID, cmd.DeviceID)
+	if s.redis != nil {
+		if raw, err := json.Marshal(cmd); err == nil {
+			redisKey := redisKeyRemoteCmdQueuePrefix + qKey
+			_ = s.redis.RPush(ctx, redisKey, raw).Err()
+			_ = s.redis.LTrim(ctx, redisKey, -remoteMaxPendingCommandsPerDev, -1).Err()
+			_ = s.redis.Expire(ctx, redisKey, remoteCmdQueueTTL).Err()
+		}
+	} else {
+		hub := s.remote()
+		hub.mu.Lock()
+		list := append(hub.memCommands[qKey], cmd)
+		if len(list) > remoteMaxPendingCommandsPerDev {
+			list = list[len(list)-remoteMaxPendingCommandsPerDev:]
+		}
+		hub.memCommands[qKey] = list
+		hub.mu.Unlock()
+	}
+
+	// Push immediately to connected PC WebSocket if online.
+	s.broadcastWSEvent(userID, "pc", cmd.DeviceID, map[string]any{
+		"type":    "command",
+		"command": cmd,
+	})
+
+	return &cmd, nil
+}
+
+func (s *LoomexAgentService) PollRemoteCommands(ctx context.Context, userID int64, deviceID string) ([]RemoteCommand, error) {
+	deviceID = strings.TrimSpace(deviceID)
+	if deviceID == "" {
+		return []RemoteCommand{}, nil
+	}
+	qKey := fmt.Sprintf("%d:%s", userID, deviceID)
+	if s.redis != nil {
+		redisKey := redisKeyRemoteCmdQueuePrefix + qKey
+		pipe := s.redis.TxPipeline()
+		lrange := pipe.LRange(ctx, redisKey, 0, -1)
+		pipe.Del(ctx, redisKey)
+		if _, err := pipe.Exec(ctx); err != nil {
+			return []RemoteCommand{}, nil
+		}
+		rawList := lrange.Val()
+		out := make([]RemoteCommand, 0, len(rawList))
+		for _, raw := range rawList {
+			var c RemoteCommand
+			if err := json.Unmarshal([]byte(raw), &c); err == nil {
+				out = append(out, c)
+			}
+		}
+		return out, nil
+	}
+
+	hub := s.remote()
+	hub.mu.Lock()
+	items := hub.memCommands[qKey]
+	delete(hub.memCommands, qKey)
+	hub.mu.Unlock()
+	if items == nil {
+		return []RemoteCommand{}, nil
+	}
+	return items, nil
+}

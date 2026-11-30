@@ -177,6 +177,9 @@ type LoomexAgentService struct {
 	memOnline     map[string]*LoomexAgentOnlineDevice
 	memUserTokens map[int64][]string
 	memNonces     map[string]time.Time
+
+	remoteOnce sync.Once
+	remoteHub  *loomexRemoteSyncState
 }
 
 func NewLoomexAgentService(repo LoomexAgentRepository, settingRepo SettingRepository, redisClient *redis.Client) *LoomexAgentService {

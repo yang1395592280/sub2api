@@ -129,3 +129,77 @@ func TestLoomexAgentService_SessionDiscountAntiCheatAndOnlineStats(t *testing.T)
 	require.NoError(t, err)
 	require.Equal(t, 0, statsAfter.OnlineDevices)
 }
+
+func TestLoomexAgentService_RemoteSyncAndApprovalMutex(t *testing.T) {
+	ctx := context.Background()
+	svc := NewLoomexAgentService(nil, nil, nil)
+
+	// Push PC device snapshot with an active session and a pending approval.
+	err := svc.UpsertRemoteSnapshot(ctx, 7, RemoteDeviceSnapshot{
+		DeviceID:   "pc-office-1",
+		DeviceName: "公司 MacBook",
+		OS:         "darwin",
+		Arch:       "arm64",
+		AppVersion: "0.1.7",
+		Sessions: []RemoteSessionSnapshot{
+			{
+				SessionID: "sess-1",
+				Title:     "修复登录接口",
+				Status:    "needs_approval",
+				UpdatedAt: time.Now().UnixMilli(),
+			},
+		},
+		PendingApprovals: []RemotePendingApproval{
+			{
+				RequestID: "req-bash-99",
+				SessionID: "sess-1",
+				Method:    "confirm",
+				Title:     "执行命令确认",
+				Message:   "rm -rf dist",
+			},
+		},
+	})
+	require.NoError(t, err)
+
+	devices, err := svc.ListRemoteDevices(ctx, 7)
+	require.NoError(t, err)
+	require.Len(t, devices, 1)
+	require.Len(t, devices[0].PendingApprovals, 1)
+
+	// Mobile resolves the pending approval first -> succeeds and queues command for PC.
+	yes := true
+	cmd, err := svc.DispatchRemoteCommand(ctx, 7, RemoteCommand{
+		DeviceID:  "pc-office-1",
+		SessionID: "sess-1",
+		Type:      "resolve_ui",
+		RequestID: "req-bash-99",
+		Confirmed: &yes,
+	})
+	require.NoError(t, err)
+	require.NotEmpty(t, cmd.ID)
+
+	// Second attempt on the same request_id must be rejected by atomic mutex.
+	_, err = svc.DispatchRemoteCommand(ctx, 7, RemoteCommand{
+		DeviceID:  "pc-office-1",
+		SessionID: "sess-1",
+		Type:      "resolve_ui",
+		RequestID: "req-bash-99",
+		Confirmed: &yes,
+	})
+	require.ErrorIs(t, err, ErrRemoteApprovalAlreadyResolved)
+
+	// Pending approval is removed from snapshot immediately.
+	devicesAfter, err := svc.ListRemoteDevices(ctx, 7)
+	require.NoError(t, err)
+	require.Empty(t, devicesAfter[0].PendingApprovals)
+
+	// PC polls queued command once and drains it.
+	polled, err := svc.PollRemoteCommands(ctx, 7, "pc-office-1")
+	require.NoError(t, err)
+	require.Len(t, polled, 1)
+	require.Equal(t, "resolve_ui", polled[0].Type)
+
+	polledAgain, err := svc.PollRemoteCommands(ctx, 7, "pc-office-1")
+	require.NoError(t, err)
+	require.Empty(t, polledAgain)
+}

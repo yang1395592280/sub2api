@@ -18,6 +18,23 @@ func RegisterUserRoutes(
 	settingService *service.SettingService,
 	panelRateLimiter *middleware.PanelRateLimiter,
 ) {
+	// WebSocket endpoint for PC × Mobile Loomex Agent real-time sync.
+	// Browser WebSocket API cannot set Authorization header directly, so bridge ?token=... into Bearer before jwtAuth.
+	if h.LoomexAgent != nil {
+		wsGroup := v1.Group("/agent")
+		wsGroup.Use(func(c *gin.Context) {
+			if c.GetHeader("Authorization") == "" {
+				if tok := c.Query("token"); tok != "" {
+					c.Request.Header.Set("Authorization", "Bearer "+tok)
+				}
+			}
+			c.Next()
+		})
+		wsGroup.Use(gin.HandlerFunc(jwtAuth))
+		wsGroup.Use(middleware.BackendModeUserGuard(settingService))
+		wsGroup.GET("/ws", h.LoomexAgent.SyncWebSocket)
+	}
+
 	authenticated := v1.Group("")
 	authenticated.Use(gin.HandlerFunc(jwtAuth))
 	authenticated.Use(middleware.BackendModeUserGuard(settingService))
@@ -45,6 +62,11 @@ func RegisterUserRoutes(
 					agent.GET("/devices", h.LoomexAgent.ListDevices)
 					agent.PATCH("/devices/:device_id", h.LoomexAgent.RenameDevice)
 					agent.DELETE("/devices/:device_id", h.LoomexAgent.DeleteDevice)
+					agent.POST("/sync/snapshot", h.LoomexAgent.SyncPushSnapshot)
+					agent.GET("/sync/devices", h.LoomexAgent.SyncListDevices)
+					agent.POST("/sync/commands", h.LoomexAgent.SyncDispatchCommand)
+					agent.GET("/sync/commands/poll", h.LoomexAgent.SyncPollCommands)
+					agent.POST("/sync/ui-resolved", h.LoomexAgent.SyncNotifyUIResolved)
 				}
 				feedback := authenticated.Group("/feedback")
 				{
