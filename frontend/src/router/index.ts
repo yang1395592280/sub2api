@@ -275,6 +275,16 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/agent-remote',
+    name: 'AgentRemote',
+    component: () => import('@/views/user/AgentRemoteView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: false,
+      title: 'Agent 远程控制台'
+    }
+  },
+  {
     path: '/available-channels',
     name: 'UserAvailableChannels',
     component: () => import('@/views/user/AvailableChannelsView.vue'),
