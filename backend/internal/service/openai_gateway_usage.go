@@ -343,6 +343,16 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		billingType = BillingTypeSubscription
 	}
 
+	// 官方 Loomex Agent 专属折扣（仅余额按量扣费生效，订阅额度不打折）
+	if !isSubscriptionBilling && cost != nil && cost.ActualCost > 0 {
+		if agentDiscount, ok := LoomexAgentDiscountFromContext(ctx); ok {
+			cost.ActualCost = QuantizeUsageBillingAmount(cost.ActualCost * agentDiscount)
+			multiplier *= agentDiscount
+			imageMultiplier *= agentDiscount
+			videoMultiplier *= agentDiscount
+		}
+	}
+
 	// Create usage log
 	durationMs := int(result.Duration.Milliseconds())
 	accountRateMultiplier := account.BillingRateMultiplier()

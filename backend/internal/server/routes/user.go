@@ -36,6 +36,22 @@ func RegisterUserRoutes(
 				user.POST("/checkin", panelRateLimiter.Heavy(), h.Checkin.Claim)
 				user.POST("/checkin/lucky-bonus", panelRateLimiter.Heavy(), h.Checkin.Bonus)
 			}
+			if h.LoomexAgent != nil {
+				agent := authenticated.Group("/agent")
+				{
+					agent.POST("/session/register", h.LoomexAgent.RegisterSession)
+					agent.POST("/heartbeat", h.LoomexAgent.Heartbeat)
+					agent.POST("/offline", h.LoomexAgent.Offline)
+					agent.GET("/devices", h.LoomexAgent.ListDevices)
+					agent.PATCH("/devices/:device_id", h.LoomexAgent.RenameDevice)
+					agent.DELETE("/devices/:device_id", h.LoomexAgent.DeleteDevice)
+				}
+				feedback := authenticated.Group("/feedback")
+				{
+					feedback.POST("", panelRateLimiter.Heavy(), h.LoomexAgent.SubmitFeedback)
+					feedback.GET("", h.LoomexAgent.ListMyFeedbacks)
+				}
+			}
 			if h.MCPOAuth != nil {
 				user.GET("/mcp/config", h.MCPOAuth.ConnectionConfig)
 				user.GET("/mcp/grants", h.MCPOAuth.ListGrants)

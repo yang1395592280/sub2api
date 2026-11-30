@@ -49,6 +49,7 @@ type AdminHandlers struct {
 	AuditLog               *admin.AuditLogHandler
 	SizeBet                *admin.SizeBetHandler
 	GameCenter             *admin.GameCenterHandler
+	LoomexAgent            *admin.LoomexAgentHandler
 }
 
 // Handlers contains all HTTP handlers
@@ -79,6 +80,7 @@ type Handlers struct {
 	ZenxiangLiyu     *ZenxiangLiyuHandler
 	SizeBet          *SizeBetHandler
 	GameCenter       *GameCenterHandler
+	LoomexAgent      *LoomexAgentHandler
 }
 
 // BuildInfo contains build-time information

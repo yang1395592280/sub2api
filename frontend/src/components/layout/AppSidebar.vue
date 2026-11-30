@@ -957,6 +957,7 @@ const adminNavItems = computed((): NavItem[] => {
       ],
     },
     { path: '/admin/usage', label: t('nav.usage'), icon: ChartIcon },
+    { path: '/admin/loomex-agent', label: 'Loomex Agent', icon: SparklesIcon, hideInSimpleMode: true },
     { path: '/admin/checkins', label: t('wallet.adminTitle'), icon: SparklesIcon, hideInSimpleMode: true },
     { path: '/admin/zenxiang-liyu', label: t('nav.zenxiangLiyuOps'), icon: SparklesIcon, hideInSimpleMode: true },
     { path: '/admin/game-center', label: t('nav.gameCenterAdmin'), icon: DiceIcon, hideInSimpleMode: true },

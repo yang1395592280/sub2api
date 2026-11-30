@@ -1027,6 +1027,8 @@ func ProvideCheckinService(repo CheckinRepository, settings SettingRepository, i
 var ProviderSet = wire.NewSet(
 	NewUserDailyStatsService,
 	ProvideCheckinService,
+	NewLoomexAgentService,
+	NewFeedbackService,
 	NewSizeBetService,
 	NewSizeBetAdminService,
 	NewGameCenterService,

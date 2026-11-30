@@ -81,4 +81,7 @@ const (
 
 	// ClaudeCodeVersion stores the extracted Claude Code version from User-Agent (e.g. "2.1.22")
 	ClaudeCodeVersion Key = "ctx_claude_code_version"
+
+	// LoomexAgentDiscountMultiplier 保存通过防作弊验签后的官方 Loomex Agent 折扣倍率（仅对余额按量计费生效）。
+	LoomexAgentDiscountMultiplier Key = "ctx_loomex_agent_discount_multiplier"
 )

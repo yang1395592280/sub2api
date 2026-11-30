@@ -1,0 +1,447 @@
+<template>
+  <AppLayout>
+    <div class="space-y-6">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 class="text-2xl font-bold">Loomex Agent 运营中心</h1>
+          <p class="mt-1 text-sm text-gray-500">实时在线设备监控、客户端专属 8 折活动开关与用户意见反馈管理</p>
+        </div>
+        <div class="flex items-center gap-2">
+          <button
+            class="btn"
+            :class="activeTab === 'online' ? 'btn-primary' : 'btn-secondary'"
+            @click="activeTab = 'online'"
+          >
+            在线与 8 折配置
+          </button>
+          <button
+            class="btn"
+            :class="activeTab === 'feedback' ? 'btn-primary' : 'btn-secondary'"
+            @click="switchToFeedback"
+          >
+            意见反馈 ({{ feedbackTotal }})
+          </button>
+          <button class="btn btn-secondary" :disabled="busy" @click="refreshAll">
+            刷新
+          </button>
+        </div>
+      </div>
+
+      <!-- Tab 1: Online Stats & Discount Settings -->
+      <template v-if="activeTab === 'online'">
+        <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div class="card p-5">
+            <div class="text-xs text-gray-500">当前在线用户数</div>
+            <div class="mt-2 text-3xl font-bold text-emerald-600">{{ stats?.online_users ?? 0 }}</div>
+          </div>
+          <div class="card p-5">
+            <div class="text-xs text-gray-500">当前在线设备数</div>
+            <div class="mt-2 text-3xl font-bold">{{ stats?.online_devices ?? 0 }}</div>
+          </div>
+          <div class="card p-5">
+            <div class="text-xs text-gray-500">Agent 余额折扣活动</div>
+            <div class="mt-2 flex items-baseline gap-2">
+              <span class="text-2xl font-bold" :class="settings.discount_enabled ? 'text-primary-600' : 'text-gray-400'">
+                {{ settings.discount_enabled ? `${(settings.discount_multiplier * 10).toFixed(1)} 折` : '已关闭' }}
+              </span>
+              <span class="text-xs text-gray-500">倍率 {{ settings.discount_multiplier }}</span>
+            </div>
+          </div>
+          <div class="card p-5">
+            <div class="text-xs text-gray-500">单账号并发设备上限</div>
+            <div class="mt-2 text-3xl font-bold">{{ settings.max_devices_per_user }}</div>
+          </div>
+        </div>
+
+        <div class="grid gap-4 lg:grid-cols-2">
+          <section class="card space-y-3 p-5">
+            <h2 class="font-semibold">系统平台分布</h2>
+            <div v-if="platformEntries.length === 0" class="text-sm text-gray-400">暂无在线设备</div>
+            <div v-else class="flex flex-wrap gap-2">
+              <span
+                v-for="[os, count] in platformEntries"
+                :key="os"
+                class="rounded-full bg-gray-100 px-3 py-1 text-xs font-medium dark:bg-dark-700"
+              >
+                {{ os }}：{{ count }}
+              </span>
+            </div>
+          </section>
+          <section class="card space-y-3 p-5">
+            <h2 class="font-semibold">客户端版本分布</h2>
+            <div v-if="versionEntries.length === 0" class="text-sm text-gray-400">暂无在线设备</div>
+            <div v-else class="flex flex-wrap gap-2">
+              <span
+                v-for="[ver, count] in versionEntries"
+                :key="ver"
+                class="rounded-full bg-gray-100 px-3 py-1 text-xs font-medium dark:bg-dark-700"
+              >
+                v{{ ver }}：{{ count }}
+              </span>
+            </div>
+          </section>
+        </div>
+
+        <form class="card space-y-4 p-5" @submit.prevent="saveSettings">
+          <div class="flex items-center justify-between">
+            <h2 class="font-semibold">Agent 专属折扣与防作弊设置</h2>
+            <span class="text-xs text-gray-500">仅对余额按量扣费生效，订阅额度不打折</span>
+          </div>
+          <label class="flex items-center gap-2 text-sm">
+            <input v-model="settings.discount_enabled" type="checkbox" />
+            开启官方 Loomex Agent 余额扣费专属折扣（需通过客户端设备心跳与 HMAC 签名校验）
+          </label>
+          <div class="grid gap-4 sm:grid-cols-3">
+            <label class="block text-sm">
+              折扣倍率（0.1 ~ 1.0，0.8 即 8 折）
+              <input
+                v-model.number="settings.discount_multiplier"
+                class="input mt-1"
+                type="number"
+                min="0.1"
+                max="1"
+                step="0.05"
+                required
+              />
+            </label>
+            <label class="block text-sm">
+              单账号同时在线设备上限
+              <input
+                v-model.number="settings.max_devices_per_user"
+                class="input mt-1"
+                type="number"
+                min="1"
+                max="50"
+                step="1"
+                required
+              />
+            </label>
+            <label class="block text-sm">
+              在线心跳超时时间（秒）
+              <input
+                v-model.number="settings.online_ttl_seconds"
+                class="input mt-1"
+                type="number"
+                min="30"
+                max="600"
+                step="10"
+                required
+              />
+            </label>
+          </div>
+          <div class="flex items-center gap-3">
+            <button class="btn btn-primary" :disabled="savingSettings">
+              {{ savingSettings ? '保存中...' : '保存配置' }}
+            </button>
+            <span v-if="saveMessage" class="text-xs text-emerald-600">{{ saveMessage }}</span>
+          </div>
+        </form>
+
+        <section class="card space-y-4 p-5">
+          <h2 class="font-semibold">当前在线设备列表</h2>
+          <div class="overflow-x-auto">
+            <table class="w-full text-left text-sm">
+              <thead>
+                <tr class="text-xs text-gray-500">
+                  <th class="p-2">用户</th>
+                  <th class="p-2">设备名 / ID</th>
+                  <th class="p-2">系统 / 架构</th>
+                  <th class="p-2">版本</th>
+                  <th class="p-2">IP</th>
+                  <th class="p-2">最近心跳</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-if="!stats || stats.devices.length === 0">
+                  <td colspan="6" class="p-6 text-center text-gray-400">当前无在线 Loomex Agent 设备</td>
+                </tr>
+                <tr v-for="d in stats?.devices || []" :key="`${d.user_id}:${d.device_id}`" class="border-t dark:border-dark-600">
+                  <td class="p-2">
+                    <div class="font-medium">{{ d.user_email || `User #${d.user_id}` }}</div>
+                    <div class="text-xs text-gray-400">ID: {{ d.user_id }}</div>
+                  </td>
+                  <td class="p-2">
+                    <div>{{ d.device_name || '-' }}</div>
+                    <div class="font-mono text-xs text-gray-400">{{ d.device_id }}</div>
+                  </td>
+                  <td class="p-2">{{ d.os }} / {{ d.arch }}</td>
+                  <td class="p-2">{{ d.app_version || '-' }}</td>
+                  <td class="p-2 font-mono text-xs">{{ d.ip || '-' }}</td>
+                  <td class="p-2 text-xs text-gray-500">{{ formatTime(d.last_seen_at) }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </template>
+
+      <!-- Tab 2: User Feedbacks -->
+      <template v-else>
+        <section class="card space-y-4 p-5">
+          <div class="flex flex-wrap items-center gap-3">
+            <select v-model="feedbackFilter.status" class="input w-36" @change="loadFeedbacks(1)">
+              <option value="">全部状态</option>
+              <option value="pending">待处理</option>
+              <option value="reviewing">处理中</option>
+              <option value="resolved">已解决</option>
+              <option value="closed">已关闭</option>
+            </select>
+            <select v-model="feedbackFilter.category" class="input w-36" @change="loadFeedbacks(1)">
+              <option value="">全部分类</option>
+              <option value="bug">问题 Bug</option>
+              <option value="suggestion">功能建议</option>
+              <option value="billing">计费与优惠</option>
+              <option value="other">其他</option>
+            </select>
+            <input
+              v-model="feedbackFilter.keyword"
+              class="input min-w-[220px] flex-1"
+              placeholder="搜索反馈内容或用户邮箱..."
+              @keyup.enter="loadFeedbacks(1)"
+            />
+            <button class="btn btn-primary" :disabled="busy" @click="loadFeedbacks(1)">查询</button>
+          </div>
+
+          <div class="space-y-3">
+            <div v-if="feedbacks.length === 0" class="py-10 text-center text-sm text-gray-400">
+              暂无符合条件的意见反馈
+            </div>
+            <div
+              v-for="item in feedbacks"
+              :key="item.id"
+              class="rounded-xl border border-gray-200 p-4 dark:border-dark-600"
+            >
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="flex flex-wrap items-center gap-2 text-xs">
+                  <span class="font-semibold text-gray-900 dark:text-white">
+                    #{{ item.id }} · {{ item.user_email || item.username || `用户 ${item.user_id}` }}
+                  </span>
+                  <span class="rounded bg-gray-100 px-2 py-0.5 dark:bg-dark-700">{{ categoryLabel(item.category) }}</span>
+                  <span class="rounded px-2 py-0.5 font-medium" :class="statusClass(item.status)">
+                    {{ statusLabel(item.status) }}
+                  </span>
+                  <span v-if="item.app_version" class="text-gray-400">v{{ item.app_version }}</span>
+                  <span v-if="item.os_info" class="text-gray-400">{{ item.os_info }}</span>
+                </div>
+                <div class="text-xs text-gray-400">{{ formatTime(item.created_at) }}</div>
+              </div>
+
+              <p class="mt-2 whitespace-pre-wrap text-sm text-gray-800 dark:text-gray-200">{{ item.content }}</p>
+
+              <div v-if="item.admin_reply && editingId !== item.id" class="mt-3 rounded-lg bg-emerald-50/70 p-3 text-xs text-emerald-900 dark:bg-emerald-900/20 dark:text-emerald-200">
+                <div class="font-semibold">管理员回复（{{ formatTime(item.replied_at || item.updated_at) }}）：</div>
+                <div class="mt-1 whitespace-pre-wrap">{{ item.admin_reply }}</div>
+              </div>
+
+              <div v-if="editingId === item.id" class="mt-3 space-y-2 border-t pt-3 dark:border-dark-600">
+                <div class="flex items-center gap-3">
+                  <label class="text-xs text-gray-500">处理状态</label>
+                  <select v-model="replyForm.status" class="input w-36">
+                    <option value="pending">待处理</option>
+                    <option value="reviewing">处理中</option>
+                    <option value="resolved">已解决</option>
+                    <option value="closed">已关闭</option>
+                  </select>
+                </div>
+                <textarea
+                  v-model="replyForm.admin_reply"
+                  class="input w-full"
+                  rows="3"
+                  placeholder="输入给用户的官方回复（用户在客户端可见）..."
+                />
+                <div class="flex items-center gap-2">
+                  <button class="btn btn-primary" :disabled="savingReply" @click="submitReply(item.id)">
+                    {{ savingReply ? '提交中...' : '保存回复' }}
+                  </button>
+                  <button class="btn btn-secondary" @click="editingId = null">取消</button>
+                </div>
+              </div>
+
+              <div v-else class="mt-3 flex justify-end">
+                <button class="btn btn-secondary text-xs" @click="openReply(item)">
+                  {{ item.admin_reply ? '修改回复 / 状态' : '回复 / 处理' }}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div class="flex items-center justify-between pt-2 text-sm">
+            <span class="text-xs text-gray-500">共 {{ feedbackTotal }} 条反馈</span>
+            <div class="flex items-center gap-2">
+              <button class="btn btn-secondary" :disabled="feedbackPage <= 1 || busy" @click="loadFeedbacks(feedbackPage - 1)">上一页</button>
+              <span>{{ feedbackPage }} / {{ Math.max(1, Math.ceil(feedbackTotal / 20)) }}</span>
+              <button class="btn btn-secondary" :disabled="feedbackPage * 20 >= feedbackTotal || busy" @click="loadFeedbacks(feedbackPage + 1)">下一页</button>
+            </div>
+          </div>
+        </section>
+      </template>
+    </div>
+  </AppLayout>
+</template>
+
+<script setup lang="ts">
+import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import AppLayout from '@/components/layout/AppLayout.vue'
+import {
+  loomexAgentAPI,
+  type LoomexAgentOnlineStats,
+  type LoomexAgentSettings,
+  type UserFeedbackItem
+} from '@/api/loomexAgent'
+
+const activeTab = ref<'online' | 'feedback'>('online')
+const busy = ref(false)
+const savingSettings = ref(false)
+const saveMessage = ref('')
+const stats = ref<LoomexAgentOnlineStats | null>(null)
+const settings = reactive<LoomexAgentSettings>({
+  discount_enabled: true,
+  discount_multiplier: 0.8,
+  max_devices_per_user: 5,
+  online_ttl_seconds: 120
+})
+
+const feedbacks = ref<UserFeedbackItem[]>([])
+const feedbackTotal = ref(0)
+const feedbackPage = ref(1)
+const feedbackFilter = reactive({
+  status: '',
+  category: '',
+  keyword: ''
+})
+const editingId = ref<number | null>(null)
+const savingReply = ref(false)
+const replyForm = reactive({
+  status: 'resolved',
+  admin_reply: ''
+})
+
+let pollTimer: number | null = null
+
+const platformEntries = computed(() => Object.entries(stats.value?.platform_breakdown || {}))
+const versionEntries = computed(() => Object.entries(stats.value?.version_breakdown || {}))
+
+function formatTime(iso?: string | null) {
+  if (!iso) return '-'
+  const d = new Date(iso)
+  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString('zh-CN')
+}
+
+function categoryLabel(cat: string) {
+  const map: Record<string, string> = {
+    bug: '问题 Bug',
+    suggestion: '功能建议',
+    billing: '计费与优惠',
+    other: '其他'
+  }
+  return map[cat] || cat
+}
+
+function statusLabel(st: string) {
+  const map: Record<string, string> = {
+    pending: '待处理',
+    reviewing: '处理中',
+    resolved: '已解决',
+    closed: '已关闭'
+  }
+  return map[st] || st
+}
+
+function statusClass(st: string) {
+  switch (st) {
+    case 'resolved':
+      return 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300'
+    case 'reviewing':
+      return 'bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-300'
+    case 'closed':
+      return 'bg-gray-200 text-gray-600 dark:bg-dark-600 dark:text-gray-300'
+    default:
+      return 'bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300'
+  }
+}
+
+async function loadOnline() {
+  const res = await loomexAgentAPI.getOnlineStats()
+  stats.value = res
+  if (res.settings) {
+    Object.assign(settings, res.settings)
+  }
+}
+
+async function loadFeedbacks(page = feedbackPage.value) {
+  feedbackPage.value = page
+  const res = await loomexAgentAPI.listFeedbacks({
+    status: feedbackFilter.status || undefined,
+    category: feedbackFilter.category || undefined,
+    keyword: feedbackFilter.keyword.trim() || undefined,
+    page,
+    page_size: 20
+  })
+  feedbacks.value = res.items || []
+  feedbackTotal.value = res.total || 0
+}
+
+async function refreshAll() {
+  busy.value = true
+  try {
+    await Promise.all([loadOnline(), loadFeedbacks(feedbackPage.value)])
+  } finally {
+    busy.value = false
+  }
+}
+
+async function saveSettings() {
+  savingSettings.value = true
+  saveMessage.value = ''
+  try {
+    const saved = await loomexAgentAPI.saveSettings({ ...settings })
+    Object.assign(settings, saved)
+    saveMessage.value = '配置已保存并立即生效'
+  } finally {
+    savingSettings.value = false
+  }
+}
+
+function switchToFeedback() {
+  activeTab.value = 'feedback'
+  void loadFeedbacks(1)
+}
+
+function openReply(item: UserFeedbackItem) {
+  editingId.value = item.id
+  replyForm.status = item.status === 'pending' ? 'resolved' : item.status
+  replyForm.admin_reply = item.admin_reply || ''
+}
+
+async function submitReply(id: number) {
+  savingReply.value = true
+  try {
+    const updated = await loomexAgentAPI.replyFeedback(id, {
+      status: replyForm.status,
+      admin_reply: replyForm.admin_reply
+    })
+    const idx = feedbacks.value.findIndex((f) => f.id === id)
+    if (idx !== -1) {
+      feedbacks.value[idx] = { ...feedbacks.value[idx], ...updated }
+    }
+    editingId.value = null
+  } finally {
+    savingReply.value = false
+  }
+}
+
+onMounted(() => {
+  void refreshAll()
+  pollTimer = window.setInterval(() => {
+    if (activeTab.value === 'online') {
+      void loadOnline()
+    }
+  }, 30000)
+})
+
+onUnmounted(() => {
+  if (pollTimer !== null) {
+    window.clearInterval(pollTimer)
+  }
+})
+</script>

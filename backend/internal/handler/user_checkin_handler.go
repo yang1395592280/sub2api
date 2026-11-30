@@ -1,6 +1,13 @@
 package handler
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"io"
+	"strings"
+
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -8,12 +15,17 @@ import (
 )
 
 type CheckinHandler struct {
-	checkin *service.CheckinService
-	auth    *service.AuthService
+	checkin     *service.CheckinService
+	auth        *service.AuthService
+	loomexAgent *service.LoomexAgentService
 }
 
 func NewCheckinHandler(checkin *service.CheckinService, auth *service.AuthService) *CheckinHandler {
 	return &CheckinHandler{checkin: checkin, auth: auth}
+}
+
+func (h *CheckinHandler) SetLoomexAgentService(agentService *service.LoomexAgentService) {
+	h.loomexAgent = agentService
 }
 
 func (h *CheckinHandler) Status(c *gin.Context) {
@@ -60,7 +72,17 @@ func (h *CheckinHandler) play(c *gin.Context, bonus bool) {
 		TencentTicket  string `json:"tencent_ticket"`
 		TencentRandstr string `json:"tencent_randstr"`
 	}
-	if c.ShouldBindJSON(&req) != nil {
+	var rawBody []byte
+	if c.Request.Body != nil {
+		b, err := io.ReadAll(c.Request.Body)
+		if err != nil {
+			response.BadRequest(c, "Invalid check-in request")
+			return
+		}
+		rawBody = b
+		c.Request.Body = io.NopCloser(bytes.NewReader(rawBody))
+	}
+	if len(bytes.TrimSpace(rawBody)) == 0 || json.Unmarshal(rawBody, &req) != nil {
 		response.BadRequest(c, "Invalid check-in request")
 		return
 	}
@@ -90,17 +112,33 @@ func (h *CheckinHandler) play(c *gin.Context, bonus bool) {
 		}
 		return
 	}
-	if err = h.auth.VerifyCaptcha(ctx, service.CaptchaProof{TurnstileToken: req.TurnstileToken, TencentTicket: req.TencentTicket, TencentRandstr: req.TencentRandstr}, ip); err != nil {
-		// Only a direct proof rejection is evidence. Misconfiguration and wrapped
-		// verifier/network errors must never count toward a user's confiscation.
-		switch err {
-		case service.ErrTurnstileVerificationFailed, service.ErrTencentCaptchaVerificationFailed, service.ErrAliyunCaptchaVerificationFailed:
-			if !record("captcha_failure") {
-				return
+	// 官方 Loomex Agent 已验签请求安全豁免人机验证码（仍保留 honeypot 与一次性 page_token 校验）
+	agentVerified := false
+	if h.loomexAgent != nil && strings.TrimSpace(c.GetHeader(service.LoomexAgentHeaderToken)) != "" {
+		sum := sha256.Sum256(rawBody)
+		agentVerified = h.loomexAgent.VerifyUserSignedRequest(ctx, subject.UserID, service.LoomexAgentSignatureInput{
+			Token:      c.GetHeader(service.LoomexAgentHeaderToken),
+			Timestamp:  c.GetHeader(service.LoomexAgentHeaderTs),
+			Nonce:      c.GetHeader(service.LoomexAgentHeaderNonce),
+			Signature:  c.GetHeader(service.LoomexAgentHeaderSig),
+			Method:     c.Request.Method,
+			Path:       c.Request.URL.Path,
+			BodySHA256: hex.EncodeToString(sum[:]),
+		})
+	}
+	if !agentVerified {
+		if err = h.auth.VerifyCaptcha(ctx, service.CaptchaProof{TurnstileToken: req.TurnstileToken, TencentTicket: req.TencentTicket, TencentRandstr: req.TencentRandstr}, ip); err != nil {
+			// Only a direct proof rejection is evidence. Misconfiguration and wrapped
+			// verifier/network errors must never count toward a user's confiscation.
+			switch err {
+			case service.ErrTurnstileVerificationFailed, service.ErrTencentCaptchaVerificationFailed, service.ErrAliyunCaptchaVerificationFailed:
+				if !record("captcha_failure") {
+					return
+				}
 			}
+			response.ErrorFrom(c, err)
+			return
 		}
-		response.ErrorFrom(c, err)
-		return
 	}
 	var result *service.CheckinRecord
 	if bonus {

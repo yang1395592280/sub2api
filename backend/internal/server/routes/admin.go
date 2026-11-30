@@ -61,6 +61,16 @@ func RegisterAdminRoutes(
 			checkin.POST("/risks", h.Admin.Checkin.ConfirmRisk)
 			checkin.POST("/risks/:id/resolve", h.Admin.Checkin.ResolveRisk)
 		}
+		if h.Admin.LoomexAgent != nil {
+			agentAdmin := admin.Group("/agent")
+			agentAdmin.GET("/online", h.Admin.LoomexAgent.GetOnlineStats)
+			agentAdmin.GET("/settings", h.Admin.LoomexAgent.GetSettings)
+			agentAdmin.PUT("/settings", h.Admin.LoomexAgent.UpdateSettings)
+
+			feedbackAdmin := admin.Group("/feedbacks")
+			feedbackAdmin.GET("", h.Admin.LoomexAgent.ListFeedbacks)
+			feedbackAdmin.PATCH("/:id", h.Admin.LoomexAgent.ReplyFeedback)
+		}
 
 		// 分组管理
 		registerGroupRoutes(admin, h)

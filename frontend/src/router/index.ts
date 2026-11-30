@@ -773,6 +773,12 @@ const routes: RouteRecordRaw[] = [
     meta: { requiresAuth: true, requiresAdmin: true, title: 'Check-in', titleKey: 'wallet.adminTitle' }
   },
   {
+    path: '/admin/loomex-agent',
+    name: 'AdminLoomexAgent',
+    component: () => import('@/views/admin/LoomexAgentAdminView.vue'),
+    meta: { requiresAuth: true, requiresAdmin: true, title: 'Loomex Agent 运营中心' }
+  },
+  {
     path: '/admin/zenxiang-liyu',
     name: 'AdminZenxiangLiyu',
     component: () => import('@/views/admin/ZenxiangLiyuAdminView.vue'),
