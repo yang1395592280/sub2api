@@ -18,7 +18,9 @@ const (
 	remoteSnapshotTTL              = 5 * time.Minute
 	remoteCmdQueueTTL              = 2 * time.Minute
 	remoteUILockTTL                = 10 * time.Minute
-	remoteMaxSessionsPerSnapshot   = 25
+	remoteMaxSessionsPerSnapshot   = 50
+	remoteMaxProjectsPerSnapshot   = 50
+	remoteMaxTasksPerSnapshot      = 80
 	remoteMaxTurnsPerSession       = 12
 	remoteMaxPendingCommandsPerDev = 30
 )
@@ -66,31 +68,64 @@ type RemotePendingApproval struct {
 	CreatedAt   int64    `json:"created_at"`
 }
 
+type RemoteProjectSnapshot struct {
+	Path                string `json:"path"`
+	Name                string `json:"name"`
+	IsDefault           bool   `json:"is_default,omitempty"`
+	Pinned              bool   `json:"pinned,omitempty"`
+	SessionCount        int    `json:"session_count"`
+	RunningSessionCount int    `json:"running_session_count"`
+	TaskCount           int    `json:"task_count"`
+	EnabledTaskCount    int    `json:"enabled_task_count"`
+	LastActivityAt      int64  `json:"last_activity_at,omitempty"`
+}
+
+type RemoteTaskSnapshot struct {
+	ID              string `json:"id"`
+	Name            string `json:"name"`
+	Prompt          string `json:"prompt,omitempty"`
+	WorkspaceDir    string `json:"workspace_dir,omitempty"`
+	ScheduleKind    string `json:"schedule_kind,omitempty"` // "interval" | "daily" | "weekly" | "manual"
+	IntervalMinutes int    `json:"interval_minutes,omitempty"`
+	DailyTime       string `json:"daily_time,omitempty"`
+	WeeklyDay       int    `json:"weekly_day,omitempty"`
+	Enabled         bool   `json:"enabled"`
+	ReadOnly        bool   `json:"read_only,omitempty"`
+	LastStatus      string `json:"last_status,omitempty"`
+	LastRunAt       int64  `json:"last_run_at,omitempty"`
+	NextRunAt       int64  `json:"next_run_at,omitempty"`
+}
+
 type RemoteDeviceSnapshot struct {
-	DeviceID         string                  `json:"device_id"`
-	DeviceName       string                  `json:"device_name,omitempty"`
-	OS               string                  `json:"os,omitempty"`
-	Arch             string                  `json:"arch,omitempty"`
-	AppVersion       string                  `json:"app_version,omitempty"`
-	Online           bool                    `json:"online"`
-	UpdatedAt        int64                   `json:"updated_at"`
-	ActiveSessionID  string                  `json:"active_session_id,omitempty"`
-	Sessions         []RemoteSessionSnapshot `json:"sessions"`
-	PendingApprovals []RemotePendingApproval `json:"pending_approvals"`
+	DeviceID            string                  `json:"device_id"`
+	DeviceName          string                  `json:"device_name,omitempty"`
+	OS                  string                  `json:"os,omitempty"`
+	Arch                string                  `json:"arch,omitempty"`
+	AppVersion          string                  `json:"app_version,omitempty"`
+	Online              bool                    `json:"online"`
+	UpdatedAt           int64                   `json:"updated_at"`
+	ActiveSessionID     string                  `json:"active_session_id,omitempty"`
+	DefaultWorkspaceDir string                  `json:"default_workspace_dir,omitempty"`
+	Projects            []RemoteProjectSnapshot `json:"projects"`
+	Tasks               []RemoteTaskSnapshot    `json:"tasks"`
+	Sessions            []RemoteSessionSnapshot `json:"sessions"`
+	PendingApprovals    []RemotePendingApproval `json:"pending_approvals"`
 }
 
 type RemoteCommand struct {
-	ID        string `json:"id"`
-	DeviceID  string `json:"device_id"`
-	SessionID string `json:"session_id,omitempty"`
-	Type      string `json:"type"` // "prompt" | "abort" | "resolve_ui"
-	Text      string `json:"text,omitempty"`
-	Mode      string `json:"mode,omitempty"` // "queue" | "steer"
-	RequestID string `json:"request_id,omitempty"`
-	Confirmed *bool  `json:"confirmed,omitempty"`
-	Value     string `json:"value,omitempty"`
-	Cancelled bool   `json:"cancelled,omitempty"`
-	CreatedAt int64  `json:"created_at"`
+	ID           string `json:"id"`
+	DeviceID     string `json:"device_id"`
+	SessionID    string `json:"session_id,omitempty"`
+	WorkspaceDir string `json:"workspace_dir,omitempty"`
+	TaskID       string `json:"task_id,omitempty"`
+	Type         string `json:"type"` // "prompt" | "abort" | "resolve_ui" | "new_session" | "run_task"
+	Text         string `json:"text,omitempty"`
+	Mode         string `json:"mode,omitempty"` // "queue" | "steer"
+	RequestID    string `json:"request_id,omitempty"`
+	Confirmed    *bool  `json:"confirmed,omitempty"`
+	Value        string `json:"value,omitempty"`
+	Cancelled    bool   `json:"cancelled,omitempty"`
+	CreatedAt    int64  `json:"created_at"`
 }
 
 type RemoteWSClient struct {
@@ -216,6 +251,70 @@ func sanitizeSnapshot(in RemoteDeviceSnapshot) RemoteDeviceSnapshot {
 	if in.PendingApprovals == nil {
 		in.PendingApprovals = []RemotePendingApproval{}
 	}
+	if len(in.Tasks) > remoteMaxTasksPerSnapshot {
+		in.Tasks = in.Tasks[:remoteMaxTasksPerSnapshot]
+	}
+	if in.Tasks == nil {
+		in.Tasks = []RemoteTaskSnapshot{}
+	}
+	if len(in.Projects) > remoteMaxProjectsPerSnapshot {
+		in.Projects = in.Projects[:remoteMaxProjectsPerSnapshot]
+	}
+	// 兼容旧版客户端：若未显式上报 projects，自动基于 sessions / tasks 聚合项目列表
+	if len(in.Projects) == 0 && (len(in.Sessions) > 0 || len(in.Tasks) > 0) {
+		projIdx := make(map[string]int)
+		derived := make([]RemoteProjectSnapshot, 0)
+		ensureProj := func(dir string) int {
+			d := strings.TrimSpace(dir)
+			if d == "" {
+				d = "__default__"
+			}
+			if idx, ok := projIdx[d]; ok {
+				return idx
+			}
+			name := d
+			if d == "__default__" {
+				name = "默认文件夹"
+			} else {
+				trimmed := strings.TrimRight(d, `/\`)
+				if idx := strings.LastIndexAny(trimmed, `/\`); idx >= 0 && idx+1 < len(trimmed) {
+					name = trimmed[idx+1:]
+				}
+			}
+			idx := len(derived)
+			projIdx[d] = idx
+			derived = append(derived, RemoteProjectSnapshot{
+				Path:      d,
+				Name:      name,
+				IsDefault: d == "__default__" || (in.DefaultWorkspaceDir != "" && d == in.DefaultWorkspaceDir),
+			})
+			return idx
+		}
+		for _, sess := range in.Sessions {
+			idx := ensureProj(sess.WorkspaceDir)
+			derived[idx].SessionCount++
+			if sess.Status == "running" || sess.Status == "needs_approval" {
+				derived[idx].RunningSessionCount++
+			}
+			if sess.UpdatedAt > derived[idx].LastActivityAt {
+				derived[idx].LastActivityAt = sess.UpdatedAt
+			}
+		}
+		for _, task := range in.Tasks {
+			idx := ensureProj(task.WorkspaceDir)
+			derived[idx].TaskCount++
+			if task.Enabled {
+				derived[idx].EnabledTaskCount++
+			}
+			if task.LastRunAt > derived[idx].LastActivityAt {
+				derived[idx].LastActivityAt = task.LastRunAt
+			}
+		}
+		in.Projects = derived
+	}
+	if in.Projects == nil {
+		in.Projects = []RemoteProjectSnapshot{}
+	}
 	return in
 }
 
@@ -294,18 +393,24 @@ func (s *LoomexAgentService) ListRemoteDevices(ctx context.Context, userID int64
 			AppVersion:       dev.AppVersion,
 			Online:           dev.Online,
 			UpdatedAt:        dev.LastSeenAt.UnixMilli(),
+			Projects:         []RemoteProjectSnapshot{},
+			Tasks:            []RemoteTaskSnapshot{},
 			Sessions:         []RemoteSessionSnapshot{},
 			PendingApprovals: []RemotePendingApproval{},
 		}
 		if snap, ok := s.loadRemoteSnapshot(ctx, userID, dev.DeviceID); ok {
-			entry.Sessions = snap.Sessions
-			entry.PendingApprovals = snap.PendingApprovals
-			entry.ActiveSessionID = snap.ActiveSessionID
-			if snap.UpdatedAt > entry.UpdatedAt {
-				entry.UpdatedAt = snap.UpdatedAt
+			normalized := sanitizeSnapshot(*snap)
+			entry.DefaultWorkspaceDir = normalized.DefaultWorkspaceDir
+			entry.Projects = normalized.Projects
+			entry.Tasks = normalized.Tasks
+			entry.Sessions = normalized.Sessions
+			entry.PendingApprovals = normalized.PendingApprovals
+			entry.ActiveSessionID = normalized.ActiveSessionID
+			if normalized.UpdatedAt > entry.UpdatedAt {
+				entry.UpdatedAt = normalized.UpdatedAt
 			}
 			// Treat device as online if a fresh snapshot arrived within 90s even if heartbeat lagged.
-			if time.Since(time.UnixMilli(snap.UpdatedAt)) <= 90*time.Second {
+			if time.Since(time.UnixMilli(normalized.UpdatedAt)) <= 90*time.Second {
 				entry.Online = true
 			}
 		}
@@ -455,6 +560,14 @@ func (s *LoomexAgentService) DispatchRemoteCommand(ctx context.Context, userID i
 		}
 	case "abort":
 		// session_id optional (defaults to active session on PC)
+	case "new_session":
+		cmd.WorkspaceDir = strings.TrimSpace(cmd.WorkspaceDir)
+		cmd.Text = strings.TrimSpace(cmd.Text)
+	case "run_task":
+		cmd.TaskID = strings.TrimSpace(cmd.TaskID)
+		if cmd.TaskID == "" {
+			return nil, fmt.Errorf("%w: task_id is required", ErrRemoteCommandInvalid)
+		}
 	case "resolve_ui":
 		cmd.RequestID = strings.TrimSpace(cmd.RequestID)
 		if cmd.RequestID == "" {

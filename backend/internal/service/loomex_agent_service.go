@@ -212,6 +212,103 @@ func LoomexAgentDiscountFromContext(ctx context.Context) (float64, bool) {
 	return v, true
 }
 
+func WithLoomexAgentVerified(ctx context.Context) context.Context {
+	if ctx == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, ctxkey.LoomexAgentVerified, true)
+}
+
+func IsLoomexAgentVerifiedFromContext(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(ctxkey.LoomexAgentVerified).(bool)
+	return v
+}
+
+// AnnotateLoomexAgentUserAgent enriches the stored UsageLog.UserAgent with a verified Loomex Agent
+// source tag and applied discount (never mutates upstream HTTP headers).
+func AnnotateLoomexAgentUserAgent(rawUA string, verified bool, appliedDiscount float64) string {
+	trimmed := strings.TrimSpace(rawUA)
+	if !verified {
+		return trimmed
+	}
+	tag := "Loomex-Agent/verified"
+	if appliedDiscount > 0 && appliedDiscount < 1.0 && !math.IsNaN(appliedDiscount) && !math.IsInf(appliedDiscount, 0) {
+		tag = "Loomex-Agent/discount=" + strconv.FormatFloat(appliedDiscount, 'f', -1, 64)
+	}
+	if strings.HasPrefix(trimmed, "Loomex-Agent/") {
+		return trimmed
+	}
+	var out string
+	if trimmed == "" {
+		out = tag
+	} else {
+		out = tag + " (" + trimmed + ")"
+	}
+	if len(out) > 512 {
+		out = out[:512]
+	}
+	return out
+}
+
+// ParseLoomexAgentUsageMeta extracts structured client source ("loomex_agent" | "api_key") and
+// applied Loomex Agent discount multiplier (e.g. 0.8) from a UsageLog, supporting both annotated
+// new rows and legacy rows created via Loomex Agent managed keys.
+func ParseLoomexAgentUsageMeta(
+	userAgent *string,
+	apiKeyName string,
+	billingType int8,
+	rateMultiplier float64,
+	groupRateMultiplier *float64,
+) (string, *float64) {
+	ua := ""
+	if userAgent != nil {
+		ua = strings.TrimSpace(*userAgent)
+	}
+	keyName := strings.TrimSpace(apiKeyName)
+	keyLower := strings.ToLower(keyName)
+	uaLower := strings.ToLower(ua)
+
+	isAgent := strings.Contains(uaLower, "loomex-agent") ||
+		strings.HasPrefix(keyLower, "loomex agent") ||
+		strings.HasPrefix(keyLower, "desktop agent")
+
+	if !isAgent {
+		return "api_key", nil
+	}
+
+	// 1. Prefer exact discount annotated by verified middleware during billing.
+	const prefix = "loomex-agent/discount="
+	if idx := strings.Index(uaLower, prefix); idx >= 0 {
+		rest := ua[idx+len(prefix):]
+		end := strings.IndexAny(rest, " ();\t\r\n")
+		token := rest
+		if end >= 0 {
+			token = rest[:end]
+		}
+		if parsed, err := strconv.ParseFloat(strings.TrimSpace(token), 64); err == nil &&
+			parsed > 0 && parsed < 1.0 && !math.IsNaN(parsed) && !math.IsInf(parsed, 0) {
+			d := math.Round(parsed*10000) / 10000
+			return "loomex_agent", &d
+		}
+	}
+
+	// 2. Legacy balance row fallback: compare effective rate_multiplier against group rate_multiplier.
+	if billingType == BillingTypeBalance && groupRateMultiplier != nil && *groupRateMultiplier > 0 && rateMultiplier > 0 {
+		ratio := rateMultiplier / *groupRateMultiplier
+		if ratio >= 0.45 && ratio <= 0.995 {
+			d := math.Round(ratio*100) / 100
+			if d > 0 && d < 1.0 {
+				return "loomex_agent", &d
+			}
+		}
+	}
+
+	return "loomex_agent", nil
+}
+
 func DefaultLoomexAgentSettings() LoomexAgentSettings {
 	return LoomexAgentSettings{
 		DiscountEnabled:    defaultLoomexAgentDiscountEnabled,

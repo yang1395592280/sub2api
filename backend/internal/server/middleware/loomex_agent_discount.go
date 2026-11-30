@@ -60,10 +60,15 @@ func LoomexAgentDiscountMiddleware(agentService *service.LoomexAgentService) gin
 				BodySHA256: bodySHA256,
 			},
 		)
-		if verified && discount > 0 && discount < 1.0 {
-			ctx := service.WithLoomexAgentDiscount(c.Request.Context(), discount)
+		if verified {
+			ctx := service.WithLoomexAgentVerified(c.Request.Context())
+			if discount > 0 && discount < 1.0 {
+				ctx = service.WithLoomexAgentDiscount(ctx, discount)
+				c.Header(service.LoomexAgentHeaderDiscount, strconv.FormatFloat(discount, 'f', -1, 64))
+			} else {
+				c.Header(service.LoomexAgentHeaderDiscount, "none")
+			}
 			c.Request = c.Request.WithContext(ctx)
-			c.Header(service.LoomexAgentHeaderDiscount, strconv.FormatFloat(discount, 'f', -1, 64))
 		} else {
 			c.Header(service.LoomexAgentHeaderDiscount, "none")
 		}

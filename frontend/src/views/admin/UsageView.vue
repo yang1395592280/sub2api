@@ -653,7 +653,7 @@ const HIDDEN_COLUMNS_CURRENT_VERSION = 'upstream-request-id-hidden-by-default'
 
 const allColumns = computed(() => [
   { key: 'user', label: t('admin.usage.user'), sortable: false },
-  { key: 'api_key', label: t('usage.apiKeyFilter'), sortable: false },
+  { key: 'api_key', label: `${t('usage.apiKeyFilter')} / 来源`, sortable: false },
   { key: 'account', label: t('admin.usage.account'), sortable: false },
   { key: 'account_notes', label: t('admin.accounts.columns.notes'), sortable: false },
   { key: 'model', label: t('usage.model'), sortable: true },

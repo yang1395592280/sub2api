@@ -84,4 +84,7 @@ const (
 
 	// LoomexAgentDiscountMultiplier 保存通过防作弊验签后的官方 Loomex Agent 折扣倍率（仅对余额按量计费生效）。
 	LoomexAgentDiscountMultiplier Key = "ctx_loomex_agent_discount_multiplier"
+
+	// LoomexAgentVerified 标记请求已通过官方 Loomex Agent 防作弊签名校验（用于使用记录来源准确归因）。
+	LoomexAgentVerified Key = "ctx_loomex_agent_verified"
 )

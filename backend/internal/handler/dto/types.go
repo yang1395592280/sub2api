@@ -715,6 +715,11 @@ type UsageLog struct {
 	// BillingMode 计费模式：token/image
 	BillingMode *string `json:"billing_mode,omitempty"`
 
+	// Loomex Agent 来源与专属折扣元数据（"loomex_agent" | "api_key"）
+	ClientSource        string   `json:"client_source,omitempty"`
+	LoomexAgentDiscount *float64 `json:"loomex_agent_discount,omitempty"`
+	OriginalBilledCost  *float64 `json:"original_billed_cost,omitempty"`
+
 	CreatedAt time.Time `json:"created_at"`
 
 	User         *User             `json:"user,omitempty"`

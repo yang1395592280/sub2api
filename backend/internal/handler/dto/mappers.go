@@ -748,6 +748,27 @@ func usageLogFromServiceUser(l *service.UsageLog) UsageLog {
 	if requestedModel == "" {
 		requestedModel = l.Model
 	}
+	var apiKeyName string
+	if l.APIKey != nil {
+		apiKeyName = l.APIKey.Name
+	}
+	var groupRate *float64
+	if l.Group != nil && l.Group.RateMultiplier > 0 {
+		r := l.Group.RateMultiplier
+		groupRate = &r
+	}
+	clientSource, agentDiscount := service.ParseLoomexAgentUsageMeta(
+		l.UserAgent,
+		apiKeyName,
+		l.BillingType,
+		l.RateMultiplier,
+		groupRate,
+	)
+	var originalBilledCost *float64
+	if agentDiscount != nil && *agentDiscount > 0 && *agentDiscount < 1.0 && l.ActualCost > 0 {
+		orig := service.QuantizeUsageBillingAmount(l.ActualCost / *agentDiscount)
+		originalBilledCost = &orig
+	}
 	return UsageLog{
 		WalletUsage:               l.WalletUsage,
 		ID:                        l.ID,
@@ -808,6 +829,9 @@ func usageLogFromServiceUser(l *service.UsageLog) UsageLog {
 		SessionID:                 l.SessionID,
 		CacheTTLOverridden:        l.CacheTTLOverridden,
 		BillingMode:               l.BillingMode,
+		ClientSource:              clientSource,
+		LoomexAgentDiscount:       agentDiscount,
+		OriginalBilledCost:        originalBilledCost,
 		CreatedAt:                 l.CreatedAt,
 		User:                      UserFromServiceShallow(l.User),
 		APIKey:                    APIKeyFromService(l.APIKey),

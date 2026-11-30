@@ -45,7 +45,32 @@
         </template>
 
         <template #cell-api_key="{ row }">
-          <span class="text-sm text-gray-900 dark:text-white">{{ row.api_key?.name || '-' }}</span>
+          <div class="space-y-1">
+            <div class="flex flex-wrap items-center gap-1.5">
+              <span
+                v-if="isLoomexAgentUsage(row)"
+                data-testid="loomex-agent-source-badge"
+                class="inline-flex items-center gap-1 rounded-md bg-gradient-to-r from-indigo-500/15 via-violet-500/15 to-fuchsia-500/15 px-2 py-0.5 text-[11px] font-semibold text-indigo-700 ring-1 ring-inset ring-indigo-500/30 dark:from-indigo-500/25 dark:via-violet-500/25 dark:to-fuchsia-500/25 dark:text-indigo-200 dark:ring-indigo-400/40"
+                title="来自官方 Loomex Agent 客户端的对话记录"
+              >
+                <svg class="h-3 w-3 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9.75 17L9 20l-1 1h8l-1-1-.75-3M3 13h18M5 17h14a2 2 0 002-2V5a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
+                </svg>
+                <span>Loomex Agent</span>
+              </span>
+              <span
+                v-else
+                data-testid="api-key-source-badge"
+                class="inline-flex items-center gap-1 rounded-md bg-slate-100 px-1.5 py-0.5 text-[10.5px] font-medium text-slate-600 ring-1 ring-inset ring-slate-200 dark:bg-dark-700 dark:text-slate-300 dark:ring-dark-600"
+                title="通过 API Key 发起的接口调用记录"
+              >
+                API Key
+              </span>
+            </div>
+            <div class="text-xs text-gray-600 dark:text-gray-300">
+              {{ row.api_key?.name || '-' }}
+            </div>
+          </div>
         </template>
 
         <template #cell-account="{ row }">
@@ -225,8 +250,16 @@
 
         <template #cell-cost="{ row }">
           <div class="text-sm">
-            <div class="flex items-center gap-1.5">
+            <div class="flex flex-wrap items-center gap-1.5">
               <span class="font-medium text-green-600 dark:text-green-400">${{ row.actual_cost?.toFixed(6) || '0.000000' }}</span>
+              <span
+                v-if="getLoomexAgentDiscount(row)"
+                data-testid="loomex-agent-discount-badge"
+                :title="`Loomex Agent 专属 ${formatDiscountZhe(getLoomexAgentDiscount(row)!)} 优惠（${getLoomexAgentDiscount(row)}x）`"
+                class="inline-flex items-center rounded-md bg-emerald-100 px-1.5 py-px text-[10.5px] font-semibold leading-tight text-emerald-700 ring-1 ring-inset ring-emerald-300/80 dark:bg-emerald-500/20 dark:text-emerald-300 dark:ring-emerald-500/40"
+              >
+                {{ formatDiscountZhe(getLoomexAgentDiscount(row)!) }}
+              </span>
               <span
                 v-if="row.long_context_billing_applied"
                 data-testid="long-context-billing-marker"
@@ -243,6 +276,16 @@
                   <Icon name="infoCircle" size="xs" class="text-gray-400 group-hover:text-blue-500 dark:text-gray-500 dark:group-hover:text-blue-400" />
                 </div>
               </div>
+            </div>
+            <div
+              v-if="getOriginalBilledCost(row) != null"
+              class="mt-0.5 text-[11px] text-gray-400 dark:text-gray-500"
+            >
+              <span>折前 </span>
+              <span class="line-through">${{ getOriginalBilledCost(row)!.toFixed(6) }}</span>
+              <span class="ml-1 text-emerald-600 dark:text-emerald-400">
+                省 ${{ Math.max(0, getOriginalBilledCost(row)! - (row.actual_cost || 0)).toFixed(6) }}
+              </span>
             </div>
             <div v-if="row.wallet_usage" class="mt-1 text-xs text-gray-500" :title="`${t('wallet.checkin')}: $${formatCostFixed(row.wallet_usage.checkin_cost, 8)} · ${t('wallet.liyu')}: $${formatCostFixed(row.wallet_usage.liyu_cost, 8)} · ${t('wallet.gift')}: $${formatCostFixed(row.wallet_usage.gift_cost, 8)}`">
               <p>{{ t('wallet.paidCost') }} ${{ formatCostFixed(row.wallet_usage.paid_cost, 8) }}</p>
@@ -541,6 +584,27 @@
           </div>
           <!-- Rate and Summary -->
           <div class="flex items-center justify-between gap-6">
+            <span class="text-gray-400">调用来源</span>
+            <span
+              class="font-semibold"
+              :class="tooltipData && isLoomexAgentUsage(tooltipData) ? 'text-indigo-300' : 'text-gray-200'"
+            >
+              {{ tooltipData && isLoomexAgentUsage(tooltipData) ? 'Loomex Agent 官方客户端' : 'API Key 调用' }}
+            </span>
+          </div>
+          <div v-if="tooltipData && getLoomexAgentDiscount(tooltipData)" class="flex items-center justify-between gap-6">
+            <span class="text-gray-400">Loomex 专属折扣</span>
+            <span class="font-semibold text-emerald-400">
+              {{ formatDiscountZhe(getLoomexAgentDiscount(tooltipData)!) }} ({{ getLoomexAgentDiscount(tooltipData) }}x)
+            </span>
+          </div>
+          <div v-if="tooltipData && getOriginalBilledCost(tooltipData) != null" class="flex items-center justify-between gap-6">
+            <span class="text-gray-400">折前应扣</span>
+            <span class="font-medium text-gray-300 line-through">
+              ${{ getOriginalBilledCost(tooltipData)!.toFixed(8) }}
+            </span>
+          </div>
+          <div class="flex items-center justify-between gap-6">
             <span class="text-gray-400">{{ t('usage.serviceTier') }}</span>
             <span class="font-semibold text-cyan-300">{{ getUsageServiceTierLabel(tooltipData?.service_tier, t) }}</span>
           </div>
@@ -715,6 +779,44 @@ const pendingIpCount = computed(() => {
 
 const isOpenAIAutoCheapestUsage = (row: AdminUsageLog) =>
   row.api_key_group_select_mode === OPENAI_AUTO_CHEAPEST_GROUP_VALUE
+
+const isLoomexAgentUsage = (row: AdminUsageLog | null | undefined): boolean => {
+  if (!row) return false
+  if (row.client_source === 'loomex_agent') return true
+  const ua = (row.user_agent || '').toLowerCase()
+  if (ua.includes('loomex-agent')) return true
+  const keyName = (row.api_key?.name || '').trim().toLowerCase()
+  return keyName.startsWith('loomex agent') || keyName.startsWith('desktop agent')
+}
+
+const getLoomexAgentDiscount = (row: AdminUsageLog | null | undefined): number | null => {
+  if (!row) return null
+  if (
+    typeof row.loomex_agent_discount === 'number' &&
+    row.loomex_agent_discount > 0 &&
+    row.loomex_agent_discount < 1
+  ) {
+    return row.loomex_agent_discount
+  }
+  return null
+}
+
+const getOriginalBilledCost = (row: AdminUsageLog | null | undefined): number | null => {
+  if (!row) return null
+  if (typeof row.original_billed_cost === 'number' && row.original_billed_cost > (row.actual_cost || 0)) {
+    return row.original_billed_cost
+  }
+  const discount = getLoomexAgentDiscount(row)
+  if (discount && row.actual_cost > 0) {
+    return row.actual_cost / discount
+  }
+  return null
+}
+
+const formatDiscountZhe = (discount: number): string => {
+  const zhe = Math.round(discount * 100) / 10
+  return `${Number.isInteger(zhe) ? zhe.toFixed(0) : zhe.toFixed(1)}折`
+}
 
 const handleBatchFetchIpGeo = async () => {
   ipGeoBatchLoading.value = true

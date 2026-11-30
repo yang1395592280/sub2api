@@ -344,12 +344,14 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	}
 
 	// 官方 Loomex Agent 专属折扣（仅余额按量扣费生效，订阅额度不打折）
+	appliedAgentDiscount := 0.0
 	if !isSubscriptionBilling && cost != nil && cost.ActualCost > 0 {
 		if agentDiscount, ok := LoomexAgentDiscountFromContext(ctx); ok {
 			cost.ActualCost = QuantizeUsageBillingAmount(cost.ActualCost * agentDiscount)
 			multiplier *= agentDiscount
 			imageMultiplier *= agentDiscount
 			videoMultiplier *= agentDiscount
+			appliedAgentDiscount = agentDiscount
 		}
 	}
 
@@ -494,7 +496,11 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	}
 	// 添加 UserAgent / IPAddress。取副本地址：指向 input 字段会让整个 input（含 Result
 	// 及其引用的请求体）随异步写入的 usageLog 一直存活。
-	if userAgent := input.UserAgent; userAgent != "" {
+	effectiveUA := input.UserAgent
+	if IsLoomexAgentVerifiedFromContext(ctx) {
+		effectiveUA = AnnotateLoomexAgentUserAgent(input.UserAgent, true, appliedAgentDiscount)
+	}
+	if userAgent := effectiveUA; userAgent != "" {
 		usageLog.UserAgent = &userAgent
 	}
 	if ipAddress := input.IPAddress; ipAddress != "" {

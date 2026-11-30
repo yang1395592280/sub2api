@@ -178,8 +178,59 @@
       </div>
 
       <template v-if="activeTab === 'usage'">
+        <!-- 来源快捷筛选 + Loomex Agent 8折本页概览 -->
+        <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-gray-200 bg-white px-4 py-2.5 dark:border-dark-700 dark:bg-dark-800">
+          <div class="flex flex-wrap items-center gap-1.5">
+            <span class="mr-1 text-xs font-medium text-gray-500 dark:text-gray-400">调用来源：</span>
+            <button
+              type="button"
+              class="rounded-lg px-2.5 py-1 text-xs font-medium transition-colors"
+              :class="
+                sourceFilter === 'all'
+                  ? 'bg-primary-600 text-white shadow-xs'
+                  : 'bg-gray-100 text-gray-600 hover:bg-gray-200 dark:bg-dark-700 dark:text-gray-300 dark:hover:bg-dark-600'
+              "
+              @click="sourceFilter = 'all'"
+            >
+              全部 ({{ usageLogs.length }})
+            </button>
+            <button
+              type="button"
+              class="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors"
+              :class="
+                sourceFilter === 'loomex_agent'
+                  ? 'bg-indigo-600 text-white shadow-xs'
+                  : 'bg-indigo-50 text-indigo-700 hover:bg-indigo-100 dark:bg-indigo-900/30 dark:text-indigo-300 dark:hover:bg-indigo-900/50'
+              "
+              @click="sourceFilter = 'loomex_agent'"
+            >
+              <span>Loomex Agent</span>
+              <span class="rounded bg-black/10 px-1 text-[10px]">{{ pageLoomexAgentCount }}</span>
+            </button>
+            <button
+              type="button"
+              class="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors"
+              :class="
+                sourceFilter === 'api_key'
+                  ? 'bg-slate-700 text-white shadow-xs dark:bg-slate-600'
+                  : 'bg-gray-100 text-gray-600 hover:bg-gray-200 dark:bg-dark-700 dark:text-gray-300 dark:hover:bg-dark-600'
+              "
+              @click="sourceFilter = 'api_key'"
+            >
+              <span>API Key</span>
+              <span class="rounded bg-black/10 px-1 text-[10px]">{{ pageApiKeyCount }}</span>
+            </button>
+          </div>
+
+          <div v-if="pageLoomexDiscountSaved > 0" class="flex items-center gap-1.5 text-xs">
+            <span class="rounded-md bg-emerald-100 px-2 py-0.5 font-semibold text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300">
+              本页 Loomex 专属折扣累计立省 ${{ pageLoomexDiscountSaved.toFixed(6) }}
+            </span>
+          </div>
+        </div>
+
         <UsageTable
-          :data="usageLogs"
+          :data="displayedUsageLogs"
           :loading="loading"
           :columns="visibleColumns"
           :server-side-sort="true"
@@ -357,7 +408,45 @@ const groupDistributionMetric = ref<DistributionMetric>('tokens')
 const endpointDistributionMetric = ref<DistributionMetric>('tokens')
 const endpointDistributionSource = ref<EndpointSource>('inbound')
 const activeTab = ref<'usage' | 'errors'>('usage')
+const sourceFilter = ref<'all' | 'loomex_agent' | 'api_key'>('all')
 const errorViewEnabled = computed(() => appStore.cachedPublicSettings?.allow_user_view_error_requests ?? false)
+
+const isLoomexAgentRow = (row: UsageLog): boolean => {
+  if (row.client_source === 'loomex_agent') return true
+  if ((row.user_agent || '').toLowerCase().includes('loomex-agent')) return true
+  const keyName = (row.api_key?.name || '').trim().toLowerCase()
+  return keyName.startsWith('loomex agent') || keyName.startsWith('desktop agent')
+}
+
+const pageLoomexAgentCount = computed(() => usageLogs.value.filter(isLoomexAgentRow).length)
+const pageApiKeyCount = computed(() => usageLogs.value.length - pageLoomexAgentCount.value)
+const pageLoomexDiscountSaved = computed(() =>
+  usageLogs.value.reduce((sum, row) => {
+    const orig =
+      typeof row.original_billed_cost === 'number' && row.original_billed_cost > (row.actual_cost || 0)
+        ? row.original_billed_cost
+        : typeof row.loomex_agent_discount === 'number' &&
+            row.loomex_agent_discount > 0 &&
+            row.loomex_agent_discount < 1 &&
+            row.actual_cost > 0
+          ? row.actual_cost / row.loomex_agent_discount
+          : null
+    if (orig != null) {
+      return sum + Math.max(0, orig - (row.actual_cost || 0))
+    }
+    return sum
+  }, 0)
+)
+
+const displayedUsageLogs = computed(() => {
+  if (sourceFilter.value === 'loomex_agent') {
+    return usageLogs.value.filter(isLoomexAgentRow)
+  }
+  if (sourceFilter.value === 'api_key') {
+    return usageLogs.value.filter((row) => !isLoomexAgentRow(row))
+  }
+  return usageLogs.value
+})
 
 const filters = ref<UsageQueryParams>({
   start_date: startDate.value,
@@ -746,7 +835,7 @@ const DEFAULT_HIDDEN_COLUMNS = ['user_agent']
 const HIDDEN_COLUMNS_KEY = 'user-usage-hidden-columns'
 
 const allColumns = computed<Column[]>(() => [
-  { key: 'api_key', label: t('usage.apiKeyFilter'), sortable: false },
+  { key: 'api_key', label: `${t('usage.apiKeyFilter')} / 来源`, sortable: false },
   { key: 'model', label: t('usage.model'), sortable: true },
   { key: 'reasoning_effort', label: t('usage.reasoningEffort'), sortable: false },
   { key: 'endpoint', label: t('usage.endpoint'), sortable: false },

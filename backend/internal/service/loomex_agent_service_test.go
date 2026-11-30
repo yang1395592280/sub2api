@@ -203,3 +203,67 @@ func TestLoomexAgentService_RemoteSyncAndApprovalMutex(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, polledAgain)
 }
+
+func TestLoomexAgentUsageMetaAndRemoteProjects(t *testing.T) {
+	// 1. Verified Loomex Agent with 0.8 discount
+	uaWithDiscount := AnnotateLoomexAgentUserAgent("anthropic-sdk-typescript/0.32", true, 0.8)
+	require.Contains(t, uaWithDiscount, "Loomex-Agent/discount=0.8")
+	src, disc := ParseLoomexAgentUsageMeta(&uaWithDiscount, "Loomex Agent (Claude)", BillingTypeBalance, 0.8, nil)
+	require.Equal(t, "loomex_agent", src)
+	require.NotNil(t, disc)
+	require.InDelta(t, 0.8, *disc, 1e-6)
+
+	// 2. Verified Loomex Agent without balance discount (e.g. subscription)
+	uaVerified := AnnotateLoomexAgentUserAgent("OpenAI/JS", true, 0)
+	src, disc = ParseLoomexAgentUsageMeta(&uaVerified, "Loomex Agent (Pro)", BillingTypeSubscription, 1.0, nil)
+	require.Equal(t, "loomex_agent", src)
+	require.Nil(t, disc)
+
+	// 3. Regular API Key request
+	plainUA := "curl/8.4.0"
+	src, disc = ParseLoomexAgentUsageMeta(&plainUA, "my-prod-key", BillingTypeBalance, 1.0, nil)
+	require.Equal(t, "api_key", src)
+	require.Nil(t, disc)
+
+	// 4. Legacy Loomex Agent key fallback infers 0.8 discount from group rate ratio
+	groupRate := 1.0
+	src, disc = ParseLoomexAgentUsageMeta(&plainUA, "Loomex Agent (OpenAI)", BillingTypeBalance, 0.8, &groupRate)
+	require.Equal(t, "loomex_agent", src)
+	require.NotNil(t, disc)
+	require.InDelta(t, 0.8, *disc, 1e-6)
+
+	// 5. Remote snapshot preserves projects & tasks and supports new_session / run_task commands
+	svc := NewLoomexAgentService(nil, nil, nil)
+	ctx := context.Background()
+	err := svc.UpsertRemoteSnapshot(ctx, 9, RemoteDeviceSnapshot{
+		DeviceID:   "pc-mac-1",
+		DeviceName: "MacBook Pro",
+		Projects: []RemoteProjectSnapshot{
+			{Path: "/work/app-a", Name: "app-a", SessionCount: 2, RunningSessionCount: 1, TaskCount: 1, EnabledTaskCount: 1},
+		},
+		Tasks: []RemoteTaskSnapshot{
+			{ID: "task-1", Name: "每日巡检", WorkspaceDir: "/work/app-a", ScheduleKind: "daily", DailyTime: "09:00", Enabled: true},
+		},
+		Sessions: []RemoteSessionSnapshot{
+			{SessionID: "s-1", Title: "排查构建", WorkspaceDir: "/work/app-a", Status: "running", UpdatedAt: time.Now().UnixMilli()},
+		},
+	})
+	require.NoError(t, err)
+
+	devices, err := svc.ListRemoteDevices(ctx, 9)
+	require.NoError(t, err)
+	require.Len(t, devices, 1)
+	require.Len(t, devices[0].Projects, 1)
+	require.Equal(t, "app-a", devices[0].Projects[0].Name)
+	require.Equal(t, 2, devices[0].Projects[0].SessionCount)
+	require.Equal(t, 1, devices[0].Projects[0].TaskCount)
+	require.Len(t, devices[0].Tasks, 1)
+
+	cmd, err := svc.DispatchRemoteCommand(ctx, 9, RemoteCommand{
+		DeviceID: "pc-mac-1",
+		TaskID:   "task-1",
+		Type:     "run_task",
+	})
+	require.NoError(t, err)
+	require.Equal(t, "run_task", cmd.Type)
+}

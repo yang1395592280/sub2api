@@ -852,11 +852,13 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 	}
 
 	// 官方 Loomex Agent 专属折扣（仅余额按量扣费生效，订阅额度不打折）
+	appliedAgentDiscount := 0.0
 	if !isSubscriptionBilling && cost != nil && cost.ActualCost > 0 {
 		if agentDiscount, ok := LoomexAgentDiscountFromContext(ctx); ok {
 			cost.ActualCost = QuantizeUsageBillingAmount(cost.ActualCost * agentDiscount)
 			multiplier *= agentDiscount
 			imageMultiplier *= agentDiscount
+			appliedAgentDiscount = agentDiscount
 		}
 	}
 
@@ -864,6 +866,10 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 	accountRateMultiplier := account.BillingRateMultiplier()
 	usageLog := s.buildRecordUsageLog(ctx, input, result, apiKey, user, account, subscription,
 		requestedModel, multiplier, imageMultiplier, accountRateMultiplier, billingType, cacheTTLOverridden, cost)
+	if IsLoomexAgentVerifiedFromContext(ctx) {
+		annotatedUA := AnnotateLoomexAgentUserAgent(input.UserAgent, true, appliedAgentDiscount)
+		usageLog.UserAgent = optionalTrimmedStringPtr(annotatedUA)
+	}
 
 	// 计算账号统计定价费用（使用最终上游模型匹配自定义规则）。纯存储费不是一次模型请求，
 	// 账号统计成本回落 total_cost（官方存储价）。

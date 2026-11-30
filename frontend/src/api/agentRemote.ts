@@ -27,6 +27,34 @@ export interface RemoteSessionSnapshot {
   turns?: RemoteTurnSummary[]
 }
 
+export interface RemoteProjectSnapshot {
+  path: string
+  name: string
+  is_default?: boolean
+  pinned?: boolean
+  session_count: number
+  running_session_count: number
+  task_count: number
+  enabled_task_count: number
+  last_activity_at?: number
+}
+
+export interface RemoteTaskSnapshot {
+  id: string
+  name: string
+  prompt?: string
+  workspace_dir?: string
+  schedule_kind?: 'interval' | 'daily' | 'weekly' | 'manual' | string
+  interval_minutes?: number
+  daily_time?: string
+  weekly_day?: number
+  enabled: boolean
+  read_only?: boolean
+  last_status?: 'running' | 'success' | 'error' | string
+  last_run_at?: number
+  next_run_at?: number
+}
+
 export interface RemotePendingApproval {
   request_id: string
   session_id: string
@@ -47,6 +75,9 @@ export interface RemoteDeviceSnapshot {
   online: boolean
   updated_at: number
   active_session_id?: string
+  default_workspace_dir?: string
+  projects: RemoteProjectSnapshot[]
+  tasks: RemoteTaskSnapshot[]
   sessions: RemoteSessionSnapshot[]
   pending_approvals: RemotePendingApproval[]
 }
@@ -54,7 +85,9 @@ export interface RemoteDeviceSnapshot {
 export interface RemoteCommandPayload {
   device_id: string
   session_id?: string
-  type: 'prompt' | 'abort' | 'resolve_ui'
+  workspace_dir?: string
+  task_id?: string
+  type: 'prompt' | 'abort' | 'resolve_ui' | 'new_session' | 'run_task'
   text?: string
   mode?: 'queue' | 'steer'
   request_id?: string

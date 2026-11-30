@@ -2040,6 +2040,9 @@ export interface UsageLog {
   rate_multiplier: number
   long_context_billing_applied: boolean
   billing_type: number
+  client_source?: 'loomex_agent' | 'api_key' | string
+  loomex_agent_discount?: number | null
+  original_billed_cost?: number | null
 
   request_type?: UsageRequestType
   stream: boolean
