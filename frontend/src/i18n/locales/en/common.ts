@@ -353,6 +353,12 @@ export default {
       EMAIL_BLOCKED: 'This email address is not allowed. Please use a different one.',
     },
     registrationFailed: 'Registration failed. Please try again.',
+    desktopAuthorizationTitle: 'Sign in to Loomex Agent',
+    desktopAuthorizationAccount: 'Continue with {email}. This gives the desktop app access to your account.',
+    desktopAuthorizationHint: 'Approve only if you started this sign-in in Loomex Agent.',
+    desktopAuthorizationApprove: 'Approve sign-in',
+    desktopAuthorizationInvalid: 'This request is invalid. Start sign-in again from Loomex Agent.',
+    desktopAuthorizationFailed: 'Authorization failed. Try again from Loomex Agent.',
     emailDomainRegistrationLimit:
       'This email domain cannot register another account. Please use a mainstream email, or contact support to add your enterprise domain to the allowlist.',
     emailSuffixNotAllowed: 'This email domain is not allowed for registration.',

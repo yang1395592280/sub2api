@@ -201,7 +201,7 @@
       <p class="text-gray-500 dark:text-dark-400">
         {{ t('auth.dontHaveAccount') }}
         <router-link
-          to="/register"
+          :to="desktopReturnPath ? { path: '/register', query: { redirect: desktopReturnPath } } : '/register'"
           class="font-medium text-primary-600 transition-colors hover:text-primary-500 dark:text-primary-400 dark:hover:text-primary-300"
         >
           {{ t('auth.signUp') }}
@@ -249,6 +249,7 @@ import type {
   TotpLoginResponse
 } from '@/types'
 import { extractI18nErrorMessage } from '@/utils/apiError'
+import { desktopAuthorizationReturnPath } from '@/utils/desktopAuthCallback'
 import { clearAllAffiliateReferralCodes } from '@/utils/oauthAffiliate'
 
 const { t } = useI18n()
@@ -257,6 +258,7 @@ const LOGIN_AGREEMENT_STORAGE_KEY = 'sub2api_login_agreement_consent'
 // ==================== Router & Stores ====================
 
 const router = useRouter()
+const desktopReturnPath = computed(() => desktopAuthorizationReturnPath(router.currentRoute.value.query.redirect))
 const authStore = useAuthStore()
 const appStore = useAppStore()
 

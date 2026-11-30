@@ -75,6 +75,7 @@ type AuthService struct {
 	userRepo              UserRepository
 	redeemRepo            RedeemCodeRepository
 	refreshTokenCache     RefreshTokenCache
+	desktopAuthCodes      DesktopAuthCodeStore
 	cfg                   *config.Config
 	settingService        *SettingService
 	emailService          *EmailService

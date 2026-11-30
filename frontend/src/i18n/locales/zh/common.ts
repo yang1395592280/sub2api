@@ -353,6 +353,12 @@ export default {
       EMAIL_BLOCKED: '该邮箱不允许注册，请更换其他邮箱。',
     },
     registrationFailed: '注册失败，请重试。',
+    desktopAuthorizationTitle: '登录 Loomex Agent',
+    desktopAuthorizationAccount: '使用 {email} 继续。授权后，桌面应用可以访问你的账号。',
+    desktopAuthorizationHint: '请在你主动从 Loomex Agent 发起登录时确认授权。',
+    desktopAuthorizationApprove: '确认授权',
+    desktopAuthorizationInvalid: '授权请求无效。请返回 Loomex Agent 重新发起登录。',
+    desktopAuthorizationFailed: '授权失败。请返回 Loomex Agent 重试。',
     emailDomainRegistrationLimit:
       '该邮箱域名无法注册新账户。请使用主流邮箱注册；如需使用企业邮箱，请联系客服添加域名白名单。',
     emailSuffixNotAllowed: '该邮箱域名不在允许注册范围内。',

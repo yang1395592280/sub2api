@@ -488,7 +488,7 @@ func (s *MCPOAuthService) Token(ctx context.Context, input MCPOAuthTokenInput, r
 	}
 	var grantID, credentialHash string
 	if input.GrantType == "authorization_code" {
-		if !validMCPOAuthSecret(input.Code, "mcp_code_") || !validMCPCodeVerifier(input.CodeVerifier) {
+		if !validMCPOAuthSecret(input.Code, "mcp_code_") || !validPKCECodeVerifier(input.CodeVerifier) {
 			return nil, mcpOAuthError("invalid_grant", "Invalid authorization code or verifier")
 		}
 		credentialHash = hashMCPOAuthSecret(input.Code)
@@ -577,7 +577,7 @@ func newMCPOAuthTokens(grant *MCPOAuthGrant, now time.Time, includeRefresh bool)
 	return result, accessRecord, refreshRecord, nil
 }
 
-func validMCPCodeVerifier(value string) bool {
+func validPKCECodeVerifier(value string) bool {
 	if len(value) < 43 || len(value) > 128 {
 		return false
 	}

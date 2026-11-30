@@ -13,6 +13,7 @@ import { useRoutePrefetch } from '@/composables/useRoutePrefetch'
 import { getSetupStatus } from '@/api/setup'
 import { resolveCompletedSetupRedirectPath } from './setupRedirect'
 import { resolveRouteDocumentTitle } from './title'
+import { DESKTOP_AUTHORIZATION_PATH, desktopAuthorizationReturnPath } from '@/utils/desktopAuthCallback'
 
 /**
  * Route definitions with lazy loading
@@ -380,6 +381,12 @@ const routes: RouteRecordRaw[] = [
       title: 'Authorize MCP Application',
       titleKey: 'mcp.consentTitle'
     }
+  },
+  {
+    path: DESKTOP_AUTHORIZATION_PATH,
+    name: 'DesktopAuthorize',
+    component: () => import('@/views/auth/DesktopAuthorizeView.vue'),
+    meta: { requiresAuth: true, titleKey: 'auth.desktopAuthorizationTitle' }
   },
   {
     path: '/profile',
@@ -1049,6 +1056,11 @@ router.beforeEach(async (to, _from, next) => {
       // (they are blocked from all protected routes, so redirecting would cause a loop)
       if (appStore.backendModeEnabled && !authStore.isAdmin) {
         next()
+        return
+      }
+      const desktopAuthorization = desktopAuthorizationReturnPath(to.query.redirect)
+      if (desktopAuthorization) {
+        next(desktopAuthorization)
         return
       }
       // Admin users go to admin dashboard, regular users go to user dashboard
