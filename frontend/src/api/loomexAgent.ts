@@ -36,6 +36,7 @@ export interface UserFeedbackItem {
   source: string
   category: 'bug' | 'suggestion' | 'billing' | 'other' | string
   content: string
+  images?: string[]
   app_version: string
   os_info: string
   status: 'pending' | 'reviewing' | 'resolved' | 'closed' | string

@@ -228,6 +228,19 @@
 
               <p class="mt-2 whitespace-pre-wrap text-sm text-gray-800 dark:text-gray-200">{{ item.content }}</p>
 
+              <div v-if="item.images && item.images.length > 0" class="mt-3 flex flex-wrap gap-2">
+                <button
+                  v-for="(imgSrc, idx) in item.images"
+                  :key="idx"
+                  type="button"
+                  class="h-20 w-24 overflow-hidden rounded-lg border border-gray-200 bg-gray-50 transition-transform hover:scale-105 dark:border-dark-600 dark:bg-dark-700"
+                  title="点击查看大图"
+                  @click="lightboxSrc = imgSrc"
+                >
+                  <img :src="imgSrc" :alt="`反馈截图 ${idx + 1}`" class="h-full w-full object-cover" />
+                </button>
+              </div>
+
               <div v-if="item.admin_reply && editingId !== item.id" class="mt-3 rounded-lg bg-emerald-50/70 p-3 text-xs text-emerald-900 dark:bg-emerald-900/20 dark:text-emerald-200">
                 <div class="font-semibold">管理员回复（{{ formatTime(item.replied_at || item.updated_at) }}）：</div>
                 <div class="mt-1 whitespace-pre-wrap">{{ item.admin_reply }}</div>
@@ -276,6 +289,29 @@
         </section>
       </template>
     </div>
+
+    <!-- Feedback Image Lightbox -->
+    <Teleport to="body">
+      <div
+        v-if="lightboxSrc"
+        class="fixed inset-0 z-[9999] flex items-center justify-center bg-black/80 p-6 backdrop-blur-sm"
+        @click="lightboxSrc = null"
+      >
+        <button
+          type="button"
+          class="absolute right-5 top-5 rounded-full bg-white/15 px-3 py-1.5 text-sm font-medium text-white hover:bg-white/25"
+          @click="lightboxSrc = null"
+        >
+          关闭
+        </button>
+        <img
+          :src="lightboxSrc"
+          alt="反馈大图预览"
+          class="max-h-[88vh] max-w-[92vw] rounded-xl border border-white/20 object-contain shadow-2xl"
+          @click.stop
+        />
+      </div>
+    </Teleport>
   </AppLayout>
 </template>
 
@@ -310,6 +346,7 @@ const feedbackFilter = reactive({
   keyword: ''
 })
 const editingId = ref<number | null>(null)
+const lightboxSrc = ref<string | null>(null)
 const savingReply = ref(false)
 const replyForm = reactive({
   status: 'resolved',

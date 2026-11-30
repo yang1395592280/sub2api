@@ -153,11 +153,12 @@ func (h *LoomexAgentHandler) SubmitFeedback(c *gin.Context) {
 		return
 	}
 	var req struct {
-		Source     string `json:"source"`
-		Category   string `json:"category"`
-		Content    string `json:"content"`
-		AppVersion string `json:"app_version"`
-		OSInfo     string `json:"os_info"`
+		Source     string   `json:"source"`
+		Category   string   `json:"category"`
+		Content    string   `json:"content"`
+		Images     []string `json:"images"`
+		AppVersion string   `json:"app_version"`
+		OSInfo     string   `json:"os_info"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.BadRequest(c, "无效的反馈参数")
@@ -167,11 +168,12 @@ func (h *LoomexAgentHandler) SubmitFeedback(c *gin.Context) {
 		Source:     req.Source,
 		Category:   req.Category,
 		Content:    req.Content,
+		Images:     req.Images,
 		AppVersion: req.AppVersion,
 		OSInfo:     req.OSInfo,
 	})
 	if err != nil {
-		if errors.Is(err, service.ErrFeedbackInvalidContent) {
+		if errors.Is(err, service.ErrFeedbackInvalidContent) || errors.Is(err, service.ErrFeedbackInvalidImages) {
 			response.BadRequest(c, err.Error())
 			return
 		}

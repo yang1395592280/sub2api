@@ -266,4 +266,17 @@ func TestLoomexAgentUsageMetaAndRemoteProjects(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Equal(t, "run_task", cmd.Type)
+
+	// 6. Feedback image encoding/decoding roundtrip & validation
+	sampleImg := "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+	imgs, err := sanitizeFeedbackImages([]string{sampleImg})
+	require.NoError(t, err)
+	require.Len(t, imgs, 1)
+	packed := encodeFeedbackContentWithImages("界面截图如附", imgs)
+	cleanText, unpacked := decodeFeedbackContentWithImages(packed)
+	require.Equal(t, "界面截图如附", cleanText)
+	require.Equal(t, []string{sampleImg}, unpacked)
+
+	_, err = sanitizeFeedbackImages([]string{"https://evil.example/a.png"})
+	require.ErrorIs(t, err, ErrFeedbackInvalidImages)
 }
