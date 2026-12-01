@@ -5,6 +5,7 @@ export interface LoomexAgentSettings {
   discount_multiplier: number
   max_devices_per_user: number
   online_ttl_seconds: number
+  min_discount_version: string
 }
 
 export interface LoomexAgentOnlineDevice {

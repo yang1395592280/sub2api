@@ -8,13 +8,16 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
+	"go.uber.org/zap"
 )
 
 // LoomexAgentDiscountMiddleware verifies signed Loomex Agent gateway requests and
 // injects the verified discount multiplier into request context for balance pay-as-you-go billing.
-// Requests without agent headers or with invalid/expired signatures gracefully fall back to standard pricing.
+// Requests without agent headers, from third-party CLI/proxy tools (e.g. Magpie/Codex/Claude Code),
+// or with invalid/expired signatures gracefully fall back to standard pricing.
 func LoomexAgentDiscountMiddleware(agentService *service.LoomexAgentService) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if agentService == nil {
@@ -33,6 +36,23 @@ func LoomexAgentDiscountMiddleware(agentService *service.LoomexAgentService) gin
 			return
 		}
 
+		clientIP := SecurityClientIP(c)
+
+		// Exclusive CLI-only groups (e.g. Claude Code only) are never eligible for Loomex Agent discount.
+		if apiKey.Group != nil && apiKey.Group.ClaudeCodeOnly {
+			logger.FromContext(c.Request.Context()).Warn("loomex agent discount rejected",
+				zap.String("reason", "group_claude_code_only"),
+				zap.Int64("user_id", apiKey.User.ID),
+				zap.Int64("api_key_id", apiKey.ID),
+				zap.String("api_key_name", apiKey.Name),
+				zap.String("client_ip", clientIP),
+				zap.String("user_agent", c.GetHeader("User-Agent")),
+			)
+			c.Header(service.LoomexAgentHeaderDiscount, "none")
+			c.Next()
+			return
+		}
+
 		var bodyBytes []byte
 		if c.Request.Body != nil {
 			raw, err := io.ReadAll(c.Request.Body)
@@ -43,6 +63,23 @@ func LoomexAgentDiscountMiddleware(agentService *service.LoomexAgentService) gin
 			bodyBytes = raw
 			c.Request.Body = io.NopCloser(bytes.NewReader(bodyBytes))
 		}
+
+		// Reject third-party CLI / local gateway proxies (e.g. Magpie + Codex CLI) trying to spoof agent discount.
+		if blocked, reason := service.DetectExternalClientForLoomexDiscount(c.Request.Header, bodyBytes); blocked {
+			logger.FromContext(c.Request.Context()).Warn("loomex agent discount rejected",
+				zap.String("reason", reason),
+				zap.Int64("user_id", apiKey.User.ID),
+				zap.Int64("api_key_id", apiKey.ID),
+				zap.String("api_key_name", apiKey.Name),
+				zap.String("client_ip", clientIP),
+				zap.String("user_agent", c.GetHeader("User-Agent")),
+				zap.String("originator", c.GetHeader("originator")),
+			)
+			c.Header(service.LoomexAgentHeaderDiscount, "none")
+			c.Next()
+			return
+		}
+
 		sum := sha256.Sum256(bodyBytes)
 		bodySHA256 := hex.EncodeToString(sum[:])
 
@@ -58,6 +95,7 @@ func LoomexAgentDiscountMiddleware(agentService *service.LoomexAgentService) gin
 				Method:     c.Request.Method,
 				Path:       c.Request.URL.Path,
 				BodySHA256: bodySHA256,
+				ClientIP:   clientIP,
 			},
 		)
 		if verified {
@@ -70,6 +108,14 @@ func LoomexAgentDiscountMiddleware(agentService *service.LoomexAgentService) gin
 			}
 			c.Request = c.Request.WithContext(ctx)
 		} else {
+			logger.FromContext(c.Request.Context()).Warn("loomex agent discount rejected",
+				zap.String("reason", "signature_or_session_invalid"),
+				zap.Int64("user_id", apiKey.User.ID),
+				zap.Int64("api_key_id", apiKey.ID),
+				zap.String("api_key_name", apiKey.Name),
+				zap.String("client_ip", clientIP),
+				zap.String("user_agent", c.GetHeader("User-Agent")),
+			)
 			c.Header(service.LoomexAgentHeaderDiscount, "none")
 		}
 		c.Next()

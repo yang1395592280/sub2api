@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"net/http"
 	"strconv"
 	"testing"
 	"time"
@@ -279,4 +280,292 @@ func TestLoomexAgentUsageMetaAndRemoteProjects(t *testing.T) {
 
 	_, err = sanitizeFeedbackImages([]string{"https://evil.example/a.png"})
 	require.ErrorIs(t, err, ErrFeedbackInvalidImages)
+}
+
+func TestLoomexAgentService_AntiSpoofingHardening(t *testing.T) {
+	ctx := context.Background()
+	svc := NewLoomexAgentService(nil, nil, nil)
+
+	// 1. Re-registering the exact same device_id revokes the previous session token.
+	reg1, err := svc.RegisterSession(ctx, 100, LoomexAgentRegisterRequest{
+		DeviceID:   "win-pc-stable-01",
+		DeviceName: "Loomex Agent (WIN)",
+		OS:         "windows",
+		Arch:       "x86_64",
+		AppVersion: "0.1.14",
+	}, "198.51.100.10")
+	require.NoError(t, err)
+
+	reg2, err := svc.RegisterSession(ctx, 100, LoomexAgentRegisterRequest{
+		DeviceID:   "win-pc-stable-01",
+		DeviceName: "Loomex Agent (WIN)",
+		OS:         "windows",
+		Arch:       "x86_64",
+		AppVersion: "0.1.14",
+	}, "198.51.100.10")
+	require.NoError(t, err)
+	require.NotEqual(t, reg1.SessionToken, reg2.SessionToken)
+
+	apiKey := "sk-loomex-hardening-key"
+	body := `{"model":"gpt-5.4","input":"hello"}`
+	bodyHash := sha256HexString(body)
+	keyHash := sha256HexString(apiKey)
+	nowStr := strconv.FormatInt(time.Now().Unix(), 10)
+
+	// Old token must no longer validate.
+	oldSig := ComputeLoomexAgentSignature(reg1.SigningSecret, "POST", "/v1/responses", nowStr, "nonce-old-token-1", keyHash, bodyHash)
+	_, _, ok := svc.VerifyGatewayDiscount(ctx, 100, apiKey, LoomexAgentSignatureInput{
+		Token:      reg1.SessionToken,
+		Timestamp:  nowStr,
+		Nonce:      "nonce-old-token-1",
+		Signature:  oldSig,
+		Method:     "POST",
+		Path:       "/v1/responses",
+		BodySHA256: bodyHash,
+		ClientIP:   "198.51.100.10",
+	})
+	require.False(t, ok, "revoked token from re-registered device must fail")
+
+	// 2. Multi-IP session sharing (> 2 distinct IPs within 10m) rejects discount and revokes token.
+	for i, ip := range []string{"198.51.100.10", "198.51.100.11"} {
+		nonce := fmt.Sprintf("nonce-multi-ip-%d", i)
+		sig := ComputeLoomexAgentSignature(reg2.SigningSecret, "POST", "/v1/responses", nowStr, nonce, keyHash, bodyHash)
+		disc, _, valid := svc.VerifyGatewayDiscount(ctx, 100, apiKey, LoomexAgentSignatureInput{
+			Token:      reg2.SessionToken,
+			Timestamp:  nowStr,
+			Nonce:      nonce,
+			Signature:  sig,
+			Method:     "POST",
+			Path:       "/v1/responses",
+			BodySHA256: bodyHash,
+			ClientIP:   ip,
+		})
+		require.True(t, valid, "up to 2 distinct IPs should be tolerated for dual-stack/roaming")
+		require.InDelta(t, 0.8, disc, 1e-9)
+	}
+	sig3 := ComputeLoomexAgentSignature(reg2.SigningSecret, "POST", "/v1/responses", nowStr, "nonce-multi-ip-3", keyHash, bodyHash)
+	_, _, valid3 := svc.VerifyGatewayDiscount(ctx, 100, apiKey, LoomexAgentSignatureInput{
+		Token:      reg2.SessionToken,
+		Timestamp:  nowStr,
+		Nonce:      "nonce-multi-ip-3",
+		Signature:  sig3,
+		Method:     "POST",
+		Path:       "/v1/responses",
+		BodySHA256: bodyHash,
+		ClientIP:   "203.0.113.99",
+	})
+	require.False(t, valid3, "3rd distinct IP on the same session must be rejected as token sharing")
+
+	// After revocation, even the original IP is rejected.
+	sig4 := ComputeLoomexAgentSignature(reg2.SigningSecret, "POST", "/v1/responses", nowStr, "nonce-multi-ip-4", keyHash, bodyHash)
+	_, _, valid4 := svc.VerifyGatewayDiscount(ctx, 100, apiKey, LoomexAgentSignatureInput{
+		Token:      reg2.SessionToken,
+		Timestamp:  nowStr,
+		Nonce:      "nonce-multi-ip-4",
+		Signature:  sig4,
+		Method:     "POST",
+		Path:       "/v1/responses",
+		BodySHA256: bodyHash,
+		ClientIP:   "198.51.100.10",
+	})
+	require.False(t, valid4)
+
+	// 3. Invalid metadata and registration burst rate limit.
+	_, err = svc.RegisterSession(ctx, 101, LoomexAgentRegisterRequest{
+		DeviceID:   "dev-invalid-os",
+		OS:         "fake-os",
+		Arch:       "arm64",
+		AppVersion: "0.1.14",
+	}, "127.0.0.1")
+	require.Error(t, err)
+
+	for i := 0; i < loomexAgentRegisterRateLimitMax; i++ {
+		_, err = svc.RegisterSession(ctx, 202, LoomexAgentRegisterRequest{
+			DeviceID:   fmt.Sprintf("burst-device-%02d", i),
+			OS:         "darwin",
+			Arch:       "arm64",
+			AppVersion: "0.1.14",
+		}, "127.0.0.1")
+		require.NoError(t, err)
+	}
+	_, err = svc.RegisterSession(ctx, 202, LoomexAgentRegisterRequest{
+		DeviceID:   "burst-device-overflow",
+		OS:         "darwin",
+		Arch:       "arm64",
+		AppVersion: "0.1.14",
+	}, "127.0.0.1")
+	require.ErrorIs(t, err, ErrLoomexAgentRegisterRateLimited)
+}
+
+func TestDetectExternalClientForLoomexDiscount(t *testing.T) {
+	// Legitimate Loomex Agent (Pi runtime) request should NOT be blocked.
+	legitHeaders := http.Header{
+		"User-Agent": []string{"OpenAI/JS 4.86.1"},
+	}
+	legitBody := []byte(`{"model":"gpt-5.4","instructions":"You are an expert coding assistant.","tools":[{"type":"function","name":"read"},{"type":"function","name":"bash"}]}`)
+	blocked, reason := DetectExternalClientForLoomexDiscount(legitHeaders, legitBody)
+	require.False(t, blocked, "legitimate Pi SDK request must pass, got reason=%s", reason)
+
+	// Codex CLI headers must be blocked.
+	codexHeaders := http.Header{
+		"User-Agent": []string{"codex_cli_rs/0.144.0 (macOS; arm64)"},
+		"Originator": []string{"codex_cli_rs"},
+	}
+	blocked, _ = DetectExternalClientForLoomexDiscount(codexHeaders, nil)
+	require.True(t, blocked)
+
+	// Magpie custom proxy header must be blocked.
+	magpieHeaders := http.Header{
+		"User-Agent":       []string{"OpenAI/JS 4.86.1"},
+		"X-Magpie-Account": []string{"pool-1"},
+	}
+	blocked, _ = DetectExternalClientForLoomexDiscount(magpieHeaders, nil)
+	require.True(t, blocked)
+
+	// Magpie spoofing clean UA while forwarding Codex CLI instructions body must STILL be blocked.
+	codexBody := []byte(`{"model":"gpt-5.3-codex","instructions":"You are Codex, based on GPT-5. You are running as a coding agent in the Codex CLI."}`)
+	blocked, reason = DetectExternalClientForLoomexDiscount(legitHeaders, codexBody)
+	require.True(t, blocked)
+	require.Equal(t, "codex_instructions_fingerprint", reason)
+
+	// Magpie spoofing clean UA while forwarding Codex apply_patch + shell_command tools must be blocked.
+	codexToolsBody := []byte(`{"model":"gpt-5.3-codex","tools":[{"type":"custom","name":"apply_patch"},{"type":"function","name":"shell_command"}]}`)
+	blocked, reason = DetectExternalClientForLoomexDiscount(legitHeaders, codexToolsBody)
+	require.True(t, blocked)
+	require.Equal(t, "codex_tools_fingerprint", reason)
+
+	// Claude Code official CLI system prompt must be blocked.
+	claudeCodeBody := []byte(`{"model":"claude-sonnet-4-6","system":[{"type":"text","text":"You are Claude Code, Anthropic's official CLI for Claude."}]}`)
+	blocked, reason = DetectExternalClientForLoomexDiscount(http.Header{"User-Agent": []string{"Anthropic/JS 0.39.0"}}, claudeCodeBody)
+	require.True(t, blocked)
+	require.Equal(t, "claude_code_system_fingerprint", reason)
+}
+
+func TestLoomexAgentService_MinDiscountVersion(t *testing.T) {
+	ctx := context.Background()
+	svc := NewLoomexAgentService(nil, nil, nil)
+
+	// Invalid min_discount_version must be rejected.
+	_, err := svc.UpdateSettings(ctx, LoomexAgentSettings{
+		DiscountEnabled:    true,
+		DiscountMultiplier: 0.8,
+		MaxDevicesPerUser:  5,
+		OnlineTTLSeconds:   120,
+		MinDiscountVersion: "not-a-version",
+	})
+	require.ErrorIs(t, err, ErrLoomexAgentInvalidSettings)
+
+	// Configure min_discount_version = "v0.1.15" (normalized to "0.1.15").
+	saved, err := svc.UpdateSettings(ctx, LoomexAgentSettings{
+		DiscountEnabled:    true,
+		DiscountMultiplier: 0.8,
+		MaxDevicesPerUser:  5,
+		OnlineTTLSeconds:   120,
+		MinDiscountVersion: "v0.1.15",
+	})
+	require.NoError(t, err)
+	require.Equal(t, "0.1.15", saved.MinDiscountVersion)
+
+	apiKey := "sk-loomex-minver-key"
+	body := `{"model":"gpt-5.4","input":"hello"}`
+	bodyHash := sha256HexString(body)
+	keyHash := sha256HexString(apiKey)
+	nowStr := strconv.FormatInt(time.Now().Unix(), 10)
+
+	// Old version (0.1.14) can still register and heartbeat, but does NOT get discount.
+	oldReg, err := svc.RegisterSession(ctx, 200, LoomexAgentRegisterRequest{
+		DeviceID:   "old-client-01",
+		DeviceName: "Old Client",
+		OS:         "macos",
+		Arch:       "aarch64",
+		AppVersion: "0.1.14",
+	}, "198.51.100.20")
+	require.NoError(t, err)
+	require.False(t, oldReg.DiscountEnabled)
+
+	oldHb, err := svc.Heartbeat(ctx, 200, LoomexAgentHeartbeatRequest{
+		SessionToken: oldReg.SessionToken,
+		AppVersion:   "0.1.14",
+	}, "198.51.100.20")
+	require.NoError(t, err)
+	require.False(t, oldHb.DiscountEnabled)
+
+	oldSig := ComputeLoomexAgentSignature(oldReg.SigningSecret, "POST", "/v1/responses", nowStr, "nonce-old-ver-1", keyHash, bodyHash)
+	_, _, oldOk := svc.VerifyGatewayDiscount(ctx, 200, apiKey, LoomexAgentSignatureInput{
+		Token:      oldReg.SessionToken,
+		Timestamp:  nowStr,
+		Nonce:      "nonce-old-ver-1",
+		Signature:  oldSig,
+		Method:     "POST",
+		Path:       "/v1/responses",
+		BodySHA256: bodyHash,
+		ClientIP:   "198.51.100.20",
+	})
+	require.False(t, oldOk)
+
+	// Missing app_version also does NOT get discount when threshold is set.
+	emptyVerReg, err := svc.RegisterSession(ctx, 201, LoomexAgentRegisterRequest{
+		DeviceID:   "empty-ver-01",
+		DeviceName: "Legacy Client",
+		OS:         "windows",
+		Arch:       "x86_64",
+		AppVersion: "",
+	}, "198.51.100.21")
+	require.NoError(t, err)
+	require.False(t, emptyVerReg.DiscountEnabled)
+
+	// New version (0.1.15) gets full 0.8 discount.
+	newReg, err := svc.RegisterSession(ctx, 202, LoomexAgentRegisterRequest{
+		DeviceID:   "new-client-01",
+		DeviceName: "New Client",
+		OS:         "macos",
+		Arch:       "aarch64",
+		AppVersion: "0.1.15",
+	}, "198.51.100.22")
+	require.NoError(t, err)
+	require.True(t, newReg.DiscountEnabled)
+
+	newSig := ComputeLoomexAgentSignature(newReg.SigningSecret, "POST", "/v1/responses", nowStr, "nonce-new-ver-1", keyHash, bodyHash)
+	disc, _, newOk := svc.VerifyGatewayDiscount(ctx, 202, apiKey, LoomexAgentSignatureInput{
+		Token:      newReg.SessionToken,
+		Timestamp:  nowStr,
+		Nonce:      "nonce-new-ver-1",
+		Signature:  newSig,
+		Method:     "POST",
+		Path:       "/v1/responses",
+		BodySHA256: bodyHash,
+		ClientIP:   "198.51.100.22",
+	})
+	require.True(t, newOk)
+	require.InDelta(t, 0.8, disc, 1e-9)
+
+	// Higher minor version (0.2.0 > 0.1.15) also passes.
+	require.True(t, meetsLoomexAgentMinVersion("0.2.0", "0.1.15"))
+	require.True(t, meetsLoomexAgentMinVersion("1.0.0", "0.1.15"))
+	require.False(t, meetsLoomexAgentMinVersion("0.1.9", "0.1.15"))
+
+	// Clearing min_discount_version restores discount for old version immediately.
+	cleared, err := svc.UpdateSettings(ctx, LoomexAgentSettings{
+		DiscountEnabled:    true,
+		DiscountMultiplier: 0.8,
+		MaxDevicesPerUser:  5,
+		OnlineTTLSeconds:   120,
+		MinDiscountVersion: "",
+	})
+	require.NoError(t, err)
+	require.Empty(t, cleared.MinDiscountVersion)
+
+	oldSig2 := ComputeLoomexAgentSignature(oldReg.SigningSecret, "POST", "/v1/responses", nowStr, "nonce-old-ver-2", keyHash, bodyHash)
+	disc2, _, oldOk2 := svc.VerifyGatewayDiscount(ctx, 200, apiKey, LoomexAgentSignatureInput{
+		Token:      oldReg.SessionToken,
+		Timestamp:  nowStr,
+		Nonce:      "nonce-old-ver-2",
+		Signature:  oldSig2,
+		Method:     "POST",
+		Path:       "/v1/responses",
+		BodySHA256: bodyHash,
+		ClientIP:   "198.51.100.20",
+	})
+	require.True(t, oldOk2)
+	require.InDelta(t, 0.8, disc2, 1e-9)
 }

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/http"
 	"sort"
 	"strconv"
 	"strings"
@@ -17,7 +18,9 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/redis/go-redis/v9"
+	"github.com/tidwall/gjson"
 )
 
 const (
@@ -31,11 +34,13 @@ const (
 	SettingKeyLoomexAgentDiscountMultiplier = "loomex_agent_discount_multiplier"
 	SettingKeyLoomexAgentMaxDevicesPerUser  = "loomex_agent_max_devices_per_user"
 	SettingKeyLoomexAgentOnlineTTLSeconds   = "loomex_agent_online_ttl_seconds"
+	SettingKeyLoomexAgentMinDiscountVersion = "loomex_agent_min_discount_version"
 
 	defaultLoomexAgentDiscountEnabled    = true
 	defaultLoomexAgentDiscountMultiplier = 0.8
 	defaultLoomexAgentMaxDevicesPerUser  = 5
 	defaultLoomexAgentOnlineTTLSeconds   = 120
+	defaultLoomexAgentMinDiscountVersion = ""
 	loomexAgentSessionTTL                = 30 * time.Minute
 	loomexAgentMaxClockSkewSeconds       = 60
 	loomexAgentNonceTTL                  = 150 * time.Second
@@ -47,12 +52,21 @@ const (
 	redisKeyLoomexAgentOnlineInfoPrefix  = "loomex:agent:online:info:"
 	redisKeyLoomexAgentUserSessionPrefix = "loomex:agent:user_sessions:"
 	redisKeyLoomexAgentNoncePrefix       = "loomex:agent:nonce:"
+	redisKeyLoomexAgentRegRatePrefix     = "loomex:agent:reg_rate:"
+	redisKeyLoomexAgentSessionIPsPrefix  = "loomex:agent:sess_ips:"
+
+	loomexAgentRegisterRateLimitMax    = 10
+	loomexAgentRegisterRateLimitWindow = time.Minute
+	loomexAgentSessionMaxDistinctIPs   = 2
+	loomexAgentSessionIPsWindow        = 10 * time.Minute
+	loomexAgentBodyInspectMaxBytes     = 2 * 1024 * 1024
 )
 
 var (
-	ErrLoomexAgentSessionInvalid  = errors.New("invalid or expired agent session")
-	ErrLoomexAgentDeviceNotFound  = errors.New("agent device not found")
-	ErrLoomexAgentInvalidSettings = errors.New("invalid loomex agent settings")
+	ErrLoomexAgentSessionInvalid     = errors.New("invalid or expired agent session")
+	ErrLoomexAgentDeviceNotFound     = errors.New("agent device not found")
+	ErrLoomexAgentInvalidSettings    = errors.New("invalid loomex agent settings")
+	ErrLoomexAgentRegisterRateLimited = errors.New("too many agent session registrations, please retry later")
 )
 
 type AgentDevice struct {
@@ -84,6 +98,7 @@ type LoomexAgentSettings struct {
 	DiscountMultiplier float64 `json:"discount_multiplier"`
 	MaxDevicesPerUser  int     `json:"max_devices_per_user"`
 	OnlineTTLSeconds   int     `json:"online_ttl_seconds"`
+	MinDiscountVersion string  `json:"min_discount_version"`
 }
 
 type LoomexAgentRegisterRequest struct {
@@ -145,6 +160,7 @@ type LoomexAgentSignatureInput struct {
 	Method     string
 	Path       string
 	BodySHA256 string
+	ClientIP   string
 }
 
 type loomexAgentSessionRecord struct {
@@ -177,6 +193,8 @@ type LoomexAgentService struct {
 	memOnline     map[string]*LoomexAgentOnlineDevice
 	memUserTokens map[int64][]string
 	memNonces     map[string]time.Time
+	memRegTimes   map[int64][]time.Time
+	memSessionIPs map[string]map[string]time.Time
 
 	remoteOnce sync.Once
 	remoteHub  *loomexRemoteSyncState
@@ -191,6 +209,8 @@ func NewLoomexAgentService(repo LoomexAgentRepository, settingRepo SettingReposi
 		memOnline:     make(map[string]*LoomexAgentOnlineDevice),
 		memUserTokens: make(map[int64][]string),
 		memNonces:     make(map[string]time.Time),
+		memRegTimes:   make(map[int64][]time.Time),
+		memSessionIPs: make(map[string]map[string]time.Time),
 	}
 }
 
@@ -315,6 +335,7 @@ func DefaultLoomexAgentSettings() LoomexAgentSettings {
 		DiscountMultiplier: defaultLoomexAgentDiscountMultiplier,
 		MaxDevicesPerUser:  defaultLoomexAgentMaxDevicesPerUser,
 		OnlineTTLSeconds:   defaultLoomexAgentOnlineTTLSeconds,
+		MinDiscountVersion: defaultLoomexAgentMinDiscountVersion,
 	}
 }
 
@@ -337,6 +358,7 @@ func (s *LoomexAgentService) GetSettings(ctx context.Context) LoomexAgentSetting
 			SettingKeyLoomexAgentDiscountMultiplier,
 			SettingKeyLoomexAgentMaxDevicesPerUser,
 			SettingKeyLoomexAgentOnlineTTLSeconds,
+			SettingKeyLoomexAgentMinDiscountVersion,
 		})
 		if err == nil {
 			if v, ok := raw[SettingKeyLoomexAgentDiscountEnabled]; ok && strings.TrimSpace(v) != "" {
@@ -355,6 +377,11 @@ func (s *LoomexAgentService) GetSettings(ctx context.Context) LoomexAgentSetting
 			if v, ok := raw[SettingKeyLoomexAgentOnlineTTLSeconds]; ok && strings.TrimSpace(v) != "" {
 				if parsed, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && parsed >= 30 && parsed <= 600 {
 					cfg.OnlineTTLSeconds = parsed
+				}
+			}
+			if v, ok := raw[SettingKeyLoomexAgentMinDiscountVersion]; ok && strings.TrimSpace(v) != "" {
+				if normalized, _, valid := parseLoomexAgentSemver(v); valid {
+					cfg.MinDiscountVersion = normalized
 				}
 			}
 		}
@@ -378,6 +405,16 @@ func (s *LoomexAgentService) UpdateSettings(ctx context.Context, next LoomexAgen
 	if next.OnlineTTLSeconds < 30 || next.OnlineTTLSeconds > 600 {
 		return LoomexAgentSettings{}, fmt.Errorf("%w: online_ttl_seconds must be between 30 and 600", ErrLoomexAgentInvalidSettings)
 	}
+	minVerRaw := strings.TrimSpace(next.MinDiscountVersion)
+	if minVerRaw != "" {
+		normalized, _, valid := parseLoomexAgentSemver(minVerRaw)
+		if !valid {
+			return LoomexAgentSettings{}, fmt.Errorf("%w: min_discount_version must be a valid version (e.g. 0.1.15) or empty", ErrLoomexAgentInvalidSettings)
+		}
+		next.MinDiscountVersion = normalized
+	} else {
+		next.MinDiscountVersion = ""
+	}
 	next.DiscountMultiplier = math.Round(next.DiscountMultiplier*1000) / 1000
 	if s.settingRepo != nil {
 		err := s.settingRepo.SetMultiple(ctx, map[string]string{
@@ -385,6 +422,7 @@ func (s *LoomexAgentService) UpdateSettings(ctx context.Context, next LoomexAgen
 			SettingKeyLoomexAgentDiscountMultiplier: strconv.FormatFloat(next.DiscountMultiplier, 'f', -1, 64),
 			SettingKeyLoomexAgentMaxDevicesPerUser:  strconv.Itoa(next.MaxDevicesPerUser),
 			SettingKeyLoomexAgentOnlineTTLSeconds:   strconv.Itoa(next.OnlineTTLSeconds),
+			SettingKeyLoomexAgentMinDiscountVersion: next.MinDiscountVersion,
 		})
 		if err != nil {
 			return LoomexAgentSettings{}, err
@@ -402,6 +440,9 @@ func (s *LoomexAgentService) RegisterSession(ctx context.Context, userID int64, 
 	if userID <= 0 {
 		return nil, ErrLoomexAgentSessionInvalid
 	}
+	if !s.allowSessionRegistration(ctx, userID) {
+		return nil, ErrLoomexAgentRegisterRateLimited
+	}
 	deviceID := strings.TrimSpace(req.DeviceID)
 	if len(deviceID) < 6 || len(deviceID) > 128 {
 		return nil, fmt.Errorf("device_id must be 6-128 characters")
@@ -410,17 +451,26 @@ func (s *LoomexAgentService) RegisterSession(ctx context.Context, userID int64, 
 	if len(deviceName) > 120 {
 		deviceName = deviceName[:120]
 	}
-	osName := strings.TrimSpace(req.OS)
+	osName := strings.ToLower(strings.TrimSpace(req.OS))
 	if len(osName) > 32 {
 		osName = osName[:32]
 	}
-	arch := strings.TrimSpace(req.Arch)
+	if osName != "" && !isAllowedLoomexAgentOS(osName) {
+		return nil, fmt.Errorf("unsupported agent os")
+	}
+	arch := strings.ToLower(strings.TrimSpace(req.Arch))
 	if len(arch) > 32 {
 		arch = arch[:32]
+	}
+	if arch != "" && !isAllowedLoomexAgentArch(arch) {
+		return nil, fmt.Errorf("unsupported agent arch")
 	}
 	appVersion := strings.TrimSpace(req.AppVersion)
 	if len(appVersion) > 32 {
 		appVersion = appVersion[:32]
+	}
+	if appVersion != "" && !isValidLoomexAgentSemver(appVersion) {
+		return nil, fmt.Errorf("invalid agent app_version")
 	}
 	if deviceName == "" {
 		if osName != "" {
@@ -476,12 +526,13 @@ func (s *LoomexAgentService) RegisterSession(ctx context.Context, userID int64, 
 	}
 	s.markOnline(ctx, rec, settings)
 
+	effectiveDiscountEnabled := settings.DiscountEnabled && meetsLoomexAgentMinVersion(appVersion, settings.MinDiscountVersion)
 	return &LoomexAgentRegisterResponse{
 		SessionToken:       token,
 		SigningSecret:      secretRaw,
 		ExpiresIn:          int(loomexAgentSessionTTL.Seconds()),
 		HeartbeatInterval:  loomexAgentHeartbeatIntervalSeconds,
-		DiscountEnabled:    settings.DiscountEnabled,
+		DiscountEnabled:    effectiveDiscountEnabled,
 		DiscountMultiplier: settings.DiscountMultiplier,
 	}, nil
 }
@@ -497,7 +548,7 @@ func (s *LoomexAgentService) Heartbeat(ctx context.Context, userID int64, req Lo
 	}
 	now := time.Now().UTC()
 	rec.LastHeartbeatAt = now.Unix()
-	if v := strings.TrimSpace(req.AppVersion); v != "" {
+	if v := strings.TrimSpace(req.AppVersion); v != "" && isValidLoomexAgentSemver(v) {
 		rec.AppVersion = v
 	}
 	if clientIP != "" {
@@ -515,11 +566,12 @@ func (s *LoomexAgentService) Heartbeat(ctx context.Context, userID int64, req Lo
 	}
 	s.markOnline(ctx, rec, settings)
 
+	effectiveDiscountEnabled := settings.DiscountEnabled && meetsLoomexAgentMinVersion(rec.AppVersion, settings.MinDiscountVersion)
 	return &LoomexAgentHeartbeatResponse{
 		OK:                 true,
 		ExpiresIn:          int(loomexAgentSessionTTL.Seconds()),
 		HeartbeatInterval:  loomexAgentHeartbeatIntervalSeconds,
-		DiscountEnabled:    settings.DiscountEnabled,
+		DiscountEnabled:    effectiveDiscountEnabled,
 		DiscountMultiplier: settings.DiscountMultiplier,
 	}, nil
 }
@@ -592,6 +644,10 @@ func (s *LoomexAgentService) VerifyGatewayDiscount(ctx context.Context, expected
 	if !settings.DiscountEnabled || settings.DiscountMultiplier <= 0 || settings.DiscountMultiplier >= 1.0 {
 		return 1.0, rec.DeviceID, false
 	}
+	// Enforce minimum client version for discount eligibility when configured by admin.
+	if !meetsLoomexAgentMinVersion(rec.AppVersion, settings.MinDiscountVersion) {
+		return 1.0, rec.DeviceID, false
+	}
 	return settings.DiscountMultiplier, rec.DeviceID, true
 }
 
@@ -661,7 +717,202 @@ func (s *LoomexAgentService) verifySignature(ctx context.Context, expectedUserID
 	if !s.consumeNonce(ctx, token, nonce) {
 		return nil, false
 	}
+	// Anti-sharing: revoke session if the same signing token is used across too many distinct IPs concurrently.
+	if clientIP := strings.TrimSpace(sig.ClientIP); clientIP != "" {
+		if !s.recordAndCheckSessionIP(ctx, rec, clientIP) {
+			s.deleteSession(ctx, rec)
+			return nil, false
+		}
+	}
 	return rec, true
+}
+
+// DetectExternalClientForLoomexDiscount identifies third-party CLIs and local aggregator proxies
+// (e.g. Magpie, Codex CLI, OpenCode, Claude Code) attempting to piggyback on Loomex Agent's discount.
+// Returns (blocked, reason). Legitimate Loomex Agent Pi runtime requests (OpenAI/Anthropic/Gemini JS SDKs)
+// never carry these headers or system prompt/tool fingerprints.
+func DetectExternalClientForLoomexDiscount(headers http.Header, body []byte) (bool, string) {
+	if headers != nil {
+		ua := strings.TrimSpace(headers.Get("User-Agent"))
+		originator := strings.TrimSpace(headers.Get("originator"))
+		uaLower := strings.ToLower(ua)
+		origLower := strings.ToLower(originator)
+
+		if openai.IsCodexCLIRequest(ua) || openai.IsCodexOfficialClientByHeaders(ua, originator) {
+			return true, "codex_official_header"
+		}
+
+		for name := range headers {
+			lowerName := strings.ToLower(name)
+			if strings.HasPrefix(lowerName, "x-codex-") ||
+				strings.HasPrefix(lowerName, "x-magpie-") ||
+				strings.HasPrefix(lowerName, "x-opencode-") ||
+				strings.HasPrefix(lowerName, "x-claude-code-") {
+				return true, "external_proxy_header:" + lowerName
+			}
+		}
+
+		if origLower != "" {
+			for _, tok := range []string{"codex", "magpie", "opencode", "claude", "cursor", "cline"} {
+				if strings.Contains(origLower, tok) {
+					return true, "external_client_originator"
+				}
+			}
+		}
+
+		if uaLower != "" {
+			for _, tok := range []string{
+				"codex_cli",
+				"codex-cli",
+				"codex/",
+				"magpie",
+				"opencode",
+				"claude-cli",
+				"claude-code",
+				"cline",
+				"roocode",
+				"cursor/",
+				"windsurf",
+			} {
+				if strings.Contains(uaLower, tok) {
+					return true, "external_client_ua"
+				}
+			}
+		}
+	}
+
+	if len(body) > 0 && len(body) <= loomexAgentBodyInspectMaxBytes && gjson.ValidBytes(body) {
+		// 1. Codex CLI system instructions fingerprint (effective even if Magpie strips UA/originator).
+		if instr := gjson.GetBytes(body, "instructions"); instr.Exists() && instr.Type == gjson.String {
+			instrLower := strings.ToLower(instr.String())
+			if strings.Contains(instrLower, "you are codex, based on") ||
+				strings.Contains(instrLower, "coding agent running in the codex cli") {
+				return true, "codex_instructions_fingerprint"
+			}
+		}
+
+		// 2. Codex CLI native toolset fingerprint: apply_patch combined with Codex shell/plan tools.
+		if tools := gjson.GetBytes(body, "tools"); tools.Exists() && tools.IsArray() {
+			hasApplyPatch := false
+			hasCodexCompanionTool := false
+			tools.ForEach(func(_, item gjson.Result) bool {
+				toolName := strings.ToLower(strings.TrimSpace(item.Get("name").String()))
+				if toolName == "" {
+					toolName = strings.ToLower(strings.TrimSpace(item.Get("function.name").String()))
+				}
+				switch toolName {
+				case "apply_patch":
+					hasApplyPatch = true
+				case "shell_command", "exec_command", "update_plan", "shell":
+					hasCodexCompanionTool = true
+				}
+				return !(hasApplyPatch && hasCodexCompanionTool)
+			})
+			if hasApplyPatch && hasCodexCompanionTool {
+				return true, "codex_tools_fingerprint"
+			}
+		}
+
+		// 3. Claude Code official CLI system prompt fingerprint.
+		if sys := gjson.GetBytes(body, "system"); sys.Exists() {
+			checkClaudeCodeText := func(text string) bool {
+				low := strings.ToLower(text)
+				return strings.Contains(low, "you are claude code, anthropic's official cli for claude")
+			}
+			if sys.Type == gjson.String && checkClaudeCodeText(sys.String()) {
+				return true, "claude_code_system_fingerprint"
+			}
+			if sys.IsArray() {
+				matched := false
+				sys.ForEach(func(_, block gjson.Result) bool {
+					if checkClaudeCodeText(block.Get("text").String()) {
+						matched = true
+						return false
+					}
+					return true
+				})
+				if matched {
+					return true, "claude_code_system_fingerprint"
+				}
+			}
+		}
+	}
+
+	return false, ""
+}
+
+func isAllowedLoomexAgentOS(osName string) bool {
+	switch osName {
+	case "macos", "darwin", "windows", "linux":
+		return true
+	default:
+		return false
+	}
+}
+
+func isAllowedLoomexAgentArch(arch string) bool {
+	switch arch {
+	case "aarch64", "arm64", "x86_64", "x64", "amd64":
+		return true
+	default:
+		return false
+	}
+}
+
+func parseLoomexAgentSemver(raw string) (string, [3]int, bool) {
+	s := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(raw), "v"), "V")
+	if idx := strings.IndexAny(s, "-+"); idx >= 0 {
+		s = s[:idx]
+	}
+	parts := strings.Split(s, ".")
+	if len(parts) < 2 || len(parts) > 3 {
+		return "", [3]int{}, false
+	}
+	var nums [3]int
+	for i, p := range parts {
+		if p == "" {
+			return "", [3]int{}, false
+		}
+		n, err := strconv.Atoi(p)
+		if err != nil || n < 0 {
+			return "", [3]int{}, false
+		}
+		nums[i] = n
+	}
+	if len(parts) == 2 {
+		return fmt.Sprintf("%d.%d.0", nums[0], nums[1]), nums, true
+	}
+	return fmt.Sprintf("%d.%d.%d", nums[0], nums[1], nums[2]), nums, true
+}
+
+func isValidLoomexAgentSemver(raw string) bool {
+	_, _, ok := parseLoomexAgentSemver(raw)
+	return ok
+}
+
+// meetsLoomexAgentMinVersion returns true when minVersion is empty or appVersion >= minVersion.
+func meetsLoomexAgentMinVersion(appVersion, minVersion string) bool {
+	minTrim := strings.TrimSpace(minVersion)
+	if minTrim == "" {
+		return true
+	}
+	_, minNums, minOK := parseLoomexAgentSemver(minTrim)
+	if !minOK {
+		return true
+	}
+	_, appNums, appOK := parseLoomexAgentSemver(appVersion)
+	if !appOK {
+		return false
+	}
+	for i := 0; i < 3; i++ {
+		if appNums[i] > minNums[i] {
+			return true
+		}
+		if appNums[i] < minNums[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *LoomexAgentService) GetOnlineStats(ctx context.Context) (*LoomexAgentOnlineStats, error) {
@@ -724,6 +975,20 @@ func (s *LoomexAgentService) storeSession(ctx context.Context, rec *loomexAgentS
 	}
 	if s.redis != nil {
 		userKey := fmt.Sprintf("%s%d", redisKeyLoomexAgentUserSessionPrefix, rec.UserID)
+		// Revoke any previous session tokens registered for the exact same device_id
+		// so a script cannot accumulate multiple concurrent signing tokens on one device.
+		existingTokens, _ := s.redis.ZRange(ctx, userKey, 0, -1).Result()
+		for _, oldTok := range existingTokens {
+			if oldTok == rec.Token {
+				continue
+			}
+			if oldRec, err := s.loadSession(ctx, oldTok); err == nil && oldRec != nil && oldRec.DeviceID == rec.DeviceID {
+				_ = s.redis.ZRem(ctx, userKey, oldTok).Err()
+				_ = s.redis.Del(ctx, redisKeyLoomexAgentSessionPrefix+oldTok).Err()
+				_ = s.redis.Del(ctx, redisKeyLoomexAgentSessionIPsPrefix+oldTok).Err()
+			}
+		}
+
 		_ = s.redis.ZAdd(ctx, userKey, redis.Z{Score: float64(rec.CreatedAt), Member: rec.Token}).Err()
 		_ = s.redis.Expire(ctx, userKey, loomexAgentSessionTTL*2).Err()
 		// Enforce max concurrent active sessions per user.
@@ -734,6 +999,7 @@ func (s *LoomexAgentService) storeSession(ctx context.Context, rec *loomexAgentS
 				oldTok := tokens[i]
 				_ = s.redis.ZRem(ctx, userKey, oldTok).Err()
 				_ = s.redis.Del(ctx, redisKeyLoomexAgentSessionPrefix+oldTok).Err()
+				_ = s.redis.Del(ctx, redisKeyLoomexAgentSessionIPsPrefix+oldTok).Err()
 			}
 		}
 		return nil
@@ -741,11 +1007,22 @@ func (s *LoomexAgentService) storeSession(ctx context.Context, rec *loomexAgentS
 
 	s.memMu.Lock()
 	defer s.memMu.Unlock()
-	list := append(s.memUserTokens[rec.UserID], rec.Token)
+	prevList := s.memUserTokens[rec.UserID]
+	list := make([]string, 0, len(prevList)+1)
+	for _, oldTok := range prevList {
+		if oldRec, ok := s.memSessions[oldTok]; ok && oldRec.DeviceID == rec.DeviceID && oldTok != rec.Token {
+			delete(s.memSessions, oldTok)
+			delete(s.memSessionIPs, oldTok)
+			continue
+		}
+		list = append(list, oldTok)
+	}
+	list = append(list, rec.Token)
 	if len(list) > settings.MaxDevicesPerUser {
 		excess := len(list) - settings.MaxDevicesPerUser
 		for i := 0; i < excess; i++ {
 			delete(s.memSessions, list[i])
+			delete(s.memSessionIPs, list[i])
 		}
 		list = list[excess:]
 	}
@@ -797,6 +1074,7 @@ func (s *LoomexAgentService) deleteSession(ctx context.Context, rec *loomexAgent
 	onlineKey := fmt.Sprintf("%d:%s", rec.UserID, rec.DeviceID)
 	if s.redis != nil {
 		_ = s.redis.Del(ctx, redisKeyLoomexAgentSessionPrefix+rec.Token).Err()
+		_ = s.redis.Del(ctx, redisKeyLoomexAgentSessionIPsPrefix+rec.Token).Err()
 		_ = s.redis.ZRem(ctx, fmt.Sprintf("%s%d", redisKeyLoomexAgentUserSessionPrefix, rec.UserID), rec.Token).Err()
 		_ = s.redis.ZRem(ctx, redisKeyLoomexAgentOnlineZSet, onlineKey).Err()
 		_ = s.redis.Del(ctx, redisKeyLoomexAgentOnlineInfoPrefix+onlineKey).Err()
@@ -805,7 +1083,80 @@ func (s *LoomexAgentService) deleteSession(ctx context.Context, rec *loomexAgent
 	s.memMu.Lock()
 	defer s.memMu.Unlock()
 	delete(s.memSessions, rec.Token)
+	delete(s.memSessionIPs, rec.Token)
 	delete(s.memOnline, onlineKey)
+}
+
+func (s *LoomexAgentService) allowSessionRegistration(ctx context.Context, userID int64) bool {
+	if s.redis != nil {
+		key := fmt.Sprintf("%s%d", redisKeyLoomexAgentRegRatePrefix, userID)
+		count, err := s.redis.Incr(ctx, key).Result()
+		if err != nil {
+			return true
+		}
+		if count == 1 {
+			_ = s.redis.Expire(ctx, key, loomexAgentRegisterRateLimitWindow).Err()
+		}
+		return count <= loomexAgentRegisterRateLimitMax
+	}
+	s.memMu.Lock()
+	defer s.memMu.Unlock()
+	now := time.Now()
+	cutoff := now.Add(-loomexAgentRegisterRateLimitWindow)
+	prev := s.memRegTimes[userID]
+	kept := make([]time.Time, 0, len(prev)+1)
+	for _, ts := range prev {
+		if ts.After(cutoff) {
+			kept = append(kept, ts)
+		}
+	}
+	if len(kept) >= loomexAgentRegisterRateLimitMax {
+		s.memRegTimes[userID] = kept
+		return false
+	}
+	kept = append(kept, now)
+	s.memRegTimes[userID] = kept
+	return true
+}
+
+func (s *LoomexAgentService) recordAndCheckSessionIP(ctx context.Context, rec *loomexAgentSessionRecord, clientIP string) bool {
+	if rec == nil || clientIP == "" {
+		return true
+	}
+	if s.redis != nil {
+		key := redisKeyLoomexAgentSessionIPsPrefix + rec.Token
+		if rec.IP != "" {
+			_ = s.redis.SAdd(ctx, key, rec.IP).Err()
+		}
+		_ = s.redis.SAdd(ctx, key, clientIP).Err()
+		_ = s.redis.Expire(ctx, key, loomexAgentSessionIPsWindow).Err()
+		card, err := s.redis.SCard(ctx, key).Result()
+		if err != nil {
+			return true
+		}
+		return card <= loomexAgentSessionMaxDistinctIPs
+	}
+	s.memMu.Lock()
+	defer s.memMu.Unlock()
+	now := time.Now()
+	cutoff := now.Add(-loomexAgentSessionIPsWindow)
+	ips := s.memSessionIPs[rec.Token]
+	if ips == nil {
+		ips = make(map[string]time.Time)
+		s.memSessionIPs[rec.Token] = ips
+	}
+	for ipAddr, seen := range ips {
+		if seen.Before(cutoff) {
+			delete(ips, ipAddr)
+		}
+	}
+	if rec.IP != "" {
+		if _, exists := ips[rec.IP]; !exists {
+			ips[rec.IP] = now
+		}
+	}
+	ips[clientIP] = now
+	return len(ips) <= loomexAgentSessionMaxDistinctIPs
 }
 
 func (s *LoomexAgentService) markOnline(ctx context.Context, rec *loomexAgentSessionRecord, settings LoomexAgentSettings) {

@@ -44,7 +44,10 @@
               <span class="text-2xl font-bold" :class="settings.discount_enabled ? 'text-primary-600' : 'text-gray-400'">
                 {{ settings.discount_enabled ? `${(settings.discount_multiplier * 10).toFixed(1)} 折` : '已关闭' }}
               </span>
-              <span class="text-xs text-gray-500">倍率 {{ settings.discount_multiplier }}</span>
+              <span class="text-xs text-gray-500">
+                倍率 {{ settings.discount_multiplier }}
+                <template v-if="settings.min_discount_version"> · ≥ v{{ settings.min_discount_version }}</template>
+              </span>
             </div>
           </div>
           <div class="card p-5">
@@ -91,7 +94,7 @@
             <input v-model="settings.discount_enabled" type="checkbox" />
             开启官方 Loomex Agent 余额扣费专属折扣（需通过客户端设备心跳与 HMAC 签名校验）
           </label>
-          <div class="grid gap-4 sm:grid-cols-3">
+          <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <label class="block text-sm">
               折扣倍率（0.1 ~ 1.0，0.8 即 8 折）
               <input
@@ -103,6 +106,16 @@
                 step="0.05"
                 required
               />
+            </label>
+            <label class="block text-sm">
+              最低折扣版本号（留空不限）
+              <input
+                v-model.trim="settings.min_discount_version"
+                class="input mt-1"
+                type="text"
+                placeholder="如 0.1.15，留空不限制"
+              />
+              <span class="mt-1 block text-xs text-gray-400">低于该版本的客户端仍可正常使用，但按原价计费</span>
             </label>
             <label class="block text-sm">
               单账号同时在线设备上限
@@ -134,6 +147,7 @@
               {{ savingSettings ? '保存中...' : '保存配置' }}
             </button>
             <span v-if="saveMessage" class="text-xs text-emerald-600">{{ saveMessage }}</span>
+            <span v-if="saveError" class="text-xs text-red-500">{{ saveError }}</span>
           </div>
         </form>
 
@@ -329,12 +343,14 @@ const activeTab = ref<'online' | 'feedback'>('online')
 const busy = ref(false)
 const savingSettings = ref(false)
 const saveMessage = ref('')
+const saveError = ref('')
 const stats = ref<LoomexAgentOnlineStats | null>(null)
 const settings = reactive<LoomexAgentSettings>({
   discount_enabled: true,
   discount_multiplier: 0.8,
   max_devices_per_user: 5,
-  online_ttl_seconds: 120
+  online_ttl_seconds: 120,
+  min_discount_version: ''
 })
 
 const feedbacks = ref<UserFeedbackItem[]>([])
@@ -430,10 +446,16 @@ async function refreshAll() {
 async function saveSettings() {
   savingSettings.value = true
   saveMessage.value = ''
+  saveError.value = ''
   try {
-    const saved = await loomexAgentAPI.saveSettings({ ...settings })
+    const saved = await loomexAgentAPI.saveSettings({
+      ...settings,
+      min_discount_version: (settings.min_discount_version || '').trim()
+    })
     Object.assign(settings, saved)
     saveMessage.value = '配置已保存并立即生效'
+  } catch (err: any) {
+    saveError.value = err?.response?.data?.message || err?.message || '保存配置失败，请检查版本号格式（如 0.1.15）'
   } finally {
     savingSettings.value = false
   }

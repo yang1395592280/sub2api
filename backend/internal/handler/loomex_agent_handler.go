@@ -8,11 +8,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
+	"go.uber.org/zap"
 )
 
 var agentRemoteWSUpgrader = websocket.Upgrader{
@@ -43,10 +45,42 @@ func (h *LoomexAgentHandler) Service() *service.LoomexAgentService {
 	return h.agentService
 }
 
+// validateLoomexAgentControlHeaders ensures /api/v1/agent/session/register and /heartbeat
+// originate from the official Loomex Agent desktop app rather than third-party plugins (e.g. Magpie).
+func validateLoomexAgentControlHeaders(c *gin.Context, userID int64, endpoint string) bool {
+	clientApp := strings.ToLower(strings.TrimSpace(c.GetHeader("X-Client-App")))
+	if clientApp != "loomex-agent" {
+		logger.FromContext(c.Request.Context()).Warn("loomex agent control endpoint rejected",
+			zap.String("endpoint", endpoint),
+			zap.String("reason", "missing_or_invalid_client_app_header"),
+			zap.Int64("user_id", userID),
+			zap.String("client_app", clientApp),
+			zap.String("client_ip", middleware.SecurityClientIP(c)),
+			zap.String("user_agent", c.GetHeader("User-Agent")),
+		)
+		return false
+	}
+	if blocked, reason := service.DetectExternalClientForLoomexDiscount(c.Request.Header, nil); blocked {
+		logger.FromContext(c.Request.Context()).Warn("loomex agent control endpoint rejected",
+			zap.String("endpoint", endpoint),
+			zap.String("reason", reason),
+			zap.Int64("user_id", userID),
+			zap.String("client_ip", middleware.SecurityClientIP(c)),
+			zap.String("user_agent", c.GetHeader("User-Agent")),
+		)
+		return false
+	}
+	return true
+}
+
 func (h *LoomexAgentHandler) RegisterSession(c *gin.Context) {
 	subject, ok := middleware.GetAuthSubjectFromContext(c)
 	if !ok {
 		response.Unauthorized(c, "User not authenticated")
+		return
+	}
+	if !validateLoomexAgentControlHeaders(c, subject.UserID, "register") {
+		response.Error(c, http.StatusForbidden, "Forbidden: official Loomex Agent client required")
 		return
 	}
 	var req service.LoomexAgentRegisterRequest
@@ -56,6 +90,10 @@ func (h *LoomexAgentHandler) RegisterSession(c *gin.Context) {
 	}
 	res, err := h.agentService.RegisterSession(c.Request.Context(), subject.UserID, req, middleware.SecurityClientIP(c))
 	if err != nil {
+		if errors.Is(err, service.ErrLoomexAgentRegisterRateLimited) {
+			response.Error(c, http.StatusTooManyRequests, err.Error())
+			return
+		}
 		response.BadRequest(c, err.Error())
 		return
 	}
@@ -66,6 +104,10 @@ func (h *LoomexAgentHandler) Heartbeat(c *gin.Context) {
 	subject, ok := middleware.GetAuthSubjectFromContext(c)
 	if !ok {
 		response.Unauthorized(c, "User not authenticated")
+		return
+	}
+	if !validateLoomexAgentControlHeaders(c, subject.UserID, "heartbeat") {
+		response.Error(c, http.StatusForbidden, "Forbidden: official Loomex Agent client required")
 		return
 	}
 	var req service.LoomexAgentHeartbeatRequest
