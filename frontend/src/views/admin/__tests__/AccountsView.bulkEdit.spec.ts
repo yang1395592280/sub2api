@@ -69,7 +69,7 @@ vi.mock('@/api/admin', () => ({
       refreshUpstreamBalance
     },
     proxies: {
-      getAll: getAllProxies
+      getAllWithCount: getAllProxies
     },
     groups: {
       getAll: getAllGroups
