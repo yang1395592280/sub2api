@@ -219,6 +219,9 @@ func (h *OpenAIGatewayHandler) Embeddings(c *gin.Context) {
 			}
 		}
 		c.Set("api_key", apiKeyForRequest)
+		if rejectSelectedAccountIfModerated(c, account.ID, selectionReleaseFunc(selection), h.openAISecurityAuditError) {
+			return
+		}
 		setOpsSelectedAccount(c, account.ID, account.Platform)
 
 		accountReleaseFunc, slotResult := h.acquireResponsesAccountSlot(c, apiKeyForRequest.GroupID, "", selection, false, &streamStarted, reqLog)
