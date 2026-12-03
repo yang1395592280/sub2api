@@ -687,7 +687,7 @@ const props = withDefaults(defineProps<{
 })
 
 type LoadState = 'loading' | 'ready' | 'error'
-type HistoryRefreshMode = 'background' | 'manual'
+type RefreshMode = 'background' | 'manual'
 type ThemeMode = 'classic' | 'casino' | 'neon'
 
 const TICK_MS = 1000
@@ -761,6 +761,9 @@ const minBalanceAmount = computed(() => {
 let tickTimer: number | null = null
 let syncInFlight = false
 let historySyncInFlight = false
+let roundsSyncInFlight = false
+let lastRoundsSyncAt = 0
+let roundsRequestId = 0
 
 const currentRound = computed(() => currentView.value?.round ?? null)
 const currentBet = computed(() => currentView.value?.my_bet ?? null)
@@ -1002,18 +1005,43 @@ function maybeOpenResultModal(items: SizeBetHistoryItem[]) {
   resultNotice.value = latest
 }
 
-async function loadRounds(page = roundsPage.value) {
-  roundsLoading.value = true
+async function loadRounds(page = roundsPage.value, mode: RefreshMode = 'manual') {
+  const requestId = ++roundsRequestId
+  if (mode === 'manual') roundsLoading.value = true
   try {
     const response = await sizeBetAPI.getRounds(page, 5)
+    // 后台刷新期间仍可翻页，较早的响应不能覆盖用户随后选择的页码。
+    if (requestId !== roundsRequestId) return
     recentRoundsView.value = response
     roundsPage.value = response.page
   } finally {
-    roundsLoading.value = false
+    if (mode === 'manual') roundsLoading.value = false
   }
 }
 
-async function loadHistory(mode: HistoryRefreshMode = 'background') {
+function maybeSyncRounds() {
+  if (roundsPage.value !== 1 || roundsLoading.value || roundsSyncInFlight) return
+  if (clientNowMs.value - lastRoundsSyncAt < ROUND_SYNC_MS) return
+
+  const items = recentRoundsView.value.items
+  const latestRound = items[0]
+  const round = currentRound.value
+  // 期号会随局长配置重新计算，按列表的开局时间顺序识别新一期。
+  const hasNewRound = round && (!latestRound || Date.parse(round.starts_at) > Date.parse(latestRound.starts_at))
+  // 新一期可能先于上一期开奖出现，逾期但未结算的记录仍需继续同步。
+  const hasUnsettledRound = items.some(item =>
+    item.status === 'open' && Date.parse(item.settles_at) <= estimatedServerNowMs.value
+  )
+  if (!hasNewRound && !hasUnsettledRound) return
+
+  roundsSyncInFlight = true
+  lastRoundsSyncAt = clientNowMs.value
+  void loadRounds(1, 'background').catch(() => undefined).finally(() => {
+    roundsSyncInFlight = false
+  })
+}
+
+async function loadHistory(mode: RefreshMode = 'background') {
   if (historySyncInFlight) return
   historySyncInFlight = true
   try {
@@ -1065,8 +1093,7 @@ async function loadPage() {
     syncSelection(view)
     lastAutoSyncAt.value = Date.now()
     loadState.value = 'ready'
-    await loadHistory()
-    await loadRounds()
+    await Promise.all([loadHistory(), loadRounds()])
   } catch (error: any) {
     currentView.value = null
     lastRoundId.value = null
@@ -1085,6 +1112,7 @@ function tick() {
   if (loadState.value !== 'ready') return
   if (!isGameOpen.value) return maybeAutoSync(MAINTENANCE_POLL_MS)
   if (!currentRound.value || roundCountdownSeconds.value <= 0) maybeAutoSync(ROUND_SYNC_MS)
+  maybeSyncRounds()
 }
 
 function buildIdempotencyKey() {
