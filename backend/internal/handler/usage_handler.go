@@ -190,6 +190,12 @@ func (h *UsageHandler) parseUserUsageFilters(c *gin.Context, requireRange bool) 
 		return nil, false
 	}
 
+	clientSource := strings.ToLower(strings.TrimSpace(c.Query("client_source")))
+	if clientSource != "" && clientSource != "loomex_agent" && clientSource != "api_key" {
+		response.BadRequest(c, "Invalid client_source, use loomex_agent or api_key")
+		return nil, false
+	}
+
 	userTZ := c.Query("timezone")
 	now := timezone.NowInUserLocation(userTZ)
 	var startTime, endTime time.Time
@@ -252,6 +258,7 @@ func (h *UsageHandler) parseUserUsageFilters(c *gin.Context, requireRange bool) 
 			NativeCompactionV2: nativeCompactionV2,
 			BillingType:        billingType,
 			BillingMode:        billingMode,
+			ClientSource:       clientSource,
 			StartTime:          startPtr,
 			EndTime:            endPtr,
 		},

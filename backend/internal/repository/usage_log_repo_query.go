@@ -140,6 +140,7 @@ func (r *usageLogRepository) ListWithFilters(ctx context.Context, params paginat
 		args = append(args, int16(*filters.BillingType))
 	}
 	conditions, args = appendUsageLogBillingModeWhereCondition(conditions, args, filters.BillingMode)
+	conditions = appendClientSourceWhereCondition(conditions, filters.ClientSource, "")
 	if filters.UpstreamModelMismatch != nil {
 		conditions = append(conditions, upstreamModelMismatchCondition("upstream_model_mismatch", *filters.UpstreamModelMismatch))
 	}
@@ -178,6 +179,60 @@ func upstreamModelMismatchCondition(column string, mismatch bool) string {
 		return column + " IS TRUE"
 	}
 	return column + " IS FALSE"
+}
+
+// loomexAgentRowCondition 与 service.ParseLoomexAgentUsageMeta 保持一致，在 SQL 层识别 Loomex Agent 来源请求。
+func loomexAgentRowCondition(alias string) string {
+	uaCol := "user_agent"
+	keyIDCol := "api_key_id"
+	if alias != "" {
+		uaCol = alias + ".user_agent"
+		keyIDCol = alias + ".api_key_id"
+	}
+	return fmt.Sprintf(
+		`(LOWER(COALESCE(%s, '')) LIKE '%%loomex-agent%%' OR EXISTS (SELECT 1 FROM api_keys ak_src WHERE ak_src.id = %s AND (LOWER(COALESCE(ak_src.name, '')) LIKE 'loomex agent%%' OR LOWER(COALESCE(ak_src.name, '')) LIKE 'desktop agent%%')))`,
+		uaCol, keyIDCol,
+	)
+}
+
+func loomexDiscountSavedExpr(alias string) string {
+	uaCol := "user_agent"
+	actualCol := "actual_cost"
+	if alias != "" {
+		uaCol = alias + ".user_agent"
+		actualCol = alias + ".actual_cost"
+	}
+	extracted := fmt.Sprintf(`SUBSTRING(COALESCE(%s, '') FROM '(?i)loomex-agent/discount=([0-9]+(?:\.[0-9]+)?)')`, uaCol)
+	return fmt.Sprintf(`CASE
+		WHEN %s > 0
+			AND %s ~ '^[0-9]+(\.[0-9]+)?$'
+			AND CAST(%s AS DOUBLE PRECISION) > 0
+			AND CAST(%s AS DOUBLE PRECISION) < 1
+		THEN (%s / CAST(%s AS DOUBLE PRECISION)) - %s
+		ELSE 0
+	END`, actualCol, extracted, extracted, extracted, actualCol, extracted, actualCol)
+}
+
+func appendClientSourceWhereCondition(conditions []string, clientSource string, alias string) []string {
+	switch strings.ToLower(strings.TrimSpace(clientSource)) {
+	case "loomex_agent":
+		return append(conditions, loomexAgentRowCondition(alias))
+	case "api_key":
+		return append(conditions, "NOT "+loomexAgentRowCondition(alias))
+	default:
+		return conditions
+	}
+}
+
+func appendClientSourceQueryFilter(query string, clientSource string, alias string) string {
+	switch strings.ToLower(strings.TrimSpace(clientSource)) {
+	case "loomex_agent":
+		return query + " AND " + loomexAgentRowCondition(alias)
+	case "api_key":
+		return query + " AND NOT " + loomexAgentRowCondition(alias)
+	default:
+		return query
+	}
 }
 
 func shouldUseFastUsageLogTotal(filters UsageLogFilters) bool {

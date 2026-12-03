@@ -2279,6 +2279,7 @@ export interface UsageStatsResponse {
   total_tokens: number
   total_cost: number // 标准计费
   total_actual_cost: number // 实际扣除
+  loomex_discount_saved?: number // Loomex Agent 专属折扣期间累计立省
   average_duration_ms: number
   models?: Record<string, number>
   endpoints?: EndpointStat[]
@@ -2526,6 +2527,7 @@ export interface UsageQueryParams {
   native_compaction_v2?: boolean | null
   billing_type?: number | null
   billing_mode?: string | null
+  client_source?: 'loomex_agent' | 'api_key' | null
   start_date?: string
   end_date?: string
   timezone?: string

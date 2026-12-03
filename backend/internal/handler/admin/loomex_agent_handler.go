@@ -4,8 +4,10 @@ import (
 	"database/sql"
 	"errors"
 	"strconv"
+	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
@@ -32,6 +34,56 @@ func (h *LoomexAgentHandler) GetOnlineStats(c *gin.Context) {
 		return
 	}
 	response.Success(c, stats)
+}
+
+// GetUsageAnalytics returns historical usage trends, top models and top users for Loomex Agent.
+// GET /api/v1/admin/agent/usage-stats?days=14&timezone=Asia/Shanghai
+func (h *LoomexAgentHandler) GetUsageAnalytics(c *gin.Context) {
+	days := 14
+	if raw := strings.TrimSpace(c.Query("days")); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil || parsed < 1 || parsed > 90 {
+			response.BadRequest(c, "Invalid days parameter (1-90)")
+			return
+		}
+		days = parsed
+	}
+	userTZ := strings.TrimSpace(c.Query("timezone"))
+	now := timezone.NowInUserLocation(userTZ)
+	startTime := timezone.StartOfDayInUserLocation(now.AddDate(0, 0, -(days-1)), userTZ)
+	endTime := timezone.StartOfDayInUserLocation(now.AddDate(0, 0, 1), userTZ)
+
+	if startDateStr := strings.TrimSpace(c.Query("start_date")); startDateStr != "" {
+		t, err := timezone.ParseInUserLocation("2006-01-02", startDateStr, userTZ)
+		if err != nil {
+			response.BadRequest(c, "Invalid start_date format, use YYYY-MM-DD")
+			return
+		}
+		startTime = t
+	}
+	if endDateStr := strings.TrimSpace(c.Query("end_date")); endDateStr != "" {
+		t, err := timezone.ParseInUserLocation("2006-01-02", endDateStr, userTZ)
+		if err != nil {
+			response.BadRequest(c, "Invalid end_date format, use YYYY-MM-DD")
+			return
+		}
+		endTime = t.AddDate(0, 0, 1)
+	}
+	if !endTime.After(startTime) {
+		response.BadRequest(c, "end_date must be >= start_date")
+		return
+	}
+	computedDays := int(endTime.Sub(startTime).Hours() / 24)
+	if computedDays < 1 {
+		computedDays = 1
+	}
+
+	analytics, err := h.agentService.GetUsageAnalytics(c.Request.Context(), startTime, endTime, userTZ, computedDays)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, analytics)
 }
 
 // GetSettings returns Loomex Agent discount & online configuration.

@@ -174,6 +174,183 @@ func (r *loomexAgentRepository) LookupUserEmails(ctx context.Context, userIDs []
 	return result, rows.Err()
 }
 
+func (r *loomexAgentRepository) GetUsageAnalytics(ctx context.Context, startTime, endTime time.Time, tzName string, days int) (*service.LoomexAgentUsageAnalytics, error) {
+	out := &service.LoomexAgentUsageAnalytics{
+		Summary: service.LoomexAgentUsageSummary{
+			Days:      days,
+			StartDate: startTime.Format("2006-01-02"),
+			EndDate:   endTime.Add(-24 * time.Hour).Format("2006-01-02"),
+		},
+		Daily:     make([]service.LoomexAgentDailyTrendPoint, 0),
+		TopModels: make([]service.LoomexAgentModelStat, 0),
+		TopUsers:  make([]service.LoomexAgentTopUserStat, 0),
+	}
+	if r == nil || r.db == nil {
+		return out, nil
+	}
+	if strings.TrimSpace(tzName) == "" {
+		tzName = resolveUsageStatsTimezone()
+	}
+
+	isAppExpr := loomexAgentRowCondition("ul")
+	savedExpr := loomexDiscountSavedExpr("ul")
+
+	// 1. 总体汇总（同时查 App 口径与全站口径以便计算 App 占比）
+	summaryQuery := fmt.Sprintf(`
+		SELECT
+			COUNT(*) FILTER (WHERE %s) AS app_requests,
+			COUNT(DISTINCT ul.user_id) FILTER (WHERE %s) AS active_users,
+			COALESCE(SUM(ul.input_tokens + ul.output_tokens + ul.cache_creation_tokens + ul.cache_read_tokens) FILTER (WHERE %s), 0) AS app_tokens,
+			COALESCE(SUM(ul.actual_cost) FILTER (WHERE %s), 0) AS app_actual_cost,
+			COALESCE(SUM(ul.total_cost) FILTER (WHERE %s), 0) AS app_standard_cost,
+			COALESCE(SUM(CASE WHEN %s THEN %s ELSE 0 END), 0) AS app_discount_saved,
+			COUNT(*) AS site_total_requests,
+			COALESCE(SUM(ul.actual_cost), 0) AS site_total_actual_cost
+		FROM usage_logs ul
+		WHERE ul.created_at >= $1 AND ul.created_at < $2
+	`, isAppExpr, isAppExpr, isAppExpr, isAppExpr, isAppExpr, isAppExpr, savedExpr)
+
+	if err := r.db.QueryRowContext(ctx, summaryQuery, startTime, endTime).Scan(
+		&out.Summary.AppRequests,
+		&out.Summary.ActiveUsers,
+		&out.Summary.AppTokens,
+		&out.Summary.AppActualCost,
+		&out.Summary.AppStandardCost,
+		&out.Summary.AppDiscountSaved,
+		&out.Summary.SiteTotalRequests,
+		&out.Summary.SiteTotalActualCost,
+	); err != nil {
+		return nil, err
+	}
+	if out.Summary.SiteTotalActualCost > 0 {
+		out.Summary.AppCostSharePct = (out.Summary.AppActualCost / out.Summary.SiteTotalActualCost) * 100
+	}
+	if out.Summary.SiteTotalRequests > 0 {
+		out.Summary.AppRequestSharePct = (float64(out.Summary.AppRequests) / float64(out.Summary.SiteTotalRequests)) * 100
+	}
+
+	_ = r.db.QueryRowContext(
+		ctx,
+		`SELECT COUNT(*) FROM agent_devices WHERE last_seen_at >= $1 AND last_seen_at < $2`,
+		startTime,
+		endTime,
+	).Scan(&out.Summary.RegisteredDevices)
+
+	// 2. 按日趋势（含 DAU、App 请求/Token/消费/8折补贴与全站对比）
+	dailyQuery := fmt.Sprintf(`
+		SELECT
+			TO_CHAR(ul.created_at AT TIME ZONE $3, 'YYYY-MM-DD') AS day,
+			COUNT(DISTINCT ul.user_id) FILTER (WHERE %s) AS active_users,
+			COUNT(*) FILTER (WHERE %s) AS app_requests,
+			COALESCE(SUM(ul.input_tokens + ul.output_tokens + ul.cache_creation_tokens + ul.cache_read_tokens) FILTER (WHERE %s), 0) AS app_tokens,
+			COALESCE(SUM(ul.actual_cost) FILTER (WHERE %s), 0) AS app_actual_cost,
+			COALESCE(SUM(CASE WHEN %s THEN %s ELSE 0 END), 0) AS discount_saved,
+			COALESCE(SUM(ul.actual_cost), 0) AS site_actual_cost,
+			COUNT(*) AS site_requests
+		FROM usage_logs ul
+		WHERE ul.created_at >= $1 AND ul.created_at < $2
+		GROUP BY day
+		ORDER BY day ASC
+	`, isAppExpr, isAppExpr, isAppExpr, isAppExpr, isAppExpr, savedExpr)
+
+	dailyRows, err := r.db.QueryContext(ctx, dailyQuery, startTime, endTime, tzName)
+	if err != nil {
+		return nil, err
+	}
+	defer dailyRows.Close()
+	for dailyRows.Next() {
+		var pt service.LoomexAgentDailyTrendPoint
+		if err := dailyRows.Scan(
+			&pt.Date,
+			&pt.ActiveUsers,
+			&pt.AppRequests,
+			&pt.AppTokens,
+			&pt.AppActualCost,
+			&pt.DiscountSaved,
+			&pt.SiteActualCost,
+			&pt.SiteRequests,
+		); err != nil {
+			return nil, err
+		}
+		if pt.SiteActualCost > 0 {
+			pt.AppCostSharePct = (pt.AppActualCost / pt.SiteActualCost) * 100
+		}
+		out.Daily = append(out.Daily, pt)
+	}
+	if err := dailyRows.Err(); err != nil {
+		return nil, err
+	}
+
+	// 3. App 热门模型 Top 10
+	modelQuery := fmt.Sprintf(`
+		SELECT
+			COALESCE(NULLIF(TRIM(ul.requested_model), ''), ul.model) AS model,
+			COUNT(*) AS requests,
+			COUNT(DISTINCT ul.user_id) AS users,
+			COALESCE(SUM(ul.input_tokens + ul.output_tokens + ul.cache_creation_tokens + ul.cache_read_tokens), 0) AS total_tokens,
+			COALESCE(SUM(ul.actual_cost), 0) AS actual_cost
+		FROM usage_logs ul
+		WHERE ul.created_at >= $1 AND ul.created_at < $2
+		  AND %s
+		GROUP BY 1
+		ORDER BY actual_cost DESC, requests DESC
+		LIMIT 10
+	`, isAppExpr)
+
+	modelRows, err := r.db.QueryContext(ctx, modelQuery, startTime, endTime)
+	if err != nil {
+		return nil, err
+	}
+	defer modelRows.Close()
+	for modelRows.Next() {
+		var m service.LoomexAgentModelStat
+		if err := modelRows.Scan(&m.Model, &m.Requests, &m.Users, &m.TotalTokens, &m.ActualCost); err != nil {
+			return nil, err
+		}
+		out.TopModels = append(out.TopModels, m)
+	}
+	if err := modelRows.Err(); err != nil {
+		return nil, err
+	}
+
+	// 4. App 用户消费排行 Top 10
+	userQuery := fmt.Sprintf(`
+		SELECT
+			ul.user_id,
+			COALESCE(u.email, '') AS email,
+			COALESCE(u.username, '') AS username,
+			COUNT(*) AS requests,
+			COALESCE(SUM(ul.input_tokens + ul.output_tokens + ul.cache_creation_tokens + ul.cache_read_tokens), 0) AS total_tokens,
+			COALESCE(SUM(ul.actual_cost), 0) AS actual_cost,
+			COALESCE(SUM(%s), 0) AS discount_saved
+		FROM usage_logs ul
+		LEFT JOIN users u ON u.id = ul.user_id
+		WHERE ul.created_at >= $1 AND ul.created_at < $2
+		  AND %s
+		GROUP BY ul.user_id, u.email, u.username
+		ORDER BY actual_cost DESC, requests DESC
+		LIMIT 10
+	`, savedExpr, isAppExpr)
+
+	userRows, err := r.db.QueryContext(ctx, userQuery, startTime, endTime)
+	if err != nil {
+		return nil, err
+	}
+	defer userRows.Close()
+	for userRows.Next() {
+		var u service.LoomexAgentTopUserStat
+		if err := userRows.Scan(&u.UserID, &u.Email, &u.Username, &u.Requests, &u.TotalTokens, &u.ActualCost, &u.DiscountSaved); err != nil {
+			return nil, err
+		}
+		out.TopUsers = append(out.TopUsers, u)
+	}
+	if err := userRows.Err(); err != nil {
+		return nil, err
+	}
+
+	return out, nil
+}
+
 // feedbackRepository persists user feedbacks in PostgreSQL.
 type feedbackRepository struct {
 	db *sql.DB

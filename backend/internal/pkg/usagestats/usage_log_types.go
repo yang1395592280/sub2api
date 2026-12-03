@@ -313,6 +313,7 @@ type UsageLogFilters struct {
 	NativeCompactionV2    *bool
 	BillingType           *int8
 	BillingMode           string
+	ClientSource          string // "loomex_agent" | "api_key" | ""
 	UpstreamModelMismatch *bool
 	StartTime             *time.Time
 	EndTime               *time.Time
@@ -334,6 +335,7 @@ type UsageStats struct {
 	TotalTokens              int64          `json:"total_tokens"`
 	TotalCost                float64        `json:"total_cost"`
 	TotalActualCost          float64        `json:"total_actual_cost"`
+	LoomexDiscountSaved      float64        `json:"loomex_discount_saved,omitempty"`
 	TotalAccountCost         *float64       `json:"total_account_cost,omitempty"`
 	AverageDurationMs        float64        `json:"average_duration_ms"`
 	Endpoints                []EndpointStat `json:"endpoints,omitempty"`

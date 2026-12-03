@@ -84,6 +84,60 @@ type AgentDevice struct {
 	Online     bool      `json:"online"`
 }
 
+type LoomexAgentUsageSummary struct {
+	Days                int     `json:"days"`
+	StartDate           string  `json:"start_date"`
+	EndDate             string  `json:"end_date"`
+	ActiveUsers         int64   `json:"active_users"`
+	RegisteredDevices   int64   `json:"registered_devices"`
+	AppRequests         int64   `json:"app_requests"`
+	AppTokens           int64   `json:"app_tokens"`
+	AppActualCost       float64 `json:"app_actual_cost"`
+	AppStandardCost     float64 `json:"app_standard_cost"`
+	AppDiscountSaved    float64 `json:"app_discount_saved"`
+	SiteTotalRequests   int64   `json:"site_total_requests"`
+	SiteTotalActualCost float64 `json:"site_total_actual_cost"`
+	AppCostSharePct     float64 `json:"app_cost_share_pct"`
+	AppRequestSharePct  float64 `json:"app_request_share_pct"`
+}
+
+type LoomexAgentDailyTrendPoint struct {
+	Date            string  `json:"date"`
+	ActiveUsers     int64   `json:"active_users"`
+	AppRequests     int64   `json:"app_requests"`
+	AppTokens       int64   `json:"app_tokens"`
+	AppActualCost   float64 `json:"app_actual_cost"`
+	DiscountSaved   float64 `json:"discount_saved"`
+	SiteActualCost  float64 `json:"site_actual_cost"`
+	SiteRequests    int64   `json:"site_requests"`
+	AppCostSharePct float64 `json:"app_cost_share_pct"`
+}
+
+type LoomexAgentModelStat struct {
+	Model       string  `json:"model"`
+	Requests    int64   `json:"requests"`
+	Users       int64   `json:"users"`
+	TotalTokens int64   `json:"total_tokens"`
+	ActualCost  float64 `json:"actual_cost"`
+}
+
+type LoomexAgentTopUserStat struct {
+	UserID        int64   `json:"user_id"`
+	Email         string  `json:"email"`
+	Username      string  `json:"username"`
+	Requests      int64   `json:"requests"`
+	TotalTokens   int64   `json:"total_tokens"`
+	ActualCost    float64 `json:"actual_cost"`
+	DiscountSaved float64 `json:"discount_saved"`
+}
+
+type LoomexAgentUsageAnalytics struct {
+	Summary   LoomexAgentUsageSummary      `json:"summary"`
+	Daily     []LoomexAgentDailyTrendPoint `json:"daily"`
+	TopModels []LoomexAgentModelStat       `json:"top_models"`
+	TopUsers  []LoomexAgentTopUserStat     `json:"top_users"`
+}
+
 type LoomexAgentRepository interface {
 	UpsertDevice(ctx context.Context, device *AgentDevice) error
 	TouchDeviceSeen(ctx context.Context, userID int64, deviceID, appVersion, lastIP string, seenAt time.Time) error
@@ -91,6 +145,7 @@ type LoomexAgentRepository interface {
 	RenameUserDevice(ctx context.Context, userID int64, deviceID, name string) error
 	DeleteUserDevice(ctx context.Context, userID int64, deviceID string) error
 	LookupUserEmails(ctx context.Context, userIDs []int64) (map[int64]string, error)
+	GetUsageAnalytics(ctx context.Context, startTime, endTime time.Time, tzName string, days int) (*LoomexAgentUsageAnalytics, error)
 }
 
 type LoomexAgentSettings struct {
@@ -913,6 +968,18 @@ func meetsLoomexAgentMinVersion(appVersion, minVersion string) bool {
 		}
 	}
 	return true
+}
+
+func (s *LoomexAgentService) GetUsageAnalytics(ctx context.Context, startTime, endTime time.Time, tzName string, days int) (*LoomexAgentUsageAnalytics, error) {
+	if s == nil || s.repo == nil {
+		return &LoomexAgentUsageAnalytics{
+			Summary:   LoomexAgentUsageSummary{Days: days, StartDate: startTime.Format("2006-01-02"), EndDate: endTime.Add(-24 * time.Hour).Format("2006-01-02")},
+			Daily:     []LoomexAgentDailyTrendPoint{},
+			TopModels: []LoomexAgentModelStat{},
+			TopUsers:  []LoomexAgentTopUserStat{},
+		}, nil
+	}
+	return s.repo.GetUsageAnalytics(ctx, startTime, endTime, tzName, days)
 }
 
 func (s *LoomexAgentService) GetOnlineStats(ctx context.Context) (*LoomexAgentOnlineStats, error) {

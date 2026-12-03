@@ -64,6 +64,7 @@ func RegisterAdminRoutes(
 		if h.Admin.LoomexAgent != nil {
 			agentAdmin := admin.Group("/agent")
 			agentAdmin.GET("/online", h.Admin.LoomexAgent.GetOnlineStats)
+			agentAdmin.GET("/usage-stats", h.Admin.LoomexAgent.GetUsageAnalytics)
 			agentAdmin.GET("/settings", h.Admin.LoomexAgent.GetSettings)
 			agentAdmin.PUT("/settings", h.Admin.LoomexAgent.UpdateSettings)
 

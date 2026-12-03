@@ -6,13 +6,20 @@
           <h1 class="text-2xl font-bold">Loomex Agent 运营中心</h1>
           <p class="mt-1 text-sm text-gray-500">实时在线设备监控、客户端专属 8 折活动开关与用户意见反馈管理</p>
         </div>
-        <div class="flex items-center gap-2">
+        <div class="flex flex-wrap items-center gap-2">
           <button
             class="btn"
             :class="activeTab === 'online' ? 'btn-primary' : 'btn-secondary'"
             @click="activeTab = 'online'"
           >
             在线与 8 折配置
+          </button>
+          <button
+            class="btn"
+            :class="activeTab === 'analytics' ? 'btn-primary' : 'btn-secondary'"
+            @click="switchToAnalytics"
+          >
+            App 使用统计
           </button>
           <button
             class="btn"
@@ -189,7 +196,176 @@
         </section>
       </template>
 
-      <!-- Tab 2: User Feedbacks -->
+      <!-- Tab 2: App Usage Analytics -->
+      <template v-else-if="activeTab === 'analytics'">
+        <div class="card flex flex-wrap items-center justify-between gap-3 p-4">
+          <div>
+            <div class="text-sm font-semibold">Loomex Agent 渠道使用与 8 折补贴统计</div>
+            <div class="mt-0.5 text-xs text-gray-500">
+              统计范围：{{ analytics?.summary.start_date || '-' }} ~ {{ analytics?.summary.end_date || '-' }}（基于 usage_logs 与 agent_devices 聚合）
+            </div>
+          </div>
+          <div class="flex items-center gap-1.5">
+            <button
+              v-for="d in [7, 14, 30, 90]"
+              :key="d"
+              type="button"
+              class="rounded-lg px-3 py-1.5 text-xs font-medium transition-colors"
+              :class="
+                analyticsDays === d
+                  ? 'bg-primary-600 text-white'
+                  : 'bg-gray-100 text-gray-600 hover:bg-gray-200 dark:bg-dark-700 dark:text-gray-300 dark:hover:bg-dark-600'
+              "
+              @click="changeAnalyticsDays(d)"
+            >
+              近 {{ d }} 天
+            </button>
+          </div>
+        </div>
+
+        <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div class="card p-5">
+            <div class="text-xs text-gray-500">期间 App 活跃用户 / 活跃设备</div>
+            <div class="mt-2 flex items-baseline gap-2">
+              <span class="text-3xl font-bold text-emerald-600">{{ analytics?.summary.active_users ?? 0 }}</span>
+              <span class="text-xs text-gray-400">人 · {{ analytics?.summary.registered_devices ?? 0 }} 台设备</span>
+            </div>
+          </div>
+          <div class="card p-5">
+            <div class="text-xs text-gray-500">App 总请求数（全站占比）</div>
+            <div class="mt-2 flex items-baseline gap-2">
+              <span class="text-3xl font-bold">{{ (analytics?.summary.app_requests ?? 0).toLocaleString() }}</span>
+              <span class="text-xs font-medium text-indigo-600 dark:text-indigo-400">
+                {{ (analytics?.summary.app_request_share_pct ?? 0).toFixed(1) }}%
+              </span>
+            </div>
+            <div class="mt-1 text-xs text-gray-400">
+              Token：{{ formatCompactTokens(analytics?.summary.app_tokens ?? 0) }}
+            </div>
+          </div>
+          <div class="card p-5">
+            <div class="text-xs text-gray-500">App 实际消费（占全站消耗）</div>
+            <div class="mt-2 flex items-baseline gap-2">
+              <span class="text-3xl font-bold text-primary-600">${{ (analytics?.summary.app_actual_cost ?? 0).toFixed(4) }}</span>
+              <span class="text-xs font-medium text-primary-600">
+                {{ (analytics?.summary.app_cost_share_pct ?? 0).toFixed(1) }}%
+              </span>
+            </div>
+            <div class="mt-1 text-xs text-gray-400">
+              全站同期：${{ (analytics?.summary.site_total_actual_cost ?? 0).toFixed(4) }}
+            </div>
+          </div>
+          <div class="card p-5">
+            <div class="text-xs text-gray-500">Loomex 8折累计补贴（用户立省）</div>
+            <div class="mt-2 text-3xl font-bold text-amber-600 dark:text-amber-400">
+              ${{ (analytics?.summary.app_discount_saved ?? 0).toFixed(4) }}
+            </div>
+            <div class="mt-1 text-xs text-gray-400">
+              标准价：${{ (analytics?.summary.app_standard_cost ?? 0).toFixed(4) }}
+            </div>
+          </div>
+        </div>
+
+        <section class="card space-y-3 p-5">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 class="font-semibold">App 每日消耗与活跃趋势</h2>
+              <p class="text-xs text-gray-500">浅灰条为全站当日消费，蓝紫条为 Loomex Agent 消费，顶部数字为当日 App 活跃用户数</p>
+            </div>
+            <span v-if="hoveredDay" class="rounded-lg bg-gray-100 px-2.5 py-1 font-mono text-xs dark:bg-dark-700">
+              {{ hoveredDay.date }} · DAU {{ hoveredDay.active_users }} · App ${{ hoveredDay.app_actual_cost.toFixed(4) }} ({{ hoveredDay.app_cost_share_pct.toFixed(1) }}%) · 立省 ${{ hoveredDay.discount_saved.toFixed(4) }}
+            </span>
+          </div>
+          <div v-if="analyticsLoading" class="py-10 text-center text-sm text-gray-400">正在加载 App 使用统计...</div>
+          <div v-else-if="!analytics || analytics.daily.length === 0" class="py-10 text-center text-sm text-gray-400">
+            选定时间范围内暂无消费记录
+          </div>
+          <div v-else class="overflow-x-auto pb-2">
+            <div class="flex min-w-[520px] items-end gap-2 pt-6" style="height: 210px">
+              <div
+                v-for="pt in analytics.daily"
+                :key="pt.date"
+                class="group flex flex-1 flex-col items-center gap-1"
+                @mouseenter="hoveredDay = pt"
+              >
+                <span class="font-mono text-[10px] text-gray-400">{{ pt.active_users }}</span>
+                <div class="relative flex w-full max-w-[34px] items-end justify-center rounded-t-md bg-gray-200/80 dark:bg-dark-700" :style="{ height: `${Math.max(6, Math.round((pt.site_actual_cost / maxDailySiteCost) * 140))}px` }">
+                  <div
+                    class="w-full rounded-t-md bg-indigo-500 transition-all group-hover:bg-indigo-600"
+                    :style="{ height: `${Math.max(pt.app_actual_cost > 0 ? 4 : 0, Math.round((pt.app_actual_cost / maxDailySiteCost) * 140))}px` }"
+                  />
+                </div>
+                <span class="font-mono text-[10px] text-gray-500">{{ pt.date.slice(5) }}</span>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <div class="grid gap-4 lg:grid-cols-2">
+          <section class="card space-y-3 p-5">
+            <h2 class="font-semibold">App 热门模型 Top 10</h2>
+            <div class="overflow-x-auto">
+              <table class="w-full text-left text-xs">
+                <thead>
+                  <tr class="text-gray-500">
+                    <th class="p-2">模型</th>
+                    <th class="p-2 text-right">用户数</th>
+                    <th class="p-2 text-right">请求数</th>
+                    <th class="p-2 text-right">Token</th>
+                    <th class="p-2 text-right">实际消费</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-if="!analytics || analytics.top_models.length === 0">
+                    <td colspan="5" class="p-6 text-center text-gray-400">暂无数据</td>
+                  </tr>
+                  <tr v-for="m in analytics?.top_models || []" :key="m.model" class="border-t dark:border-dark-600">
+                    <td class="p-2 font-mono font-medium">{{ m.model }}</td>
+                    <td class="p-2 text-right font-mono">{{ m.users }}</td>
+                    <td class="p-2 text-right font-mono">{{ m.requests.toLocaleString() }}</td>
+                    <td class="p-2 text-right font-mono">{{ formatCompactTokens(m.total_tokens) }}</td>
+                    <td class="p-2 text-right font-mono font-semibold text-emerald-600 dark:text-emerald-400">${{ m.actual_cost.toFixed(4) }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <section class="card space-y-3 p-5">
+            <h2 class="font-semibold">App 用户消费排行 Top 10</h2>
+            <div class="overflow-x-auto">
+              <table class="w-full text-left text-xs">
+                <thead>
+                  <tr class="text-gray-500">
+                    <th class="p-2">用户</th>
+                    <th class="p-2 text-right">请求数</th>
+                    <th class="p-2 text-right">Token</th>
+                    <th class="p-2 text-right">实际消费</th>
+                    <th class="p-2 text-right">8折立省</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-if="!analytics || analytics.top_users.length === 0">
+                    <td colspan="5" class="p-6 text-center text-gray-400">暂无数据</td>
+                  </tr>
+                  <tr v-for="u in analytics?.top_users || []" :key="u.user_id" class="border-t dark:border-dark-600">
+                    <td class="p-2">
+                      <div class="font-medium">{{ u.email || u.username || `User #${u.user_id}` }}</div>
+                      <div class="text-[11px] text-gray-400">ID: {{ u.user_id }}</div>
+                    </td>
+                    <td class="p-2 text-right font-mono">{{ u.requests.toLocaleString() }}</td>
+                    <td class="p-2 text-right font-mono">{{ formatCompactTokens(u.total_tokens) }}</td>
+                    <td class="p-2 text-right font-mono font-semibold text-emerald-600 dark:text-emerald-400">${{ u.actual_cost.toFixed(4) }}</td>
+                    <td class="p-2 text-right font-mono text-amber-600 dark:text-amber-400">${{ u.discount_saved.toFixed(4) }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+      </template>
+
+      <!-- Tab 3: User Feedbacks -->
       <template v-else>
         <section class="card space-y-4 p-5">
           <div class="flex flex-wrap items-center gap-3">
@@ -334,13 +510,19 @@ import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import {
   loomexAgentAPI,
+  type LoomexAgentDailyTrendPoint,
   type LoomexAgentOnlineStats,
   type LoomexAgentSettings,
+  type LoomexAgentUsageAnalytics,
   type UserFeedbackItem
 } from '@/api/loomexAgent'
 
-const activeTab = ref<'online' | 'feedback'>('online')
+const activeTab = ref<'online' | 'analytics' | 'feedback'>('online')
 const busy = ref(false)
+const analytics = ref<LoomexAgentUsageAnalytics | null>(null)
+const analyticsDays = ref(14)
+const analyticsLoading = ref(false)
+const hoveredDay = ref<LoomexAgentDailyTrendPoint | null>(null)
 const savingSettings = ref(false)
 const saveMessage = ref('')
 const saveError = ref('')
@@ -373,6 +555,18 @@ let pollTimer: number | null = null
 
 const platformEntries = computed(() => Object.entries(stats.value?.platform_breakdown || {}))
 const versionEntries = computed(() => Object.entries(stats.value?.version_breakdown || {}))
+const maxDailySiteCost = computed(() => {
+  const list = analytics.value?.daily || []
+  return Math.max(0.0001, ...list.map((d) => Math.max(d.site_actual_cost, d.app_actual_cost)))
+})
+
+function formatCompactTokens(n: number) {
+  if (!n || n <= 0) return '0'
+  if (n >= 1e9) return `${(n / 1e9).toFixed(2)}B`
+  if (n >= 1e6) return `${(n / 1e6).toFixed(2)}M`
+  if (n >= 1e3) return `${(n / 1e3).toFixed(1)}K`
+  return String(n)
+}
 
 function formatTime(iso?: string | null) {
   if (!iso) return '-'
@@ -434,10 +628,37 @@ async function loadFeedbacks(page = feedbackPage.value) {
   feedbackTotal.value = res.total || 0
 }
 
+async function loadAnalytics(days = analyticsDays.value) {
+  analyticsLoading.value = true
+  try {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai'
+    analytics.value = await loomexAgentAPI.getUsageAnalytics({ days, timezone: tz })
+    hoveredDay.value = analytics.value.daily.length > 0 ? analytics.value.daily[analytics.value.daily.length - 1] : null
+  } finally {
+    analyticsLoading.value = false
+  }
+}
+
+function changeAnalyticsDays(days: number) {
+  analyticsDays.value = days
+  void loadAnalytics(days)
+}
+
+function switchToAnalytics() {
+  activeTab.value = 'analytics'
+  if (!analytics.value) {
+    void loadAnalytics(analyticsDays.value)
+  }
+}
+
 async function refreshAll() {
   busy.value = true
   try {
-    await Promise.all([loadOnline(), loadFeedbacks(feedbackPage.value)])
+    const tasks: Promise<unknown>[] = [loadOnline(), loadFeedbacks(feedbackPage.value)]
+    if (activeTab.value === 'analytics' || analytics.value) {
+      tasks.push(loadAnalytics(analyticsDays.value))
+    }
+    await Promise.all(tasks)
   } finally {
     busy.value = false
   }

@@ -29,6 +29,60 @@ export interface LoomexAgentOnlineStats {
   settings: LoomexAgentSettings
 }
 
+export interface LoomexAgentUsageSummary {
+  days: number
+  start_date: string
+  end_date: string
+  active_users: number
+  registered_devices: number
+  app_requests: number
+  app_tokens: number
+  app_actual_cost: number
+  app_standard_cost: number
+  app_discount_saved: number
+  site_total_requests: number
+  site_total_actual_cost: number
+  app_cost_share_pct: number
+  app_request_share_pct: number
+}
+
+export interface LoomexAgentDailyTrendPoint {
+  date: string
+  active_users: number
+  app_requests: number
+  app_tokens: number
+  app_actual_cost: number
+  discount_saved: number
+  site_actual_cost: number
+  site_requests: number
+  app_cost_share_pct: number
+}
+
+export interface LoomexAgentModelStat {
+  model: string
+  requests: number
+  users: number
+  total_tokens: number
+  actual_cost: number
+}
+
+export interface LoomexAgentTopUserStat {
+  user_id: number
+  email: string
+  username: string
+  requests: number
+  total_tokens: number
+  actual_cost: number
+  discount_saved: number
+}
+
+export interface LoomexAgentUsageAnalytics {
+  summary: LoomexAgentUsageSummary
+  daily: LoomexAgentDailyTrendPoint[]
+  top_models: LoomexAgentModelStat[]
+  top_users: LoomexAgentTopUserStat[]
+}
+
 export interface UserFeedbackItem {
   id: number
   user_id: number
@@ -51,6 +105,9 @@ export interface UserFeedbackItem {
 export const loomexAgentAPI = {
   async getOnlineStats() {
     return (await apiClient.get<LoomexAgentOnlineStats>('/admin/agent/online')).data
+  },
+  async getUsageAnalytics(params?: { days?: number; start_date?: string; end_date?: string; timezone?: string }) {
+    return (await apiClient.get<LoomexAgentUsageAnalytics>('/admin/agent/usage-stats', { params })).data
   },
   async getSettings() {
     return (await apiClient.get<LoomexAgentSettings>('/admin/agent/settings')).data

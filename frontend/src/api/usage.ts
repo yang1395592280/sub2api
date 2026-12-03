@@ -67,6 +67,7 @@ export interface TrendParams {
   native_compaction_v2?: boolean | null
   billing_type?: number | null
   billing_mode?: string | null
+  client_source?: 'loomex_agent' | 'api_key' | null
   timezone?: string
 }
 
@@ -289,6 +290,7 @@ export async function getDashboardModels(params?: {
   native_compaction_v2?: boolean | null
   billing_type?: number | null
   billing_mode?: string | null
+  client_source?: 'loomex_agent' | 'api_key' | null
   timezone?: string
 }): Promise<ModelStatsResponse> {
   const { data } = await apiClient.get<ModelStatsResponse>('/usage/dashboard/models', { params })

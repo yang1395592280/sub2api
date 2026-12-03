@@ -194,9 +194,9 @@
                   ? 'bg-primary-600 text-white shadow-xs'
                   : 'bg-gray-100 text-gray-600 hover:bg-gray-200 dark:bg-dark-700 dark:text-gray-300 dark:hover:bg-dark-600'
               "
-              @click="sourceFilter = 'all'"
+              @click="setSourceFilter('all')"
             >
-              全部 ({{ usageLogs.length }})
+              全部
             </button>
             <button
               type="button"
@@ -206,10 +206,10 @@
                   ? 'bg-indigo-600 text-white shadow-xs'
                   : 'bg-indigo-50 text-indigo-700 hover:bg-indigo-100 dark:bg-indigo-900/30 dark:text-indigo-300 dark:hover:bg-indigo-900/50'
               "
-              @click="sourceFilter = 'loomex_agent'"
+              @click="setSourceFilter('loomex_agent')"
             >
               <span>Loomex Agent</span>
-              <span class="rounded bg-black/10 px-1 text-[10px]">{{ pageLoomexAgentCount }}</span>
+              <span v-if="sourceFilter === 'all' && pageLoomexAgentCount > 0" class="rounded bg-black/10 px-1 text-[10px]">{{ pageLoomexAgentCount }}</span>
             </button>
             <button
               type="button"
@@ -219,16 +219,16 @@
                   ? 'bg-slate-700 text-white shadow-xs dark:bg-slate-600'
                   : 'bg-gray-100 text-gray-600 hover:bg-gray-200 dark:bg-dark-700 dark:text-gray-300 dark:hover:bg-dark-600'
               "
-              @click="sourceFilter = 'api_key'"
+              @click="setSourceFilter('api_key')"
             >
               <span>API Key</span>
-              <span class="rounded bg-black/10 px-1 text-[10px]">{{ pageApiKeyCount }}</span>
+              <span v-if="sourceFilter === 'all' && pageApiKeyCount > 0" class="rounded bg-black/10 px-1 text-[10px]">{{ pageApiKeyCount }}</span>
             </button>
           </div>
 
-          <div v-if="pageLoomexDiscountSaved > 0" class="flex items-center gap-1.5 text-xs">
+          <div v-if="displayedLoomexDiscountSaved > 0" class="flex items-center gap-1.5 text-xs">
             <span class="rounded-md bg-emerald-100 px-2 py-0.5 font-semibold text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300">
-              本页 Loomex 专属折扣累计立省 ${{ pageLoomexDiscountSaved.toFixed(6) }}
+              {{ hasServerDiscountSaved ? '区间 Loomex 专属折扣累计立省' : '本页 Loomex 专属折扣累计立省' }} ${{ displayedLoomexDiscountSaved.toFixed(6) }}
             </span>
           </div>
         </div>
@@ -443,15 +443,20 @@ const pageLoomexDiscountSaved = computed(() =>
   }, 0)
 )
 
-const displayedUsageLogs = computed(() => {
-  if (sourceFilter.value === 'loomex_agent') {
-    return usageLogs.value.filter(isLoomexAgentRow)
-  }
-  if (sourceFilter.value === 'api_key') {
-    return usageLogs.value.filter((row) => !isLoomexAgentRow(row))
-  }
-  return usageLogs.value
-})
+const hasServerDiscountSaved = computed(
+  () => typeof usageStats.value?.loomex_discount_saved === 'number' && usageStats.value.loomex_discount_saved > 0
+)
+const displayedLoomexDiscountSaved = computed(() =>
+  hasServerDiscountSaved.value ? (usageStats.value?.loomex_discount_saved || 0) : pageLoomexDiscountSaved.value
+)
+
+const displayedUsageLogs = computed(() => usageLogs.value)
+
+const setSourceFilter = (source: 'all' | 'loomex_agent' | 'api_key') => {
+  if (sourceFilter.value === source) return
+  sourceFilter.value = source
+  applyFilters()
+}
 
 const filters = ref<UsageQueryParams>({
   start_date: startDate.value,
@@ -526,6 +531,7 @@ const normalizedFilters = computed<UsageQueryParams>(() => {
     ...filters.value,
     start_date: startDate.value,
     end_date: endDate.value,
+    client_source: sourceFilter.value === 'all' ? undefined : sourceFilter.value,
     stream: legacyStream === null ? undefined : legacyStream,
   }
 })
@@ -657,6 +663,7 @@ const resetFilters = () => {
   const range = getLast24HoursRangeDates()
   startDate.value = range.start
   endDate.value = range.end
+  sourceFilter.value = 'all'
   filters.value = {
     start_date: range.start,
     end_date: range.end,
