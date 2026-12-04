@@ -117,6 +117,10 @@ func (s *sizeBetRepoStub) GetBetByRoundAndUser(context.Context, int64, int64) (*
 	return nil, nil
 }
 
+func (s *sizeBetRepoStub) CountRoundBettors(context.Context, int64) (*SizeBetBetCounts, error) {
+	panic("unexpected CountRoundBettors call")
+}
+
 func (s *sizeBetRepoStub) ListRecentRounds(context.Context, int) ([]SizeBetRound, error) {
 	return nil, nil
 }
@@ -127,6 +131,10 @@ func (s *sizeBetRepoStub) ListUserHistory(context.Context, int64, pagination.Pag
 
 func (s *sizeBetRepoStub) ListLeaderboard(context.Context, string, string, int) ([]SizeBetLeaderboardEntry, time.Time, error) {
 	return nil, time.Time{}, nil
+}
+
+func (s *sizeBetRepoStub) ListBalanceLeaderboard(context.Context, int64, int) ([]SizeBetBalanceRank, error) {
+	panic("unexpected ListBalanceLeaderboard call")
 }
 
 func (s *sizeBetRepoStub) ListAdminRounds(context.Context, pagination.PaginationParams) ([]SizeBetRound, *pagination.PaginationResult, error) {

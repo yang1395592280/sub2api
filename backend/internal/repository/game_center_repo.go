@@ -351,19 +351,12 @@ func (r *gameCenterRepository) ListPointsLeaderboard(ctx context.Context, params
 		return nil, nil, err
 	}
 
+	// The game center shares the chip wallet with Size Bet, so this board also stays anonymous.
 	rows, err := r.db.QueryContext(ctx, `
-		SELECT ranked.rank, ranked.id, ranked.email, ranked.username, ranked.points
-		FROM (
-			SELECT
-				ROW_NUMBER() OVER (ORDER BY points DESC, id ASC) AS rank,
-				id,
-				COALESCE(email, '') AS email,
-				COALESCE(NULLIF(username, ''), email, CONCAT('user-', id)) AS username,
-				points
-			FROM users
-			WHERE deleted_at IS NULL
-		) ranked
-		ORDER BY ranked.rank ASC
+		SELECT ROW_NUMBER() OVER (ORDER BY points DESC, id ASC), points
+		FROM users
+		WHERE deleted_at IS NULL
+		ORDER BY points DESC, id ASC
 		LIMIT $1 OFFSET $2
 	`, params.Limit(), params.Offset())
 	if err != nil {
@@ -373,8 +366,8 @@ func (r *gameCenterRepository) ListPointsLeaderboard(ctx context.Context, params
 
 	items := make([]service.GamePointsLeaderboardItem, 0)
 	for rows.Next() {
-		var item service.GamePointsLeaderboardItem
-		if err := rows.Scan(&item.Rank, &item.UserID, &item.Email, &item.Username, &item.Points); err != nil {
+		item := service.GamePointsLeaderboardItem{Username: "***"}
+		if err := rows.Scan(&item.Rank, &item.Points); err != nil {
 			return nil, nil, err
 		}
 		items = append(items, item)

@@ -1,6 +1,7 @@
 import { apiClient } from './client'
 import type {
   PlaceSizeBetRequest,
+  SizeBetBalanceRank,
   SizeBetBet,
   SizeBetCurrentRoundView,
   SizeBetHistoryView,
@@ -56,6 +57,11 @@ export async function getLeaderboard(scope = 'all'): Promise<SizeBetLeaderboardV
   return data
 }
 
+export async function getBalanceLeaderboard(): Promise<SizeBetBalanceRank[]> {
+  const { data } = await apiClient.get<SizeBetBalanceRank[]>('/game/size-bet/leaderboard/balance')
+  return data
+}
+
 export async function placeBet(payload: PlaceSizeBetRequest): Promise<SizeBetBet> {
   const { data } = await apiClient.post<SizeBetBet>('/game/size-bet/bet', payload)
   return data
@@ -69,6 +75,7 @@ export const sizeBetAPI = {
   getStatsOverview,
   listStatsUsers,
   getLeaderboard,
+  getBalanceLeaderboard,
   placeBet,
 }
 

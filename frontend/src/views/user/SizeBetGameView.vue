@@ -3,13 +3,16 @@
     <div class="space-y-6">
       <!-- 顶部快捷导航、筹码福利余额与主题切换栏 -->
       <div class="flex flex-wrap items-center justify-between gap-3">
-        <div class="flex items-center gap-3">
+        <div class="flex flex-wrap items-center gap-3">
           <RouterLink to="/game-center" class="btn btn-secondary text-sm">
             {{ t('sizeBet.backToGameCenter') }}
           </RouterLink>
           <RouterLink to="/game/size-bet/stats" class="btn btn-secondary text-sm">
             📊 走势与统计
           </RouterLink>
+          <button type="button" class="btn btn-secondary text-sm" @click="openBalanceLeaderboard">
+            {{ t('sizeBet.balanceLadder.title') }}
+          </button>
         </div>
 
         <div class="flex flex-wrap items-center gap-3">
@@ -264,6 +267,25 @@
               </div>
             </div>
           </div>
+        </section>
+
+        <section v-if="currentRound && roundCountdownSeconds > 0" class="card px-4 py-4 sm:px-6">
+          <h2 class="text-base font-bold text-slate-900 dark:text-white">{{ t('sizeBet.market.title') }}</h2>
+          <dl v-if="currentView?.bet_counts" class="mt-3 grid grid-cols-3 gap-2 sm:gap-3">
+            <div
+              v-for="direction in marketDirections"
+              :key="direction"
+              class="flex flex-wrap items-baseline justify-between gap-x-2 rounded-xl bg-slate-50 px-3 py-2 dark:bg-white/5"
+            >
+              <dt class="text-sm font-semibold text-slate-700 dark:text-slate-200">{{ t(`sizeBet.directions.${direction}`) }}</dt>
+              <dd class="text-sm font-bold tabular-nums text-slate-900 dark:text-white">
+                {{ t('sizeBet.market.bettors', currentView.bet_counts[direction]) }}
+              </dd>
+            </div>
+          </dl>
+          <p v-else class="mt-1 text-sm text-slate-500 dark:text-slate-400">
+            {{ t(currentBet && currentBet.status !== 'refunded' ? 'common.loading' : 'sizeBet.market.locked') }}
+          </p>
         </section>
 
         <!-- ==================== 1. 经典原版风格 (Classic - 原老项目干净现代卡片) ==================== -->
@@ -661,6 +683,36 @@
         </section>
       </div>
     </div>
+
+    <BaseDialog :show="showBalanceLeaderboard" :title="t('sizeBet.balanceLadder.title')" @close="showBalanceLeaderboard = false">
+      <div class="flex items-center justify-between gap-3">
+        <p class="text-sm text-slate-500 dark:text-slate-400">{{ t('sizeBet.balanceLadder.description') }}</p>
+        <button type="button" class="btn btn-secondary btn-sm shrink-0" :disabled="balanceLeaderboardLoading" @click="loadBalanceLeaderboard">
+          {{ t('common.refresh') }}
+        </button>
+      </div>
+      <p v-if="balanceLeaderboardLoading" class="py-8 text-center text-sm text-slate-500">{{ t('common.loading') }}</p>
+      <p v-else-if="balanceLeaderboardError" class="py-8 text-center text-sm text-rose-600 dark:text-rose-400" role="alert">
+        {{ t('sizeBet.balanceLadder.loadError') }}
+      </p>
+      <p v-else-if="!balanceLeaderboard.length" class="py-8 text-center text-sm text-slate-500">{{ t('sizeBet.balanceLadder.empty') }}</p>
+      <table v-else class="mt-4 w-full text-sm text-slate-700 dark:text-slate-200">
+        <thead class="border-b border-slate-200 text-slate-500 dark:border-white/10 dark:text-slate-400">
+          <tr>
+            <th scope="col" class="px-3 py-2 text-left font-medium">{{ t('sizeBet.statsPage.rank') }}</th>
+            <th scope="col" class="px-3 py-2 text-left font-medium">{{ t('sizeBet.balanceLadder.player') }}</th>
+            <th scope="col" class="px-3 py-2 text-right font-medium">{{ t('sizeBet.balanceLadder.balance') }}</th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-slate-100 dark:divide-white/5">
+          <tr v-for="(item, index) in balanceLeaderboard" :key="index" :class="{ 'bg-amber-50 font-semibold text-amber-900 dark:bg-amber-500/10 dark:text-amber-200': item.is_me }">
+            <td class="px-3 py-2 tabular-nums">{{ item.rank }}</td>
+            <td class="px-3 py-2">{{ t(item.is_me ? 'sizeBet.balanceLadder.me' : 'sizeBet.balanceLadder.anonymous') }}</td>
+            <td class="px-3 py-2 text-right tabular-nums">{{ formatAmount(item.points) }}</td>
+          </tr>
+        </tbody>
+      </table>
+    </BaseDialog>
   </component>
 </template>
 
@@ -672,13 +724,14 @@ import { useI18n } from 'vue-i18n'
 import { RouterLink } from 'vue-router'
 import { gameCenterAPI } from '@/api/gameCenter'
 import { sizeBetAPI } from '@/api/sizeBet'
+import BaseDialog from '@/components/common/BaseDialog.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import type { GameCenterOverview } from '@/types/gameCenter'
-import type { SizeBetCurrentRoundView, SizeBetDirection, SizeBetHistoryItem, SizeBetPhase, SizeBetRoundsView, SizeBetRulesView, SizeBetStatus } from '@/types/sizeBet'
+import type { SizeBetBalanceRank, SizeBetCurrentRoundView, SizeBetDirection, SizeBetHistoryItem, SizeBetPhase, SizeBetRoundsView, SizeBetRulesView, SizeBetStatus } from '@/types/sizeBet'
 
 const props = withDefaults(defineProps<{
   embedded?: boolean
@@ -695,6 +748,7 @@ const HISTORY_PAGE_SIZE = 10
 const VISIBLE_HISTORY_COUNT = 5
 const MAINTENANCE_POLL_MS = 15000
 const ROUND_SYNC_MS = 3000
+const marketDirections = ['big', 'mid', 'small'] as const
 marked.setOptions({ breaks: true, gfm: true })
 const { t } = useI18n()
 const appStore = useAppStore()
@@ -722,6 +776,10 @@ const roundsPage = ref(1)
 const roundsLoading = ref(false)
 const recentRoundsView = ref<SizeBetRoundsView>({ items: [], total: 0, page: 1, page_size: 5, pages: 1 })
 const pointsBalance = ref<number | null>(authStore.user?.points ?? null)
+const showBalanceLeaderboard = ref(false)
+const balanceLeaderboard = ref<SizeBetBalanceRank[]>([])
+const balanceLeaderboardLoading = ref(false)
+const balanceLeaderboardError = ref(false)
 
 // 样式主题相关
 const themeList = [
@@ -993,9 +1051,9 @@ async function refreshPointsBalance() {
   }
 }
 
-function maybeAutoSync(intervalMs: number) {
+function maybeAutoSync(intervalMs: number, refreshActivity = true) {
   if (syncInFlight || Date.now() - lastAutoSyncAt.value < intervalMs) return
-  void syncCurrent(true).catch(() => undefined)
+  void syncCurrent(refreshActivity)
 }
 
 function maybeOpenResultModal(items: SizeBetHistoryItem[]) {
@@ -1056,21 +1114,24 @@ async function loadHistory(mode: RefreshMode = 'background') {
   }
 }
 
-async function syncCurrent(silent = true) {
+async function syncCurrent(refreshActivity: boolean) {
   if (syncInFlight) return
   syncInFlight = true
   lastAutoSyncAt.value = Date.now()
   try {
+    const previousRoundId = currentRound.value?.id
     const nextView = await sizeBetAPI.getCurrent()
     currentView.value = nextView
     syncClock(nextView.server_time)
     syncSelection(nextView)
     loadState.value = 'ready'
     loadErrorMessage.value = ''
-    await loadHistory()
-    await refreshPointsBalance()
-  } catch (error: any) {
-    if (!silent) appStore.showError(error?.message || t('common.error'))
+    // 盘口轮询只刷新本期，跨期时还要同步结算与筹码余额。
+    if (refreshActivity || nextView.round?.id !== previousRoundId) {
+      await Promise.all([loadHistory(), refreshPointsBalance()])
+    }
+  } catch {
+    // 保留最近一次的盘口，下一次轮询会重试。
   } finally {
     syncInFlight = false
   }
@@ -1112,7 +1173,26 @@ function tick() {
   if (loadState.value !== 'ready') return
   if (!isGameOpen.value) return maybeAutoSync(MAINTENANCE_POLL_MS)
   if (!currentRound.value || roundCountdownSeconds.value <= 0) maybeAutoSync(ROUND_SYNC_MS)
+  else if (currentBet.value && currentBet.value.status !== 'refunded') maybeAutoSync(ROUND_SYNC_MS, false)
   maybeSyncRounds()
+}
+
+function openBalanceLeaderboard() {
+  showBalanceLeaderboard.value = true
+  void loadBalanceLeaderboard()
+}
+
+async function loadBalanceLeaderboard() {
+  if (balanceLeaderboardLoading.value) return
+  balanceLeaderboardLoading.value = true
+  balanceLeaderboardError.value = false
+  try {
+    balanceLeaderboard.value = await sizeBetAPI.getBalanceLeaderboard()
+  } catch {
+    balanceLeaderboardError.value = true
+  } finally {
+    balanceLeaderboardLoading.value = false
+  }
 }
 
 function buildIdempotencyKey() {
@@ -1144,8 +1224,12 @@ async function submitBet() {
       stake_amount: effectiveStake.value,
       idempotency_key: buildIdempotencyKey()
     })
-    if (currentView.value) currentView.value.my_bet = bet
-    syncSelection(currentView.value)
+    if (currentView.value?.round?.id === bet.round_id) {
+      currentView.value.my_bet = bet
+      syncSelection(currentView.value)
+      lastAutoSyncAt.value = 0
+      maybeAutoSync(0, false)
+    }
     await loadHistory()
     void refreshPointsBalance()
     appStore.showSuccess('下注成功！祝您好运连连！')

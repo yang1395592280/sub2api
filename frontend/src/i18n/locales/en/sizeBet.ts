@@ -120,6 +120,21 @@ export default {
     "emptyTitle": "No stats yet",
     "emptyDescription": "There are no size-bet stats available for the selected date."
   },
+  "market": {
+    "title": "This round’s bets",
+    "locked": "Place a bet this round to see how many players picked each option.",
+    "bettors": "{count} bettor | {count} bettors"
+  },
+  "balanceLadder": {
+    "title": "Chip Balance Leaderboard",
+    "description": "Shows the top 20 Size Bet players by current chip balance. Players are anonymous.",
+    "player": "Player",
+    "anonymous": "Anonymous player",
+    "me": "Me",
+    "balance": "Chip balance",
+    "empty": "No players on the leaderboard yet.",
+    "loadError": "The leaderboard is unavailable. Refresh to try again."
+  },
   "directions": {
     "small": "Small",
     "mid": "Mid",

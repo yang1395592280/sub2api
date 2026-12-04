@@ -120,6 +120,21 @@ export default {
     "emptyTitle": "暂无统计数据",
     "emptyDescription": "当前日期还没有可展示的竞猜统计"
   },
+  "market": {
+    "title": "本期下注盘口",
+    "locked": "本期下注后可查看各方向的下注人数。",
+    "bettors": "{count} 人下注"
+  },
+  "balanceLadder": {
+    "title": "筹码余额天梯",
+    "description": "按猜大小玩家当前持有的筹码排序，匿名展示前 20 位。",
+    "player": "玩家",
+    "anonymous": "匿名玩家",
+    "me": "我",
+    "balance": "筹码余额",
+    "empty": "暂无可上榜的玩家。",
+    "loadError": "暂时无法加载天梯排行，请刷新重试。"
+  },
   "directions": {
     "small": "小",
     "mid": "中",

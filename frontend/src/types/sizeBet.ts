@@ -84,7 +84,14 @@ export interface SizeBetCurrentRoundView {
   server_time: string
   round: SizeBetCurrentRound | null
   my_bet: SizeBetBet | null
+  bet_counts?: Record<SizeBetDirection, number>
   previous_round: SizeBetRoundSummary | null
+}
+
+export interface SizeBetBalanceRank {
+  rank: number
+  points: number
+  is_me: boolean
 }
 
 export interface SizeBetRulesView {

@@ -97,7 +97,20 @@ type SizeBetCurrentRoundView struct {
 	ServerTime    time.Time            `json:"server_time"`
 	Round         *SizeBetCurrentRound `json:"round,omitempty"`
 	MyBet         *SizeBet             `json:"my_bet,omitempty"`
+	BetCounts     *SizeBetBetCounts    `json:"bet_counts,omitempty"`
 	PreviousRound *SizeBetRound        `json:"previous_round,omitempty"`
+}
+
+type SizeBetBetCounts struct {
+	Small int64 `json:"small"`
+	Mid   int64 `json:"mid"`
+	Big   int64 `json:"big"`
+}
+
+type SizeBetBalanceRank struct {
+	Rank   int64 `json:"rank"`
+	Points int64 `json:"points"`
+	IsMe   bool  `json:"is_me"`
 }
 
 type SizeBetUserHistoryItem struct {

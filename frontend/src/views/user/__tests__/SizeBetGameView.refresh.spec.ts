@@ -1,7 +1,7 @@
 import { enableAutoUnmount, flushPromises, shallowMount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import SizeBetGameView from '../SizeBetGameView.vue'
-import type { SizeBetCurrentRoundView, SizeBetRoundSummary, SizeBetRoundsView } from '@/types/sizeBet'
+import type { SizeBetBet, SizeBetCurrentRoundView, SizeBetRoundSummary, SizeBetRoundsView } from '@/types/sizeBet'
 
 const { getCurrent, getRounds } = vi.hoisted(() => ({ getCurrent: vi.fn(), getRounds: vi.fn() }))
 
@@ -19,8 +19,8 @@ vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ user: null }) }))
 vi.mock('vue-i18n', async () => ({
   ...await vi.importActual<typeof import('vue-i18n')>('vue-i18n'),
   useI18n: () => ({
-    t: (key: string, values?: { round?: number; number?: number }) =>
-      [key, values?.round ?? values?.number].filter(value => value != null).join(' '),
+    t: (key: string, values?: number | { round?: number; number?: number }) =>
+      [key, typeof values === 'number' ? values : values?.round ?? values?.number].filter(value => value != null).join(' '),
   }),
 }))
 
@@ -142,4 +142,26 @@ describe('size bet draw results', () => {
     expect(wrapper.text()).not.toContain('sizeBet.rounds.roundLabel 102')
     expect(getRounds).toHaveBeenCalledTimes(3)
   })
+})
+
+it('refreshes the market for a bettor and hides its counts after the round changes', async () => {
+  const bet: SizeBetBet = {
+    id: 1, round_id: activeRound.id, direction: 'big', stake_amount: 2,
+    payout_amount: 0, net_result_amount: 0, status: 'placed',
+  }
+  getCurrent
+    .mockImplementationOnce(async () => ({ ...currentView(activeRound), my_bet: bet, bet_counts: { big: 1, mid: 0, small: 0 } }))
+    .mockImplementationOnce(async () => ({ ...currentView(activeRound), my_bet: bet, bet_counts: { big: 1, mid: 0, small: 2 } }))
+
+  const wrapper = mountView()
+  await flushPromises()
+  expect(wrapper.text()).toContain('sizeBet.market.bettors 1')
+  expect(wrapper.text()).toContain('sizeBet.market.bettors 0')
+
+  await vi.advanceTimersByTimeAsync(3000)
+  expect(wrapper.text()).toContain('sizeBet.market.bettors 2')
+
+  await vi.advanceTimersByTimeAsync(3000)
+  expect(wrapper.text()).toContain('sizeBet.market.locked')
+  expect(wrapper.text()).not.toContain('sizeBet.market.bettors')
 })

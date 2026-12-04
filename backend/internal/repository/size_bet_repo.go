@@ -152,6 +152,22 @@ func (r *sizeBetRepository) GetBetByRoundAndUser(ctx context.Context, roundID, u
 	return bet, err
 }
 
+func (r *sizeBetRepository) CountRoundBettors(ctx context.Context, roundID int64) (*service.SizeBetBetCounts, error) {
+	var counts service.SizeBetBetCounts
+	// Each round/user pair is unique, so counting valid bets also counts distinct bettors.
+	err := r.db.QueryRowContext(ctx, `
+		SELECT COUNT(*) FILTER (WHERE direction = 'small'),
+		       COUNT(*) FILTER (WHERE direction = 'mid'),
+		       COUNT(*) FILTER (WHERE direction = 'big')
+		FROM game_bets
+		WHERE round_id = $1 AND status <> 'refunded'
+	`, roundID).Scan(&counts.Small, &counts.Mid, &counts.Big)
+	if err != nil {
+		return nil, err
+	}
+	return &counts, nil
+}
+
 func (r *sizeBetRepository) ListRecentRounds(ctx context.Context, limit int) ([]service.SizeBetRound, error) {
 	if limit <= 0 {
 		limit = 10
@@ -248,18 +264,15 @@ func (r *sizeBetRepository) ListLeaderboard(ctx context.Context, scopeType, scop
 	if limit <= 0 {
 		limit = 20
 	}
+	// The profit board keeps its existing response fields, with no identifying data
+	// or balances that could link the entries to the balance board.
 	rows, err := r.db.QueryContext(ctx, `
 		SELECT
-			grs.user_id,
-			COALESCE(NULLIF(u.email, ''), ''),
-			COALESCE(NULLIF(u.username, ''), ''),
-			COALESCE(u.points, 0),
 			grs.net_profit,
 			grs.win_count,
 			grs.bet_count,
 			grs.updated_at
 		FROM game_rank_snapshots grs
-		LEFT JOIN users u ON u.id = grs.user_id
 		WHERE grs.scope_type = $1 AND grs.scope_key = $2 AND grs.bet_count > 0
 		ORDER BY grs.net_profit DESC, grs.win_count DESC, grs.bet_count ASC, grs.user_id ASC
 		LIMIT $3
@@ -273,7 +286,7 @@ func (r *sizeBetRepository) ListLeaderboard(ctx context.Context, scopeType, scop
 	var refreshedAt time.Time
 	for rows.Next() {
 		var item service.SizeBetLeaderboardEntry
-		if err := rows.Scan(&item.UserID, &item.Email, &item.Username, &item.Points, &item.NetProfit, &item.WinCount, &item.BetCount, &refreshedAt); err != nil {
+		if err := rows.Scan(&item.NetProfit, &item.WinCount, &item.BetCount, &refreshedAt); err != nil {
 			return nil, time.Time{}, err
 		}
 		items = append(items, item)
@@ -282,6 +295,36 @@ func (r *sizeBetRepository) ListLeaderboard(ctx context.Context, scopeType, scop
 		return nil, time.Time{}, err
 	}
 	return items, refreshedAt, nil
+}
+
+func (r *sizeBetRepository) ListBalanceLeaderboard(ctx context.Context, viewerID int64, limit int) ([]service.SizeBetBalanceRank, error) {
+	// Read the live chip balance and only return whether each row belongs to the viewer.
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT RANK() OVER (ORDER BY u.points DESC), u.points, u.id = $1
+		FROM users u
+		WHERE u.deleted_at IS NULL AND u.status = $2 AND u.points > 0
+			AND EXISTS (
+				SELECT 1 FROM game_bets b
+				JOIN game_rounds r ON r.id = b.round_id
+				WHERE b.user_id = u.id AND r.game_key = $3 AND b.status <> 'refunded'
+			)
+		ORDER BY u.points DESC, u.id ASC
+		LIMIT $4
+	`, viewerID, service.StatusActive, service.SizeBetGameKey, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	items := make([]service.SizeBetBalanceRank, 0)
+	for rows.Next() {
+		var item service.SizeBetBalanceRank
+		if err := rows.Scan(&item.Rank, &item.Points, &item.IsMe); err != nil {
+			return nil, err
+		}
+		items = append(items, item)
+	}
+	return items, rows.Err()
 }
 
 func (r *sizeBetRepository) ListAdminRounds(ctx context.Context, params pagination.PaginationParams) ([]service.SizeBetRound, *pagination.PaginationResult, error) {

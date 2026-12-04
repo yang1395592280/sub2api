@@ -226,6 +226,7 @@ func RegisterUserRoutes(
 			game.GET("/stats/overview", h.SizeBet.GetStatsOverview)
 			game.GET("/stats/users", h.SizeBet.ListStatsUsers)
 			game.GET("/leaderboard", h.SizeBet.GetLeaderboard)
+			game.GET("/leaderboard/balance", h.SizeBet.GetBalanceLeaderboard)
 			game.GET("/rules", h.SizeBet.GetRules)
 		}
 

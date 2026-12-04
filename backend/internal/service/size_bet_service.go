@@ -139,9 +139,11 @@ type SizeBetRepository interface {
 	ApplySettlement(ctx context.Context, input SettleRoundInput) ([]SizeBet, error)
 	RefreshLeaderboardSnapshots(ctx context.Context, settledRoundID int64) error
 	GetBetByRoundAndUser(ctx context.Context, roundID, userID int64) (*SizeBet, error)
+	CountRoundBettors(ctx context.Context, roundID int64) (*SizeBetBetCounts, error)
 	ListRecentRounds(ctx context.Context, limit int) ([]SizeBetRound, error)
 	ListUserHistory(ctx context.Context, userID int64, params pagination.PaginationParams) ([]SizeBetUserHistoryItem, *pagination.PaginationResult, error)
 	ListLeaderboard(ctx context.Context, scopeType, scopeKey string, limit int) ([]SizeBetLeaderboardEntry, time.Time, error)
+	ListBalanceLeaderboard(ctx context.Context, viewerID int64, limit int) ([]SizeBetBalanceRank, error)
 	ListAdminRounds(ctx context.Context, params pagination.PaginationParams) ([]SizeBetRound, *pagination.PaginationResult, error)
 	ListAdminBets(ctx context.Context, params pagination.PaginationParams, filter SizeBetAdminBetFilter) ([]SizeBetAdminBet, *pagination.PaginationResult, error)
 	ListAdminLedger(ctx context.Context, params pagination.PaginationParams, filter SizeBetAdminLedgerFilter) ([]SizeBetLedgerEntry, *pagination.PaginationResult, error)
@@ -293,18 +295,20 @@ func (s *SizeBetService) GetCurrentRoundView(ctx context.Context, userID int64, 
 		return nil, err
 	}
 
-	var myBet *SizeBet
+	view.Phase = sizeBetPhaseForRound(settings.Enabled, current, now)
 	if current != nil {
-		myBet, err = s.repo.GetBetByRoundAndUser(ctx, current.ID, userID)
+		view.Round = current.ToCurrentView(now)
+		view.MyBet, err = s.repo.GetBetByRoundAndUser(ctx, current.ID, userID)
 		if err != nil {
 			return nil, err
 		}
-	}
-
-	view.Phase = sizeBetPhaseForRound(settings.Enabled, current, now)
-	view.MyBet = myBet
-	if current != nil {
-		view.Round = current.ToCurrentView(now)
+		// 本期有效下注后才展示盘口，避免未下注的账号通过接口查看。
+		if view.MyBet != nil && view.MyBet.Status != SizeBetStatusRefunded {
+			view.BetCounts, err = s.repo.CountRoundBettors(ctx, current.ID)
+			if err != nil {
+				return nil, err
+			}
+		}
 	}
 	return view, nil
 }
@@ -333,7 +337,7 @@ func (s *SizeBetService) GetLeaderboard(ctx context.Context, scope string, now t
 
 	for i := range items {
 		items[i].Rank = i + 1
-		items[i].Username = maskSizeBetUsername(items[i].Username, items[i].UserID)
+		items[i].Username = "***"
 		if items[i].BetCount > 0 {
 			items[i].HitRate = float64(items[i].WinCount) / float64(items[i].BetCount)
 		}
@@ -348,6 +352,10 @@ func (s *SizeBetService) GetLeaderboard(ctx context.Context, scope string, now t
 		view.RefreshedAt = &refreshedAt
 	}
 	return view, nil
+}
+
+func (s *SizeBetService) GetBalanceLeaderboard(ctx context.Context, viewerID int64) ([]SizeBetBalanceRank, error) {
+	return s.repo.ListBalanceLeaderboard(ctx, viewerID, 20)
 }
 
 func (s *SizeBetService) GetRules(ctx context.Context, now time.Time) (*SizeBetRulesView, error) {
@@ -693,19 +701,6 @@ func sizeBetLeaderboardScopeKey(scope string, now time.Time) string {
 	}
 	start := time.Date(utc.Year(), utc.Month(), utc.Day(), 0, 0, 0, 0, time.UTC).AddDate(0, 0, -(weekday - 1))
 	return start.Format("2006-01-02")
-}
-
-func maskSizeBetUsername(username string, userID int64) string {
-	if username == "" {
-		return fmt.Sprintf("user-%d", userID)
-	}
-	if len(username) <= 2 {
-		return username
-	}
-	if len(username) == 3 {
-		return username[:1] + "*" + username[2:]
-	}
-	return username[:1] + "**" + username[len(username)-1:]
 }
 
 func maxSizeBetSeconds(v int) int {

@@ -14,6 +14,8 @@ type sizeBetQueryRepoStub struct {
 	currentRound *SizeBetRound
 	latestRounds []SizeBetRound
 	currentBet   *SizeBet
+	betCounts    *SizeBetBetCounts
+	countedRound int64
 
 	roundsDue []SizeBetRound
 
@@ -86,6 +88,11 @@ func (s *sizeBetQueryRepoStub) GetBetByRoundAndUser(context.Context, int64, int6
 	return s.currentBet, nil
 }
 
+func (s *sizeBetQueryRepoStub) CountRoundBettors(_ context.Context, roundID int64) (*SizeBetBetCounts, error) {
+	s.countedRound = roundID
+	return s.betCounts, nil
+}
+
 func (s *sizeBetQueryRepoStub) ListRecentRounds(context.Context, int) ([]SizeBetRound, error) {
 	return append([]SizeBetRound(nil), s.latestRounds...), nil
 }
@@ -121,6 +128,10 @@ func (s *sizeBetQueryRepoStub) ListUserHistory(_ context.Context, userID int64, 
 
 func (s *sizeBetQueryRepoStub) ListLeaderboard(context.Context, string, string, int) ([]SizeBetLeaderboardEntry, time.Time, error) {
 	return nil, time.Time{}, nil
+}
+
+func (s *sizeBetQueryRepoStub) ListBalanceLeaderboard(context.Context, int64, int) ([]SizeBetBalanceRank, error) {
+	panic("unexpected ListBalanceLeaderboard call")
 }
 
 func (s *sizeBetQueryRepoStub) ListAdminRounds(context.Context, pagination.PaginationParams) ([]SizeBetRound, *pagination.PaginationResult, error) {
@@ -220,6 +231,7 @@ func TestSizeBetServiceGetCurrentRoundViewReturnsCurrentPhaseAndPreviousRound(t 
 			StakeAmount: 10,
 			Status:      SizeBetStatusPlaced,
 		},
+		betCounts: &SizeBetBetCounts{Big: 2, Small: 1},
 		latestRounds: []SizeBetRound{
 			{
 				ID:              10,
@@ -245,6 +257,22 @@ func TestSizeBetServiceGetCurrentRoundViewReturnsCurrentPhaseAndPreviousRound(t 
 	require.NotNil(t, view.PreviousRound)
 	require.Equal(t, int64(10), view.PreviousRound.ID)
 	require.Equal(t, 20, view.Round.BetCountdownSeconds)
+	require.Equal(t, repo.betCounts, view.BetCounts)
+	require.Equal(t, repo.currentRound.ID, repo.countedRound)
+
+	// Losing access to this round's market must not require a new count query.
+	repo.countedRound = 0
+	repo.currentBet.Status = SizeBetStatusRefunded
+	view, err = svc.GetCurrentRoundView(context.Background(), 9, now)
+	require.NoError(t, err)
+	require.Nil(t, view.BetCounts)
+	require.Zero(t, repo.countedRound)
+
+	repo.currentBet = nil
+	view, err = svc.GetCurrentRoundView(context.Background(), 9, now)
+	require.NoError(t, err)
+	require.Nil(t, view.BetCounts)
+	require.Zero(t, repo.countedRound)
 }
 
 func TestSizeBetServiceGetCurrentRoundViewDisabledReturnsMaintenanceWithoutMutation(t *testing.T) {

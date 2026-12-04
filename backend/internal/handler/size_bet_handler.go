@@ -20,6 +20,7 @@ type sizeBetService interface {
 	GetStatsOverview(ctx context.Context, date string) (*service.SizeBetStatsOverview, error)
 	ListStatsUsers(ctx context.Context, date string, params pagination.PaginationParams) ([]service.SizeBetStatsUserItem, *pagination.PaginationResult, error)
 	GetLeaderboard(ctx context.Context, scope string, now time.Time) (*service.SizeBetLeaderboardView, error)
+	GetBalanceLeaderboard(ctx context.Context, viewerID int64) ([]service.SizeBetBalanceRank, error)
 	GetRules(ctx context.Context, now time.Time) (*service.SizeBetRulesView, error)
 }
 
@@ -92,6 +93,7 @@ type sizeBetCurrentRoundViewResponse struct {
 	ServerTime    string                       `json:"server_time"`
 	Round         *sizeBetCurrentRoundResponse `json:"round,omitempty"`
 	MyBet         *sizeBetResponse             `json:"my_bet,omitempty"`
+	BetCounts     *service.SizeBetBetCounts    `json:"bet_counts,omitempty"`
 	PreviousRound *sizeBetRoundSummaryResponse `json:"previous_round,omitempty"`
 }
 
@@ -130,6 +132,7 @@ func (h *SizeBetHandler) GetCurrent(c *gin.Context) {
 		response.Unauthorized(c, "User not authenticated")
 		return
 	}
+	c.Header("Cache-Control", "private, no-store")
 	result, err := h.service.GetCurrentRoundView(c.Request.Context(), subject.UserID, time.Now())
 	if err != nil {
 		response.ErrorFrom(c, err)
@@ -249,12 +252,22 @@ func (h *SizeBetHandler) GetLeaderboard(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
-	if result != nil {
-		for i := range result.Items {
-			result.Items[i].Username = maskSensitiveUsername(result.Items[i].Username)
-		}
-	}
 	response.Success(c, result)
+}
+
+func (h *SizeBetHandler) GetBalanceLeaderboard(c *gin.Context) {
+	subject, ok := middleware.GetAuthSubjectFromContext(c)
+	if !ok {
+		response.Unauthorized(c, "User not authenticated")
+		return
+	}
+	c.Header("Cache-Control", "private, no-store")
+	items, err := h.service.GetBalanceLeaderboard(c.Request.Context(), subject.UserID)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, items)
 }
 
 func toSizeBetCurrentRoundViewResponse(view *service.SizeBetCurrentRoundView) *sizeBetCurrentRoundViewResponse {
@@ -267,6 +280,7 @@ func toSizeBetCurrentRoundViewResponse(view *service.SizeBetCurrentRoundView) *s
 		ServerTime:    formatTime(view.ServerTime),
 		Round:         toSizeBetCurrentRoundResponse(view.Round),
 		MyBet:         toSizeBetResponse(view.MyBet),
+		BetCounts:     view.BetCounts,
 		PreviousRound: toSizeBetRoundSummaryResponse(view.PreviousRound),
 	}
 }
