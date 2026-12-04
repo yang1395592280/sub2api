@@ -79,7 +79,16 @@ export default {
   keys: {
     title: 'API 密钥',
     description: '管理您的 API 密钥和访问令牌',
-    searchPlaceholder: '搜索名称或Key...',
+    searchPlaceholder: '搜索名称或密钥...',
+    sourceTabs: {
+      label: '密钥来源',
+      personal: '我的密钥',
+      agent: 'Loomex Agent 密钥',
+      agentReadOnly: '由 Loomex Agent 按分组自动创建，仅供查看。',
+      searchAgent: '搜索名称...',
+      noAgentKeys: '暂无符合条件的 Loomex Agent 密钥',
+      reservedName: '该名称格式用于 Loomex Agent 自动创建的密钥，请换一个名称。',
+    },
     endpoints: {
       title: 'API 端点',
       default: '默认',

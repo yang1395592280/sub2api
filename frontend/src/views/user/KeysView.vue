@@ -1,34 +1,127 @@
 <template>
   <AppLayout>
-    <TablePageLayout>
+    <nav
+      :aria-label="t('keys.sourceTabs.label')"
+      class="mb-4 flex gap-6 border-b border-gray-200 dark:border-dark-700"
+      role="tablist"
+      @keydown="handleSourceTabKeydown"
+    >
+      <button
+        v-for="tab in keySourceTabs"
+        :id="`keys-tab-${tab.source}`"
+        :key="tab.source"
+        :aria-selected="activeSource === tab.source"
+        :tabindex="activeSource === tab.source ? 0 : -1"
+        :class="activeSource === tab.source
+          ? 'border-primary-500 font-semibold text-primary-700 dark:text-primary-300'
+          : 'border-transparent text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white'"
+        aria-controls="keys-source-panel"
+        class="-mb-px whitespace-nowrap border-b-2 px-1 pb-3 pt-1 text-sm"
+        role="tab"
+        type="button"
+        @click="switchKeySource(tab.source)"
+      >
+        {{ t(tab.label) }}
+      </button>
+    </nav>
+
+    <TablePageLayout
+      id="keys-source-panel"
+      :aria-labelledby="`keys-tab-${activeSource}`"
+      class="lg:!h-[calc(100dvh-64px-45px-4rem-3.5rem)] lg:min-h-[28rem]"
+      role="tabpanel"
+    >
       <template #filters>
-        <div class="flex flex-col gap-3">
-          <div class="flex flex-wrap items-center gap-3">
-            <SearchInput
-              v-model="filterSearch"
-              :placeholder="t('keys.searchPlaceholder')"
-              class="w-full sm:w-64"
-              @search="onFilterChange"
-            />
-            <Select
-              :model-value="filterGroupId"
-              class="w-40"
-              :options="groupFilterOptions"
-              @update:model-value="onGroupFilterChange"
-            />
-            <Select
-              :model-value="filterStatus"
-              class="w-40"
-              :options="statusFilterOptions"
-              @update:model-value="onStatusFilterChange"
-            />
+        <div class="space-y-3">
+          <div
+            v-if="isAgentTab"
+            class="flex items-center gap-2 rounded-lg border border-primary-100 bg-primary-50 px-3 py-2.5 text-sm text-primary-800 dark:border-primary-900 dark:bg-primary-950/40 dark:text-primary-200"
+          >
+            <Icon name="lock" size="sm" class="shrink-0" />
+            {{ t('keys.sourceTabs.agentReadOnly') }}
+          </div>
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div class="flex w-full flex-wrap items-center gap-3 sm:w-auto">
+              <SearchInput
+                :key="activeSource"
+                v-model="filterSearch"
+                :placeholder="t(isAgentTab ? 'keys.sourceTabs.searchAgent' : 'keys.searchPlaceholder')"
+                class="w-full sm:w-64"
+                @search="onFilterChange"
+              />
+              <Select
+                :model-value="filterGroupId"
+                :aria-label="t('keys.group')"
+                class="min-w-0 flex-1 sm:w-40 sm:flex-none"
+                :options="groupFilterOptions"
+                @update:model-value="onGroupFilterChange"
+              />
+              <Select
+                :model-value="filterStatus"
+                :aria-label="t('common.status')"
+                class="min-w-0 flex-1 sm:w-40 sm:flex-none"
+                :options="statusFilterOptions"
+                @update:model-value="onStatusFilterChange"
+              />
+            </div>
+            <div class="flex flex-wrap gap-3">
+              <button
+                @click="loadApiKeys"
+                :disabled="loading"
+                class="btn btn-secondary"
+                :title="t('common.refresh')"
+              >
+                <Icon name="refresh" size="md" :class="loading ? 'animate-spin' : ''" />
+              </button>
+              <div class="relative" ref="columnDropdownRef">
+                <button
+                  @click="showColumnDropdown = !showColumnDropdown"
+                  class="btn btn-secondary px-2 md:px-3"
+                  :title="t('keys.columnSettings')"
+                >
+                  <svg class="h-4 w-4 md:mr-1.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.5">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M9 4.5v15m6-15v15m-10.875 0h15.75c.621 0 1.125-.504 1.125-1.125V5.625c0-.621-.504-1.125-1.125-1.125H4.125C3.504 4.5 3 5.004 3 5.625v12.75c0 .621.504 1.125 1.125 1.125z" />
+                  </svg>
+                  <span class="hidden md:inline">{{ t('keys.columnSettings') }}</span>
+                </button>
+                <div
+                  v-if="showColumnDropdown"
+                  class="absolute left-0 top-full z-50 mt-1 max-h-80 w-48 overflow-y-auto rounded-lg border border-gray-200 bg-white py-1 shadow-lg dark:border-dark-600 dark:bg-dark-800 xl:left-auto xl:right-0"
+                >
+                  <button
+                    v-for="col in toggleableColumns"
+                    :key="col.key"
+                    @click="toggleColumn(col.key)"
+                    class="flex w-full items-center justify-between px-4 py-2 text-left text-sm text-gray-700 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-dark-700"
+                  >
+                    <span>{{ col.label }}</span>
+                    <Icon
+                      v-if="isColumnVisible(col.key)"
+                      name="check"
+                      size="sm"
+                      class="text-primary-500"
+                      :stroke-width="2"
+                    />
+                  </button>
+                </div>
+              </div>
+              <button
+                v-if="!isAgentTab"
+                class="btn btn-primary"
+                data-tour="keys-create-btn"
+                @click="showCreateModal = true"
+              >
+                <Icon name="plus" size="md" class="mr-2" />
+                {{ t('keys.createKey') }}
+              </button>
+            </div>
           </div>
           <EndpointPopover
             v-if="publicSettings?.api_base_url || (publicSettings?.custom_endpoints?.length ?? 0) > 0"
             :api-base-url="publicSettings?.api_base_url || ''"
             :custom-endpoints="publicSettings?.custom_endpoints || []"
           />
-          <div v-if="selectedIds.length" class="flex flex-wrap items-center gap-3 text-sm">
+          <div v-if="!isAgentTab && selectedIds.length" class="flex flex-wrap items-center gap-3 text-sm">
             <span class="text-gray-600 dark:text-gray-300">
               {{ t('keys.bulkEdit.selectedCount', { count: selectedIds.length }) }}
             </span>
@@ -47,61 +140,12 @@
         </div>
       </template>
 
-      <template #actions>
-        <div class="flex justify-end gap-3">
-          <button
-            @click="loadApiKeys"
-            :disabled="loading"
-            class="btn btn-secondary"
-            :title="t('common.refresh')"
-          >
-            <Icon name="refresh" size="md" :class="loading ? 'animate-spin' : ''" />
-          </button>
-          <div class="relative" ref="columnDropdownRef">
-            <button
-              @click="showColumnDropdown = !showColumnDropdown"
-              class="btn btn-secondary px-2 md:px-3"
-              :title="t('keys.columnSettings')"
-            >
-              <svg class="h-4 w-4 md:mr-1.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.5">
-                <path stroke-linecap="round" stroke-linejoin="round" d="M9 4.5v15m6-15v15m-10.875 0h15.75c.621 0 1.125-.504 1.125-1.125V5.625c0-.621-.504-1.125-1.125-1.125H4.125C3.504 4.5 3 5.004 3 5.625v12.75c0 .621.504 1.125 1.125 1.125z" />
-              </svg>
-              <span class="hidden md:inline">{{ t('keys.columnSettings') }}</span>
-            </button>
-            <div
-              v-if="showColumnDropdown"
-              class="absolute right-0 top-full z-50 mt-1 max-h-80 w-48 overflow-y-auto rounded-lg border border-gray-200 bg-white py-1 shadow-lg dark:border-dark-600 dark:bg-dark-800"
-            >
-              <button
-                v-for="col in toggleableColumns"
-                :key="col.key"
-                @click="toggleColumn(col.key)"
-                class="flex w-full items-center justify-between px-4 py-2 text-left text-sm text-gray-700 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-dark-700"
-              >
-                <span>{{ col.label }}</span>
-                <Icon
-                  v-if="isColumnVisible(col.key)"
-                  name="check"
-                  size="sm"
-                  class="text-primary-500"
-                  :stroke-width="2"
-                />
-              </button>
-            </div>
-          </div>
-          <button @click="showCreateModal = true" class="btn btn-primary" data-tour="keys-create-btn">
-            <Icon name="plus" size="md" class="mr-2" />
-            {{ t('keys.createKey') }}
-          </button>
-        </div>
-      </template>
-
       <template #table>
         <DataTable
           :columns="columns"
           :data="apiKeys"
           :loading="loading"
-          selectable
+          :selectable="!isAgentTab"
           row-key="id"
           :selected-keys="selectedIds"
           :selection-label="(key: ApiKey) => t('keys.bulkEdit.selectKey', { name: key.name })"
@@ -118,9 +162,10 @@
           <template #cell-key="{ value, row }">
             <div class="flex items-center gap-2">
               <code class="code text-xs">
-                {{ maskApiKey(value) }}
+                {{ isAgentTab ? value : maskApiKey(value) }}
               </code>
               <button
+                v-if="!isAgentTab"
                 @click="copyToClipboard(value, row.id)"
                 class="rounded-lg p-1 transition-colors hover:bg-gray-100 dark:hover:bg-dark-700"
                 :class="
@@ -155,7 +200,22 @@
           </template>
 
           <template #cell-group="{ row }">
-            <div class="group/dropdown relative">
+            <template v-if="isAgentTab">
+              <GroupBadge
+                v-if="row.group"
+                :name="row.group.name"
+                :platform="row.group.platform"
+                :subscription-type="row.group.subscription_type"
+                :rate-multiplier="row.group.rate_multiplier"
+                :user-rate-multiplier="userGroupRates[row.group.id]"
+                :peak-rate-enabled="row.group.peak_rate_enabled"
+                :peak-start="row.group.peak_start"
+                :peak-end="row.group.peak_end"
+                :peak-rate-multiplier="row.group.peak_rate_multiplier"
+              />
+              <span v-else class="text-sm text-gray-400 dark:text-dark-500">{{ t('keys.noGroup') }}</span>
+            </template>
+            <div v-else class="group/dropdown relative">
               <button
                 :ref="(el) => setGroupButtonRef(row.id, el)"
                 @click="openGroupSelector(row)"
@@ -376,7 +436,7 @@
               </div>
               <!-- Reset button -->
               <button
-                v-if="row.usage_5h > 0 || row.usage_1d > 0 || row.usage_7d > 0"
+                v-if="!isAgentTab && (row.usage_5h > 0 || row.usage_1d > 0 || row.usage_7d > 0)"
                 @click.stop="confirmResetRateLimitFromTable(row)"
                 class="mt-0.5 inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs text-gray-500 transition-colors hover:bg-gray-100 hover:text-primary-600 dark:hover:bg-dark-700 dark:hover:text-primary-400"
                 :title="t('keys.resetRateLimitUsage')"
@@ -429,7 +489,7 @@
           </template>
 
           <template #cell-actions="{ row }">
-            <div class="flex items-center gap-1">
+            <div v-if="!isAgentTab" class="flex items-center gap-1">
               <!-- Use Key Button -->
               <button
                 @click="openUseKeyModal(row)"
@@ -482,6 +542,11 @@
 
           <template #empty>
             <EmptyState
+              v-if="isAgentTab"
+              :title="t('keys.sourceTabs.noAgentKeys')"
+            />
+            <EmptyState
+              v-else
               :title="t('keys.noKeysYet')"
               :description="t('keys.createFirstKey')"
               :action-text="t('keys.createKey')"
@@ -1341,7 +1406,9 @@ import BulkEditKeysModal from '@/components/keys/BulkEditKeysModal.vue'
 	import GroupOptionItem from '@/components/common/GroupOptionItem.vue'
 	import type { ApiKey, ApiKeyGroupSelectMode, Group, PublicSettings, UpdateApiKeyRequest } from '@/types'
 import type { Column } from '@/components/common/types'
+import type { ApiKeyListFilters, ApiKeySource } from '@/api/keys'
 import type { BatchApiKeyUsageStats } from '@/api/usage'
+import { extractApiErrorCode } from '@/utils/apiError'
 import { formatDateTime } from '@/utils/format'
 import { maskApiKey } from '@/utils/maskApiKey'
 import PlatformIcon from '@/components/common/PlatformIcon.vue'
@@ -1371,6 +1438,13 @@ type GroupOption = KeyGroupOption
 const appStore = useAppStore()
 const onboardingStore = useOnboardingStore()
 const { copyToClipboard: clipboardCopy } = useClipboard()
+
+const keySourceTabs = [
+  { source: 'personal', label: 'keys.sourceTabs.personal' },
+  { source: 'loomex_agent', label: 'keys.sourceTabs.agent' }
+] as const
+const activeSource = ref<ApiKeySource>('personal')
+const isAgentTab = computed(() => activeSource.value === 'loomex_agent')
 
 const allColumns = computed<Column[]>(() => [
   { key: 'name', label: t('common.name'), sortable: true },
@@ -1463,7 +1537,10 @@ const toggleColumn = (key: string) => {
 const isColumnVisible = (key: string) => !hiddenColumns.has(key)
 
 const columns = computed<Column[]>(() =>
-  allColumns.value.filter((col) => ALWAYS_VISIBLE_COLUMNS.has(col.key) || !hiddenColumns.has(col.key))
+  allColumns.value.filter((col) => {
+    if (isAgentTab.value && col.key === 'actions') return false
+    return ALWAYS_VISIBLE_COLUMNS.has(col.key) || !hiddenColumns.has(col.key)
+  })
 )
 
 const apiKeys = ref<ApiKey[]>([])
@@ -1622,6 +1699,43 @@ const onFilterChange = () => {
   loadApiKeys()
 }
 
+const switchKeySource = (source: ApiKeySource) => {
+  if (source === activeSource.value) return
+
+  activeSource.value = source
+  // 上一个页签的数据和筛选条件不能混入新列表。
+  apiKeys.value = []
+  pagination.value.total = 0
+  pagination.value.pages = 0
+  filterSearch.value = ''
+  filterGroupId.value = ''
+  filterStatus.value = ''
+  groupSelectorKeyId.value = null
+  showColumnDropdown.value = false
+  onFilterChange()
+}
+
+const handleSourceTabKeydown = (event: KeyboardEvent) => {
+  let source: ApiKeySource
+  switch (event.key) {
+    case 'ArrowLeft':
+    case 'ArrowRight':
+      source = isAgentTab.value ? 'personal' : 'loomex_agent'
+      break
+    case 'Home':
+      source = 'personal'
+      break
+    case 'End':
+      source = 'loomex_agent'
+      break
+    default:
+      return
+  }
+  event.preventDefault()
+  switchKeySource(source)
+  document.getElementById(`keys-tab-${source}`)?.focus()
+}
+
 const onGroupFilterChange = (value: string | number | boolean | null) => {
   filterGroupId.value = value as string | number
   onFilterChange()
@@ -1752,14 +1866,7 @@ const loadApiKeys = async () => {
   usageStats.value = {}
   usageLoading.value = false
   try {
-    // Build filters
-    const filters: {
-      search?: string
-      status?: string
-      group_id?: number | string
-      sort_by?: string
-      sort_order?: 'asc' | 'desc'
-    } = {}
+    const filters: ApiKeyListFilters = { source: activeSource.value }
     if (filterSearch.value) filters.search = filterSearch.value
     if (filterStatus.value) filters.status = filterStatus.value
     if (filterGroupId.value !== '') filters.group_id = filterGroupId.value
@@ -2119,7 +2226,9 @@ const handleSubmit = async () => {
     closeModals()
     loadApiKeys()
   } catch (error: any) {
-    const errorMsg = error.response?.data?.detail || t('keys.failedToSave')
+    const errorMsg = extractApiErrorCode(error) === 'AGENT_API_KEY_NAME_RESERVED'
+      ? t('keys.sourceTabs.reservedName')
+      : error.response?.data?.detail || t('keys.failedToSave')
     appStore.showError(errorMsg)
     // Don't advance tour on error
   } finally {

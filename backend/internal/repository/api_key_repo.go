@@ -123,23 +123,19 @@ func (r *apiKeyRepository) GetByID(ctx context.Context, id int64) (*service.APIK
 	return apiKeyEntityToService(m), nil
 }
 
-// GetKeyAndOwnerID 根据 API Key ID 获取其 key 与所有者（用户）ID。
-// 相比 GetByID，此方法性能更优，因为：
-//   - 使用 Select() 只查询必要字段，减少数据传输量
-//   - 不加载完整的 API Key 实体及其关联数据（User、Group 等）
-//   - 适用于删除等只需 key 与用户 ID 的场景
-func (r *apiKeyRepository) GetKeyAndOwnerID(ctx context.Context, id int64) (string, int64, error) {
+// GetKeyForDeletion 只读取删除时校验所有权、识别托管密钥和失效认证缓存所需的字段。
+func (r *apiKeyRepository) GetKeyForDeletion(ctx context.Context, id int64) (*service.APIKey, error) {
 	m, err := r.activeQuery().
 		Where(apikey.IDEQ(id)).
-		Select(apikey.FieldKey, apikey.FieldUserID).
+		Select(apikey.FieldKey, apikey.FieldUserID, apikey.FieldName).
 		Only(ctx)
 	if err != nil {
 		if dbent.IsNotFound(err) {
-			return "", 0, service.ErrAPIKeyNotFound
+			return nil, service.ErrAPIKeyNotFound
 		}
-		return "", 0, err
+		return nil, err
 	}
-	return m.Key, m.UserID, nil
+	return &service.APIKey{Key: m.Key, UserID: m.UserID, Name: m.Name}, nil
 }
 
 func (r *apiKeyRepository) GetByKey(ctx context.Context, key string) (*service.APIKey, error) {
@@ -496,11 +492,31 @@ func (r *apiKeyRepository) deleteWithTombstone(ctx context.Context, exec *dbent.
 func (r *apiKeyRepository) apiKeyListByUserIDQuery(userID int64, filters service.APIKeyListFilters) *dbent.APIKeyQuery {
 	q := r.activeQuery().Where(apikey.UserIDEQ(userID))
 
+	agentName := apikey.And(
+		apikey.Or(
+			entsql.FieldHasPrefixFold(apikey.FieldName, service.LoomexAgentKeyNamePrefix),
+			entsql.FieldHasPrefixFold(apikey.FieldName, service.LegacyDesktopAgentKeyNamePrefix),
+		),
+		apikey.NameHasSuffix(service.AgentKeyNameSuffix),
+	)
+	switch filters.Source {
+	case service.APIKeySourceLoomexAgent:
+		q = q.Where(agentName)
+	case service.APIKeySourcePersonal:
+		q = q.Where(apikey.Not(agentName))
+	}
 	if filters.Search != "" {
-		q = q.Where(apikey.Or(
-			apikey.NameContainsFold(filters.Search),
-			apikey.KeyContainsFold(filters.Search),
-		))
+		search := apikey.NameContainsFold(filters.Search)
+		keyMatch := apikey.KeyContainsFold(filters.Search)
+		switch filters.Source {
+		case service.APIKeySourceLoomexAgent:
+			// 只读凭证仅按名称搜索，避免通过搜索结果推测密钥内容。
+		case service.APIKeySourceAll:
+			search = apikey.Or(search, apikey.And(apikey.Not(agentName), keyMatch))
+		default:
+			search = apikey.Or(search, keyMatch)
+		}
+		q = q.Where(search)
 	}
 	if filters.Status != "" {
 		q = q.Where(apikey.StatusEQ(filters.Status))

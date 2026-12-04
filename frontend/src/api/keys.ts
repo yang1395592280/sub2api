@@ -12,6 +12,17 @@ import type {
   PaginatedResponse
 } from '@/types'
 
+export type ApiKeySource = 'personal' | 'loomex_agent'
+
+export interface ApiKeyListFilters {
+  source?: ApiKeySource | 'all'
+  search?: string
+  status?: string
+  group_id?: number | string
+  sort_by?: string
+  sort_order?: 'asc' | 'desc'
+}
+
 /**
  * List all API keys for current user
  * @param page - Page number (default: 1)
@@ -23,19 +34,13 @@ import type {
 export async function list(
   page: number = 1,
   pageSize: number = 10,
-  filters?: {
-    search?: string
-    status?: string
-    group_id?: number | string
-    sort_by?: string
-    sort_order?: 'asc' | 'desc'
-  },
+  filters?: ApiKeyListFilters,
   options?: {
     signal?: AbortSignal
   }
 ): Promise<PaginatedResponse<ApiKey>> {
   const { data } = await apiClient.get<PaginatedResponse<ApiKey>>('/keys', {
-    params: { page, page_size: pageSize, ...filters },
+    params: { page, page_size: pageSize, source: 'all', ...filters },
     signal: options?.signal
   })
   return data
@@ -109,7 +114,9 @@ export async function create(
     payload.openai_auto_group_max_rate_multiplier = openaiAutoGroupMaxRateMultiplier
   }
 
-  const { data } = await apiClient.post<ApiKey>('/keys', payload)
+  const { data } = await apiClient.post<ApiKey>('/keys', payload, {
+    params: { source: 'personal' }
+  })
   return data
 }
 

@@ -10,6 +10,51 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestAPIKeyRepositoryListByUserIDFiltersSourceBeforePagination(t *testing.T) {
+	repo, client := newAPIKeyRepoSQLite(t)
+	ctx := context.Background()
+	user := mustCreateAPIKeyRepoUser(t, ctx, client, "key-source@test.com")
+	otherUser := mustCreateAPIKeyRepoUser(t, ctx, client, "other-key-source@test.com")
+	createKey := func(userID int64, name, credential, status string) int64 {
+		key := &service.APIKey{UserID: userID, Name: name, Key: credential, Status: status}
+		require.NoError(t, repo.Create(ctx, key))
+		return key.ID
+	}
+	personal := createKey(user.ID, "Loomex Agent notes", "test-personal", service.StatusActive)
+	agent := createKey(user.ID, "Loomex Agent (Codex)", "test-agent-first", service.StatusActive)
+	legacy := createKey(user.ID, "desktop agent (DeepSeek)", "test-agent-legacy", service.StatusActive)
+	createKey(user.ID, "Loomex Agent (Inactive)", "test-agent-inactive", service.StatusDisabled)
+	createKey(otherUser.ID, "Loomex Agent (Gemini)", "test-agent-other", service.StatusActive)
+
+	params := pagination.PaginationParams{Page: 1, PageSize: 1, SortBy: "id", SortOrder: "asc"}
+	filters := service.APIKeyListFilters{Source: service.APIKeySourceLoomexAgent, Status: service.StatusActive}
+	keys, result, err := repo.ListByUserID(ctx, user.ID, params, filters)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, result.Total)
+	require.Len(t, keys, 1)
+	require.Equal(t, agent, keys[0].ID)
+
+	params.Page = 2
+	keys, _, err = repo.ListByUserID(ctx, user.ID, params, filters)
+	require.NoError(t, err)
+	require.Len(t, keys, 1)
+	require.Equal(t, legacy, keys[0].ID)
+
+	filters.Search = "test-agent-first"
+	for _, source := range []string{service.APIKeySourceLoomexAgent, service.APIKeySourceAll} {
+		filters.Source = source
+		keys, err = repo.ListAllByUserID(ctx, user.ID, filters)
+		require.NoError(t, err)
+		require.Empty(t, keys, "Agent credential values cannot be searched in the web list")
+	}
+
+	filters.Source, filters.Search = service.APIKeySourcePersonal, "test-personal"
+	keys, err = repo.ListAllByUserID(ctx, user.ID, filters)
+	require.NoError(t, err)
+	require.Len(t, keys, 1)
+	require.Equal(t, personal, keys[0].ID)
+}
+
 func TestAPIKeyRepositoryListByUserIDSortByGroup(t *testing.T) {
 	repo, client := newAPIKeyRepoSQLite(t)
 	ctx := context.Background()

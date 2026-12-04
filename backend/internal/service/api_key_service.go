@@ -26,6 +26,8 @@ import (
 
 var (
 	ErrAPIKeyNotFound          = infraerrors.NotFound("API_KEY_NOT_FOUND", "api key not found")
+	ErrAgentAPIKeyReadOnly     = infraerrors.Forbidden("AGENT_API_KEY_READ_ONLY", "Loomex Agent API keys are read-only")
+	ErrAgentAPIKeyNameReserved = infraerrors.BadRequest("AGENT_API_KEY_NAME_RESERVED", "this name format is reserved for Loomex Agent API keys")
 	ErrGroupNotAllowed         = infraerrors.Forbidden("GROUP_NOT_ALLOWED", "user is not allowed to bind this group")
 	ErrGroupRequired           = infraerrors.BadRequest("GROUP_REQUIRED", "group is required")
 	ErrAPIKeyExists            = infraerrors.Conflict("API_KEY_EXISTS", "api key already exists")
@@ -93,8 +95,8 @@ func (f APIKeyUpdateFields) IsEmpty() bool {
 type APIKeyRepository interface {
 	Create(ctx context.Context, key *APIKey) error
 	GetByID(ctx context.Context, id int64) (*APIKey, error)
-	// GetKeyAndOwnerID 仅获取 API Key 的 key 与所有者 ID，用于删除等轻量场景
-	GetKeyAndOwnerID(ctx context.Context, id int64) (string, int64, error)
+	// GetKeyForDeletion 只加载用户删除密钥时所需的凭证、所有者和名称。
+	GetKeyForDeletion(ctx context.Context, id int64) (*APIKey, error)
 	GetByKey(ctx context.Context, key string) (*APIKey, error)
 	// GetByKeyForAuth 认证专用查询，返回最小字段集
 	GetByKeyForAuth(ctx context.Context, key string) (*APIKey, error)
@@ -879,9 +881,15 @@ func (s *APIKeyService) Update(ctx context.Context, id int64, userID int64, req 
 		return nil, fmt.Errorf("get api key: %w", err)
 	}
 
-	// 验证所有权
 	if apiKey.UserID != userID {
 		return nil, ErrInsufficientPerms
+	}
+	if IsLoomexAgentKeyName(apiKey.Name) {
+		return nil, ErrAgentAPIKeyReadOnly
+	}
+	// 避免将可管理的个人密钥改名成托管密钥后锁定在只读页签。
+	if req.Name != nil && IsLoomexAgentKeyName(*req.Name) {
+		return nil, ErrAgentAPIKeyNameReserved
 	}
 
 	// 验证 IP 白名单格式
@@ -1058,14 +1066,16 @@ func (s *APIKeyService) Update(ctx context.Context, id int64, userID int64, req 
 
 // Delete 删除API Key
 func (s *APIKeyService) Delete(ctx context.Context, id int64, userID int64) error {
-	key, ownerID, err := s.apiKeyRepo.GetKeyAndOwnerID(ctx, id)
+	key, err := s.apiKeyRepo.GetKeyForDeletion(ctx, id)
 	if err != nil {
 		return fmt.Errorf("get api key: %w", err)
 	}
 
-	// 验证当前用户是否为该 API Key 的所有者
-	if ownerID != userID {
+	if key.UserID != userID {
 		return ErrInsufficientPerms
+	}
+	if IsLoomexAgentKeyName(key.Name) {
+		return ErrAgentAPIKeyReadOnly
 	}
 
 	// 事务内:写审计 + 软删除(tombstone)。
@@ -1075,7 +1085,7 @@ func (s *APIKeyService) Delete(ctx context.Context, id int64, userID int64) erro
 
 	// 删除成功后再清理缓存,避免"缓存已清但删除失败"的竞态。
 	// 注意:不清零创建相关计数,否则"删除后反复新建"即可绕过创建限流。
-	s.InvalidateAuthCacheByKey(ctx, key)
+	s.InvalidateAuthCacheByKey(ctx, key.Key)
 	s.lastUsedTouchL1.Delete(id)
 
 	return nil

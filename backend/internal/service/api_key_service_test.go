@@ -32,8 +32,8 @@ func (s *apiKeyCreateUpdateRepoStub) GetByID(ctx context.Context, id int64) (*AP
 	return &cloned, nil
 }
 
-func (s *apiKeyCreateUpdateRepoStub) GetKeyAndOwnerID(context.Context, int64) (string, int64, error) {
-	panic("unexpected GetKeyAndOwnerID call")
+func (s *apiKeyCreateUpdateRepoStub) GetKeyForDeletion(context.Context, int64) (*APIKey, error) {
+	panic("unexpected GetKeyForDeletion call")
 }
 
 func (s *apiKeyCreateUpdateRepoStub) GetByKey(context.Context, string) (*APIKey, error) {

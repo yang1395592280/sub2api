@@ -80,6 +80,15 @@ export default {
     title: 'API Keys',
     description: 'Manage your API keys and access tokens',
     searchPlaceholder: 'Search name or key...',
+    sourceTabs: {
+      label: 'API key source',
+      personal: 'My keys',
+      agent: 'Loomex Agent keys',
+      agentReadOnly: 'Loomex Agent creates these keys for each group. They are read-only.',
+      searchAgent: 'Search by name...',
+      noAgentKeys: 'No matching Loomex Agent keys',
+      reservedName: 'This name format is reserved for keys created by Loomex Agent. Choose another name.',
+    },
     endpoints: {
       title: 'API Endpoints',
       default: 'Default',

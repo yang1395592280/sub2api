@@ -343,6 +343,44 @@ describe('user KeysView column settings', () => {
     wrapper.unmount()
   })
 
+  it('defaults to personal keys and switches to a read-only Agent list', async () => {
+    const agent = { ...createApiKey(), id: 2, name: 'Loomex Agent (Codex)', key: 'demo-a****b123' }
+    listKeys.mockImplementation(async (_page, _pageSize, filters) => ({
+      items: filters?.source === 'loomex_agent' ? [agent] : [createApiKey()],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    }))
+    const wrapper = await mountView()
+    const personalTab = wrapper.get('#keys-tab-personal')
+    const agentTab = wrapper.get('#keys-tab-loomex_agent')
+    const table = wrapper.getComponent({ name: 'DataTable' })
+    expect(personalTab.attributes('aria-selected')).toBe('true')
+    expect(table.props('selectable')).toBe(true)
+    table.vm.$emit('update:selectedKeys', [1])
+    await wrapper.get('[data-test="page-2"]').trigger('click')
+    await flushPromises()
+
+    await agentTab.trigger('click')
+    await flushPromises()
+    expect(agentTab.attributes('aria-selected')).toBe('true')
+    expect(listKeys).toHaveBeenLastCalledWith(1, 20, expect.objectContaining({ source: 'loomex_agent' }), expect.anything())
+    expect(table.props('data')).toEqual([agent])
+    expect(table.props('selectable')).toBe(false)
+    expect(table.props('selectedKeys')).toEqual([])
+    expect(visibleColumnKeys(wrapper)).not.toContain('actions')
+    expect(wrapper.find('[data-tour="keys-create-btn"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('keys.sourceTabs.agentReadOnly')
+    expect(wrapper.text()).not.toContain('keys.useKey')
+
+    await agentTab.trigger('keydown', { key: 'Home' })
+    await flushPromises()
+    expect(listKeys).toHaveBeenLastCalledWith(1, 20, expect.objectContaining({ source: 'personal' }), expect.anything())
+    expect(wrapper.find('[data-tour="keys-create-btn"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
   it('uses the default API key columns with low-frequency columns hidden', async () => {
     const wrapper = await mountView()
 
@@ -585,6 +623,7 @@ describe('user KeysView column settings', () => {
       1,
       50,
       {
+        source: 'personal',
         search: 'target',
         status: 'active',
         group_id: 42,

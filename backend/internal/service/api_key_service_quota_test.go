@@ -86,8 +86,8 @@ func (s *quotaBaseAPIKeyRepoStub) GetByID(context.Context, int64) (*APIKey, erro
 	s.getByIDCalls++
 	return nil, nil
 }
-func (s *quotaBaseAPIKeyRepoStub) GetKeyAndOwnerID(context.Context, int64) (string, int64, error) {
-	panic("unexpected GetKeyAndOwnerID call")
+func (s *quotaBaseAPIKeyRepoStub) GetKeyForDeletion(context.Context, int64) (*APIKey, error) {
+	panic("unexpected GetKeyForDeletion call")
 }
 func (s *quotaBaseAPIKeyRepoStub) GetByKey(context.Context, string) (*APIKey, error) {
 	panic("unexpected GetByKey call")

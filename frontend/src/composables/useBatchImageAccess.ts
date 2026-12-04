@@ -38,6 +38,7 @@ async function loadBatchImageAccess(force = false): Promise<boolean> {
     let page = 1
     while (true) {
       const response = await keysAPI.list(page, pageSize, {
+        source: 'personal',
         status: 'active',
         sort_by: 'created_at',
         sort_order: 'desc'

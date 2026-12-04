@@ -122,8 +122,13 @@ func (h *APIKeyHandler) List(c *gin.Context) {
 		SortOrder: c.DefaultQuery("sort_order", "desc"),
 	}
 
-	// Parse filter parameters
-	var filters service.APIKeyListFilters
+	filters := service.APIKeyListFilters{Source: c.Query("source")}
+	switch filters.Source {
+	case "", service.APIKeySourcePersonal, service.APIKeySourceLoomexAgent, service.APIKeySourceAll:
+	default:
+		response.BadRequest(c, "Invalid API key source")
+		return
+	}
 	if search := strings.TrimSpace(c.Query("search")); search != "" {
 		if len(search) > 100 {
 			search = search[:100]
@@ -146,7 +151,12 @@ func (h *APIKeyHandler) List(c *gin.Context) {
 
 	out := make([]dto.APIKey, 0, len(keys))
 	for i := range keys {
-		out = append(out, *dto.APIKeyFromService(&keys[i]).Localized(c.GetHeader("Accept-Language")))
+		item := dto.APIKeyFromService(&keys[i]).Localized(c.GetHeader("Accept-Language"))
+		// 已发布的桌面端使用无来源筛选的列表拿到运行所需的凭证。
+		if filters.Source != "" && service.IsLoomexAgentKeyName(keys[i].Name) {
+			item.Key = service.MaskAuditCredential(item.Key)
+		}
+		out = append(out, *item)
 	}
 	response.Paginated(c, out, result.Total, page, pageSize)
 }
@@ -178,7 +188,11 @@ func (h *APIKeyHandler) GetByID(c *gin.Context) {
 		return
 	}
 
-	response.Success(c, dto.APIKeyFromService(key).Localized(c.GetHeader("Accept-Language")))
+	item := dto.APIKeyFromService(key).Localized(c.GetHeader("Accept-Language"))
+	if service.IsLoomexAgentKeyName(key.Name) {
+		item.Key = service.MaskAuditCredential(item.Key)
+	}
+	response.Success(c, item)
 }
 
 // Create handles creating a new API key
@@ -197,6 +211,10 @@ func (h *APIKeyHandler) Create(c *gin.Context) {
 	}
 	if err := validateAPIKeyCreateRequest(req); err != nil {
 		response.BadRequest(c, "Invalid request: numeric limits must be finite and non-negative, and expires_in_days must be greater than zero")
+		return
+	}
+	if c.Query("source") == service.APIKeySourcePersonal && service.IsLoomexAgentKeyName(req.Name) {
+		response.ErrorFrom(c, service.ErrAgentAPIKeyNameReserved)
 		return
 	}
 

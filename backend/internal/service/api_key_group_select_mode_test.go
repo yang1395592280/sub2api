@@ -24,8 +24,8 @@ func (s *apiKeyEffectiveGroupRepoStub) GetByID(context.Context, int64) (*APIKey,
 	panic("unexpected GetByID call")
 }
 
-func (s *apiKeyEffectiveGroupRepoStub) GetKeyAndOwnerID(context.Context, int64) (string, int64, error) {
-	panic("unexpected GetKeyAndOwnerID call")
+func (s *apiKeyEffectiveGroupRepoStub) GetKeyForDeletion(context.Context, int64) (*APIKey, error) {
+	panic("unexpected GetKeyForDeletion call")
 }
 
 func (s *apiKeyEffectiveGroupRepoStub) GetByKey(context.Context, string) (*APIKey, error) {

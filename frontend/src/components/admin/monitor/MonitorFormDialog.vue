@@ -802,7 +802,7 @@ async function openMyKeyPicker() {
   myKeysLoading.value = true
   try {
     const [res, rates] = await Promise.all([
-      keysAPI.list(1, 100, { status: 'active' }),
+      keysAPI.list(1, 100, { source: 'personal', status: 'active' }),
       userGroupsAPI.getUserGroupRates(),
     ])
     const items = res.items || []
