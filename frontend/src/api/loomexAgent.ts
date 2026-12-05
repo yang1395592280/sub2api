@@ -102,6 +102,49 @@ export interface UserFeedbackItem {
   updated_at: string
 }
 
+export interface CommunityPluginItem {
+  id: number
+  slug: string
+  author_user_id: number
+  author_name: string
+  author_email?: string
+  name: string
+  description: string
+  category: string
+  tier: 'L1' | 'L2' | 'L3' | string
+  source_kind: 'archive' | 'git' | string
+  git_url?: string
+  git_ref?: string
+  git_subpath?: string
+  latest_version: string
+  archive_format?: string
+  archive_sha256?: string
+  archive_size_bytes: number
+  file_count: number
+  permissions: string[]
+  tags: string[]
+  has_executable_code: boolean
+  has_service: boolean
+  has_panel: boolean
+  status: 'published' | 'unlisted' | 'banned' | string
+  ban_reason?: string
+  downloads_count: number
+  report_count: number
+  featured: boolean
+  created_at: string
+  updated_at: string
+}
+
+export interface CommunityPluginReportItem {
+  id: number
+  plugin_id: number
+  reporter_user_id: number
+  reporter_email?: string
+  reason: string
+  status: string
+  created_at: string
+}
+
 export const loomexAgentAPI = {
   async getOnlineStats() {
     return (await apiClient.get<LoomexAgentOnlineStats>('/admin/agent/online')).data
@@ -120,5 +163,14 @@ export const loomexAgentAPI = {
   },
   async replyFeedback(id: number, payload: { status: string; admin_reply: string }) {
     return (await apiClient.patch<UserFeedbackItem>(`/admin/feedbacks/${id}`, payload)).data
+  },
+  async listCommunityPlugins(params: { status?: string; keyword?: string; sort?: string; page?: number; page_size?: number }) {
+    return (await apiClient.get<{ items: CommunityPluginItem[]; total: number; page: number; page_size: number }>('/admin/agent/plugins', { params })).data
+  },
+  async updateCommunityPluginStatus(id: number, payload: { status?: string; ban_reason?: string; featured?: boolean }) {
+    return (await apiClient.post<CommunityPluginItem>(`/admin/agent/plugins/${id}/status`, payload)).data
+  },
+  async listCommunityPluginReports(id: number) {
+    return (await apiClient.get<{ items: CommunityPluginReportItem[] }>(`/admin/agent/plugins/${id}/reports`)).data
   }
 }

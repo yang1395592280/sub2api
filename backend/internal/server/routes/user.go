@@ -69,6 +69,13 @@ func RegisterUserRoutes(
 					agent.POST("/sync/ui-resolved", h.LoomexAgent.SyncNotifyUIResolved)
 					agent.GET("/invite/summary", h.LoomexAgent.GetInviteSummary)
 					agent.POST("/invite/activate", panelRateLimiter.Heavy(), h.LoomexAgent.ActivateInviteReward)
+					agent.GET("/plugins/public", h.LoomexAgent.ListPublicCommunityPlugins)
+					agent.GET("/plugins/mine", h.LoomexAgent.ListMyCommunityPlugins)
+					agent.POST("/plugins/upload", panelRateLimiter.Heavy(), h.LoomexAgent.UploadCommunityPluginArchive)
+					agent.POST("/plugins/register-git", panelRateLimiter.Heavy(), h.LoomexAgent.RegisterCommunityPluginGit)
+					agent.GET("/plugins/:slug/download", h.LoomexAgent.DownloadCommunityPluginArchive)
+					agent.DELETE("/plugins/:slug", h.LoomexAgent.UnlistMyCommunityPlugin)
+					agent.POST("/plugins/:slug/report", panelRateLimiter.Heavy(), h.LoomexAgent.ReportCommunityPlugin)
 				}
 				feedback := authenticated.Group("/feedback")
 				{

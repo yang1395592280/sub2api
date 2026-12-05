@@ -28,6 +28,13 @@
           >
             意见反馈 ({{ feedbackTotal }})
           </button>
+          <button
+            class="btn"
+            :class="activeTab === 'plugins' ? 'btn-primary' : 'btn-secondary'"
+            @click="switchToPlugins"
+          >
+            社区插件市场 ({{ communityPluginTotal }})
+          </button>
           <button class="btn btn-secondary" :disabled="busy" @click="refreshAll">
             刷新
           </button>
@@ -478,6 +485,140 @@
           </div>
         </section>
       </template>
+
+      <!-- Tab 4: Community Plugin Marketplace Moderation -->
+      <template v-if="activeTab === 'plugins'">
+        <section class="card space-y-4 p-5">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 class="font-semibold">公共社区插件管理</h2>
+              <p class="mt-0.5 text-xs text-gray-500">免审直发模式 · 支持查看用户举报、推荐置顶与一键下架违规插件</p>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <select v-model="pluginFilter.status" class="input w-32 text-xs" @change="loadCommunityPlugins(1)">
+                <option value="">全部状态</option>
+                <option value="published">已上架</option>
+                <option value="unlisted">作者下架</option>
+                <option value="banned">已封禁下架</option>
+              </select>
+              <select v-model="pluginFilter.sort" class="input w-32 text-xs" @change="loadCommunityPlugins(1)">
+                <option value="latest">最新更新</option>
+                <option value="popular">下载最多</option>
+                <option value="reports">举报最多</option>
+              </select>
+              <input
+                v-model.trim="pluginFilter.keyword"
+                class="input w-48 text-xs"
+                placeholder="搜名称 / slug / 作者"
+                @keyup.enter="loadCommunityPlugins(1)"
+              />
+              <button class="btn btn-secondary text-xs" @click="loadCommunityPlugins(1)">筛选</button>
+            </div>
+          </div>
+
+          <div v-if="communityPlugins.length === 0" class="py-10 text-center text-sm text-gray-400">
+            暂无社区上传插件
+          </div>
+
+          <div v-else class="space-y-3">
+            <div
+              v-for="pl in communityPlugins"
+              :key="pl.id"
+              class="rounded-xl border border-gray-200 p-4 dark:border-dark-700"
+            >
+              <div class="flex flex-wrap items-start justify-between gap-3">
+                <div class="min-w-0 flex-1 space-y-1">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <span class="font-semibold">{{ pl.name }}</span>
+                    <span class="rounded bg-gray-100 px-1.5 py-0.5 font-mono text-xs dark:bg-dark-700">
+                      {{ pl.slug }} · v{{ pl.latest_version }}
+                    </span>
+                    <span class="rounded px-1.5 py-0.5 text-xs font-medium bg-indigo-100 text-indigo-700 dark:bg-indigo-900/40 dark:text-indigo-300">
+                      {{ pl.tier }}
+                    </span>
+                    <span class="rounded px-1.5 py-0.5 text-xs bg-gray-100 text-gray-600 dark:bg-dark-700 dark:text-gray-300">
+                      {{ pl.source_kind === 'archive' ? '压缩包托管' : 'Git 仓库' }}
+                    </span>
+                    <span
+                      class="rounded px-1.5 py-0.5 text-xs font-medium"
+                      :class="
+                        pl.status === 'published'
+                          ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300'
+                          : pl.status === 'banned'
+                            ? 'bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-300'
+                            : 'bg-gray-200 text-gray-600 dark:bg-dark-600 dark:text-gray-300'
+                      "
+                    >
+                      {{ pl.status === 'published' ? '已上架' : pl.status === 'banned' ? '已封禁' : '已下架' }}
+                    </span>
+                    <span v-if="pl.featured" class="rounded bg-amber-100 px-1.5 py-0.5 text-xs font-medium text-amber-700 dark:bg-amber-900/40 dark:text-amber-300">
+                      精选置顶
+                    </span>
+                    <span v-if="pl.report_count > 0" class="rounded bg-red-100 px-1.5 py-0.5 text-xs font-medium text-red-700 dark:bg-red-900/40 dark:text-red-300">
+                      被举报 {{ pl.report_count }} 次
+                    </span>
+                  </div>
+                  <p class="text-xs text-gray-600 dark:text-gray-300">{{ pl.description || '无简介' }}</p>
+                  <div class="flex flex-wrap items-center gap-3 text-xs text-gray-400">
+                    <span>作者：{{ pl.author_name }} ({{ pl.author_email || '#' + pl.author_user_id }})</span>
+                    <span>下载：{{ pl.downloads_count }}</span>
+                    <span v-if="pl.source_kind === 'archive'">文件：{{ pl.file_count }} 个 · {{ (pl.archive_size_bytes / 1024).toFixed(1) }} KB</span>
+                    <span v-else class="truncate max-w-xs">{{ pl.git_url }}</span>
+                    <span>更新：{{ formatTime(pl.updated_at) }}</span>
+                  </div>
+                  <div v-if="pl.ban_reason" class="text-xs text-red-500">下架原因：{{ pl.ban_reason }}</div>
+                </div>
+
+                <div class="flex shrink-0 flex-wrap items-center gap-2">
+                  <button
+                    class="btn btn-secondary text-xs"
+                    @click="togglePluginFeatured(pl)"
+                  >
+                    {{ pl.featured ? '取消精选' : '设为精选' }}
+                  </button>
+                  <button
+                    v-if="pl.report_count > 0"
+                    class="btn btn-secondary text-xs"
+                    @click="togglePluginReports(pl.id)"
+                  >
+                    {{ expandedReportPluginId === pl.id ? '收起举报' : '查看举报' }}
+                  </button>
+                  <button
+                    v-if="pl.status !== 'banned'"
+                    class="rounded-lg bg-red-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-red-700"
+                    @click="banPlugin(pl)"
+                  >
+                    一键下架
+                  </button>
+                  <button
+                    v-else
+                    class="btn btn-primary text-xs"
+                    @click="restorePlugin(pl)"
+                  >
+                    恢复上架
+                  </button>
+                </div>
+              </div>
+
+              <div
+                v-if="expandedReportPluginId === pl.id"
+                class="mt-3 space-y-1.5 rounded-lg bg-red-50/70 p-3 text-xs dark:bg-red-950/30"
+              >
+                <div class="font-medium text-red-700 dark:text-red-300">用户举报记录：</div>
+                <div v-if="(pluginReportsMap[pl.id] || []).length === 0" class="text-gray-400">加载中或暂无记录…</div>
+                <div
+                  v-for="rep in pluginReportsMap[pl.id] || []"
+                  :key="rep.id"
+                  class="flex items-start justify-between gap-2 border-t border-red-200/60 pt-1.5 dark:border-red-900/40"
+                >
+                  <span>{{ rep.reason }}</span>
+                  <span class="shrink-0 text-gray-400">{{ rep.reporter_email || '#' + rep.reporter_user_id }} · {{ formatTime(rep.created_at) }}</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+      </template>
     </div>
 
     <!-- Feedback Image Lightbox -->
@@ -510,6 +651,8 @@ import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import {
   loomexAgentAPI,
+  type CommunityPluginItem,
+  type CommunityPluginReportItem,
   type LoomexAgentDailyTrendPoint,
   type LoomexAgentOnlineStats,
   type LoomexAgentSettings,
@@ -517,7 +660,7 @@ import {
   type UserFeedbackItem
 } from '@/api/loomexAgent'
 
-const activeTab = ref<'online' | 'analytics' | 'feedback'>('online')
+const activeTab = ref<'online' | 'analytics' | 'feedback' | 'plugins'>('online')
 const busy = ref(false)
 const analytics = ref<LoomexAgentUsageAnalytics | null>(null)
 const analyticsDays = ref(14)
@@ -550,6 +693,16 @@ const replyForm = reactive({
   status: 'resolved',
   admin_reply: ''
 })
+
+const communityPlugins = ref<CommunityPluginItem[]>([])
+const communityPluginTotal = ref(0)
+const pluginFilter = reactive({
+  status: '',
+  sort: 'latest',
+  keyword: ''
+})
+const expandedReportPluginId = ref<number | null>(null)
+const pluginReportsMap = reactive<Record<number, CommunityPluginReportItem[]>>({})
 
 let pollTimer: number | null = null
 
@@ -654,7 +807,7 @@ function switchToAnalytics() {
 async function refreshAll() {
   busy.value = true
   try {
-    const tasks: Promise<unknown>[] = [loadOnline(), loadFeedbacks(feedbackPage.value)]
+    const tasks: Promise<unknown>[] = [loadOnline(), loadFeedbacks(feedbackPage.value), loadCommunityPlugins(1)]
     if (activeTab.value === 'analytics' || analytics.value) {
       tasks.push(loadAnalytics(analyticsDays.value))
     }
@@ -662,6 +815,60 @@ async function refreshAll() {
   } finally {
     busy.value = false
   }
+}
+
+async function loadCommunityPlugins(page = 1) {
+  try {
+    const res = await loomexAgentAPI.listCommunityPlugins({
+      status: pluginFilter.status || undefined,
+      sort: pluginFilter.sort || 'latest',
+      keyword: pluginFilter.keyword.trim() || undefined,
+      page,
+      page_size: 30
+    })
+    communityPlugins.value = res.items || []
+    communityPluginTotal.value = res.total || 0
+  } catch {
+    // ignore
+  }
+}
+
+function switchToPlugins() {
+  activeTab.value = 'plugins'
+  void loadCommunityPlugins(1)
+}
+
+async function togglePluginFeatured(pl: CommunityPluginItem) {
+  const updated = await loomexAgentAPI.updateCommunityPluginStatus(pl.id, { featured: !pl.featured })
+  const idx = communityPlugins.value.findIndex((item) => item.id === pl.id)
+  if (idx !== -1) communityPlugins.value[idx] = updated
+}
+
+async function banPlugin(pl: CommunityPluginItem) {
+  const reason = window.prompt(`确认封禁下架「${pl.name}」？请输入下架原因：`, '存在安全风险或违规内容')
+  if (reason === null) return
+  const updated = await loomexAgentAPI.updateCommunityPluginStatus(pl.id, {
+    status: 'banned',
+    ban_reason: reason.trim() || '管理员违规下架'
+  })
+  const idx = communityPlugins.value.findIndex((item) => item.id === pl.id)
+  if (idx !== -1) communityPlugins.value[idx] = updated
+}
+
+async function restorePlugin(pl: CommunityPluginItem) {
+  const updated = await loomexAgentAPI.updateCommunityPluginStatus(pl.id, { status: 'published', ban_reason: '' })
+  const idx = communityPlugins.value.findIndex((item) => item.id === pl.id)
+  if (idx !== -1) communityPlugins.value[idx] = updated
+}
+
+async function togglePluginReports(pluginId: number) {
+  if (expandedReportPluginId.value === pluginId) {
+    expandedReportPluginId.value = null
+    return
+  }
+  expandedReportPluginId.value = pluginId
+  const res = await loomexAgentAPI.listCommunityPluginReports(pluginId)
+  pluginReportsMap[pluginId] = res.items || []
 }
 
 async function saveSettings() {
