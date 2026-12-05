@@ -112,6 +112,11 @@ export interface AdminUser extends User {
   // 管理员备注（普通用户接口不返回）
   notes: string
   last_used_at?: string | null
+  // Loomex Agent 邀请使用人数与福利奖励统计
+  agent_invite_count?: number
+  agent_invite_granted_count?: number
+  agent_invite_blocked_count?: number
+  agent_invite_reward_total?: number
   // 用户专属分组倍率配置 (group_id -> rate_multiplier)
   group_rates?: Record<number, number>
   // 为 true 时该用户仅可使用 allowed_groups 中列出的公开分组。

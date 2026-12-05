@@ -38,8 +38,12 @@ type User struct {
 	SignupSource         string
 	LastLoginAt          *time.Time
 	LastActiveAt         *time.Time
-	LastUsedAt           *time.Time
-	CreatedAt            time.Time
+	LastUsedAt              *time.Time
+	AgentInviteCount        int
+	AgentInviteGrantedCount int
+	AgentInviteBlockedCount int
+	AgentInviteRewardTotal  float64
+	CreatedAt               time.Time
 	UpdatedAt            time.Time
 	DeletedAt            *time.Time // 非 nil 表示用户已软删除
 

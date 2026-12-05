@@ -804,6 +804,67 @@ func (r *userRepository) GetLatestUsedAtByUserID(ctx context.Context, userID int
 	return latestByUserID[userID], nil
 }
 
+// GetAgentInviteStatsByUserIDs batch-aggregates how many invited friends used Loomex Agent
+// (combining agent_devices usage and loomex_agent_invite_rewards reward/risk records).
+func (r *userRepository) GetAgentInviteStatsByUserIDs(ctx context.Context, userIDs []int64) (map[int64]service.UserAgentInviteStats, error) {
+	result := make(map[int64]service.UserAgentInviteStats, len(userIDs))
+	if len(userIDs) == 0 || r.sql == nil {
+		return result, nil
+	}
+
+	// 1. Invited users who actually signed in and registered a Loomex Agent device
+	rows1, err := r.sql.QueryContext(ctx, `
+		SELECT ua.inviter_id, COUNT(DISTINCT ad.user_id)::integer
+		FROM user_affiliates ua
+		JOIN agent_devices ad ON ad.user_id = ua.user_id
+		WHERE ua.inviter_id = ANY($1)
+		GROUP BY ua.inviter_id
+	`, pq.Array(userIDs))
+	if err == nil {
+		defer func() { _ = rows1.Close() }()
+		for rows1.Next() {
+			var inviterID int64
+			var cnt int
+			if scanErr := rows1.Scan(&inviterID, &cnt); scanErr == nil {
+				st := result[inviterID]
+				st.TotalAgentUsers = cnt
+				result[inviterID] = st
+			}
+		}
+	}
+
+	// 2. First-use invite reward grants, risk blocks, and total credited welfare balance
+	rows2, err := r.sql.QueryContext(ctx, `
+		SELECT inviter_id,
+		       COUNT(*) FILTER (WHERE status = 'granted')::integer,
+		       COUNT(*) FILTER (WHERE status = 'blocked')::integer,
+		       COALESCE(SUM(reward_amount) FILTER (WHERE status = 'granted'), 0)::double precision
+		FROM loomex_agent_invite_rewards
+		WHERE inviter_id = ANY($1)
+		GROUP BY inviter_id
+	`, pq.Array(userIDs))
+	if err == nil {
+		defer func() { _ = rows2.Close() }()
+		for rows2.Next() {
+			var inviterID int64
+			var granted, blocked int
+			var rewardTotal float64
+			if scanErr := rows2.Scan(&inviterID, &granted, &blocked, &rewardTotal); scanErr == nil {
+				st := result[inviterID]
+				st.GrantedCount = granted
+				st.BlockedCount = blocked
+				st.RewardTotal = rewardTotal
+				if granted > st.TotalAgentUsers {
+					st.TotalAgentUsers = granted
+				}
+				result[inviterID] = st
+			}
+		}
+	}
+
+	return result, nil
+}
+
 func userLastUsedAtOrder(sortOrder string) []func(*entsql.Selector) {
 	orderExpr := func(direction, nulls string, tieOrder func(string) string) func(*entsql.Selector) {
 		return func(s *entsql.Selector) {

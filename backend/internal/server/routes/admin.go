@@ -67,6 +67,8 @@ func RegisterAdminRoutes(
 			agentAdmin.GET("/usage-stats", h.Admin.LoomexAgent.GetUsageAnalytics)
 			agentAdmin.GET("/settings", h.Admin.LoomexAgent.GetSettings)
 			agentAdmin.PUT("/settings", h.Admin.LoomexAgent.UpdateSettings)
+			agentAdmin.GET("/invite-rewards", h.Admin.LoomexAgent.ListInviteRewards)
+			agentAdmin.POST("/invite-rewards/:id/revoke", h.Admin.LoomexAgent.RevokeInviteReward)
 
 			feedbackAdmin := admin.Group("/feedbacks")
 			feedbackAdmin.GET("", h.Admin.LoomexAgent.ListFeedbacks)

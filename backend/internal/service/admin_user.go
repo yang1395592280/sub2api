@@ -38,6 +38,22 @@ func (s *adminServiceImpl) ListUsers(ctx context.Context, page, pageSize int, fi
 				users[i].LastUsedAt = lastUsedByUserID[users[i].ID]
 			}
 		}
+		if inviteReader, ok := s.userRepo.(interface {
+			GetAgentInviteStatsByUserIDs(ctx context.Context, userIDs []int64) (map[int64]UserAgentInviteStats, error)
+		}); ok {
+			if inviteStats, invErr := inviteReader.GetAgentInviteStatsByUserIDs(ctx, userIDs); invErr != nil {
+				logger.LegacyPrintf("service.admin", "failed to load user agent invite stats in batch: err=%v", invErr)
+			} else {
+				for i := range users {
+					if st, exists := inviteStats[users[i].ID]; exists {
+						users[i].AgentInviteCount = st.TotalAgentUsers
+						users[i].AgentInviteGrantedCount = st.GrantedCount
+						users[i].AgentInviteBlockedCount = st.BlockedCount
+						users[i].AgentInviteRewardTotal = st.RewardTotal
+					}
+				}
+			}
+		}
 	}
 	// 批量加载用户专属分组倍率
 	if s.userGroupRateRepo != nil && len(users) > 0 {

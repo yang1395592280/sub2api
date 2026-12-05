@@ -464,3 +464,52 @@ func (h *LoomexAgentHandler) SyncWebSocket(c *gin.Context) {
 	}
 	<-done
 }
+
+// GetInviteSummary returns the user's Loomex Agent invite welfare reward progress and share code.
+// GET /api/v1/agent/invite/summary
+func (h *LoomexAgentHandler) GetInviteSummary(c *gin.Context) {
+	subject, ok := middleware.GetAuthSubjectFromContext(c)
+	if !ok {
+		response.Unauthorized(c, "User not authenticated")
+		return
+	}
+	summary, err := h.agentService.GetInviteSummary(c.Request.Context(), subject.UserID)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, summary)
+}
+
+// ActivateInviteReward validates official Loomex Agent first-use eligibility and credits the inviter's welfare balance.
+// POST /api/v1/agent/invite/activate
+func (h *LoomexAgentHandler) ActivateInviteReward(c *gin.Context) {
+	subject, ok := middleware.GetAuthSubjectFromContext(c)
+	if !ok {
+		response.Unauthorized(c, "User not authenticated")
+		return
+	}
+	if !validateLoomexAgentControlHeaders(c, subject.UserID, "invite_activate") {
+		response.Error(c, http.StatusForbidden, "Forbidden: official Loomex Agent client required")
+		return
+	}
+	var req service.LoomexAgentInviteActivateRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "Invalid invite activation payload")
+		return
+	}
+	res, err := h.agentService.ActivateInviteReward(c.Request.Context(), subject.UserID, req, middleware.SecurityClientIP(c))
+	if err != nil {
+		if errors.Is(err, service.ErrLoomexAgentSessionInvalid) {
+			response.Unauthorized(c, err.Error())
+			return
+		}
+		if errors.Is(err, service.ErrLoomexInviteInvalidInput) {
+			response.BadRequest(c, err.Error())
+			return
+		}
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, res)
+}

@@ -51,6 +51,11 @@ type AdminUser struct {
 
 	Notes      string     `json:"notes"`
 	LastUsedAt *time.Time `json:"last_used_at"`
+	// Loomex Agent 邀请首用统计（仅管理端列表展示）
+	AgentInviteCount        int     `json:"agent_invite_count"`
+	AgentInviteGrantedCount int     `json:"agent_invite_granted_count"`
+	AgentInviteBlockedCount int     `json:"agent_invite_blocked_count"`
+	AgentInviteRewardTotal  float64 `json:"agent_invite_reward_total"`
 	// GroupRates 用户专属分组倍率配置
 	// map[groupID]rateMultiplier
 	GroupRates map[int64]float64 `json:"group_rates,omitempty"`

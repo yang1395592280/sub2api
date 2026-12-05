@@ -172,3 +172,54 @@ func (h *LoomexAgentHandler) ReplyFeedback(c *gin.Context) {
 	}
 	response.Success(c, updated)
 }
+
+// ListInviteRewards lists Loomex Agent first-use invite welfare reward & risk-blocked records.
+// GET /api/v1/admin/agent/invite-rewards
+func (h *LoomexAgentHandler) ListInviteRewards(c *gin.Context) {
+	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
+	pageSize, _ := strconv.Atoi(c.DefaultQuery("page_size", "20"))
+	items, total, err := h.agentService.ListInviteRewardsAdmin(c.Request.Context(), service.LoomexAgentInviteAdminFilter{
+		Status:   c.Query("status"),
+		Keyword:  c.Query("keyword"),
+		Page:     page,
+		PageSize: pageSize,
+	})
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, gin.H{
+		"items":     items,
+		"total":     total,
+		"page":      page,
+		"page_size": pageSize,
+	})
+}
+
+// RevokeInviteReward revokes a granted Loomex Agent invite reward and deducts gift_balance.
+// POST /api/v1/admin/agent/invite-rewards/:id/revoke
+func (h *LoomexAgentHandler) RevokeInviteReward(c *gin.Context) {
+	subject, ok := middleware.GetAuthSubjectFromContext(c)
+	if !ok {
+		response.Unauthorized(c, "Admin not authenticated")
+		return
+	}
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || id <= 0 {
+		response.BadRequest(c, "Invalid reward id")
+		return
+	}
+	var req struct {
+		Reason string `json:"reason"`
+	}
+	_ = c.ShouldBindJSON(&req)
+	if err := h.agentService.RevokeInviteReward(c.Request.Context(), id, subject.UserID, req.Reason); err != nil {
+		if errors.Is(err, service.ErrLoomexInviteRewardNotFound) {
+			response.NotFound(c, "Invite reward record not found")
+			return
+		}
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, gin.H{"revoked": true})
+}

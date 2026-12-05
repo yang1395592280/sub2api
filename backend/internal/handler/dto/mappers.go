@@ -75,11 +75,15 @@ func UserFromServiceAdmin(u *service.User) *AdminUser {
 		return nil
 	}
 	return &AdminUser{
-		User:                 *base,
-		Notes:                u.Notes,
-		LastUsedAt:           u.LastUsedAt,
-		GroupRates:           u.GroupRates,
-		RestrictPublicGroups: u.RestrictPublicGroups,
+		User:                    *base,
+		Notes:                   u.Notes,
+		LastUsedAt:              u.LastUsedAt,
+		AgentInviteCount:        u.AgentInviteCount,
+		AgentInviteGrantedCount: u.AgentInviteGrantedCount,
+		AgentInviteBlockedCount: u.AgentInviteBlockedCount,
+		AgentInviteRewardTotal:  u.AgentInviteRewardTotal,
+		GroupRates:              u.GroupRates,
+		RestrictPublicGroups:    u.RestrictPublicGroups,
 	}
 }
 

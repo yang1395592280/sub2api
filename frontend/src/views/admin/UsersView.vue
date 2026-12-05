@@ -522,6 +522,35 @@
             </div>
           </template>
 
+          <template #cell-agent_invite_count="{ row }">
+            <div class="group relative inline-flex items-center">
+              <span
+                class="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium tabular-nums"
+                :class="
+                  (row.agent_invite_count ?? 0) > 0
+                    ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300'
+                    : 'text-gray-400 dark:text-dark-400'
+                "
+              >
+                {{ row.agent_invite_count ?? 0 }}
+                <span v-if="(row.agent_invite_count ?? 0) > 0" class="text-[11px] font-normal">
+                  {{ t('admin.users.columns.agentInvitesUnit') }}
+                </span>
+              </span>
+              <div
+                v-if="(row.agent_invite_count ?? 0) > 0 || (row.agent_invite_blocked_count ?? 0) > 0"
+                class="pointer-events-none absolute bottom-full left-1/2 z-50 mb-1.5 -translate-x-1/2 whitespace-nowrap rounded bg-gray-900 px-2 py-1 text-xs text-white opacity-0 shadow-lg transition-opacity duration-75 group-hover:opacity-100 dark:bg-dark-600"
+              >
+                {{ t('admin.users.columns.agentInvitesRewarded') }}: {{ row.agent_invite_granted_count ?? 0 }} ·
+                {{ t('admin.users.columns.agentInvitesWelfare') }}: +${{ formatWalletAmount(row.agent_invite_reward_total) }}
+                <template v-if="(row.agent_invite_blocked_count ?? 0) > 0">
+                  · {{ t('admin.users.columns.agentInvitesBlocked') }}: {{ row.agent_invite_blocked_count }}
+                </template>
+                <div class="absolute left-1/2 top-full -translate-x-1/2 border-4 border-transparent border-t-gray-900 dark:border-t-dark-600"></div>
+              </div>
+            </div>
+          </template>
+
           <template #cell-balance_platform_quota="{ row }">
             <button
               type="button"
@@ -984,6 +1013,7 @@ const allColumns = computed<Column[]>(() => [
   { key: 'subscriptions', label: t('admin.users.columns.subscriptions'), sortable: false },
   { key: 'balance', label: t('admin.users.columns.balance'), sortable: true },
   { key: 'welfare_balance', label: t('admin.users.columns.welfareBalance'), sortable: true },
+  { key: 'agent_invite_count', label: t('admin.users.columns.agentInvites'), sortable: false },
   { key: 'balance_platform_quota', label: t('admin.users.columns.balancePlatformQuota'), sortable: false },
   { key: 'usage', label: t('admin.users.columns.usage'), sortable: false },
   { key: 'usage_anthropic', label: t('admin.users.columns.usageAnthropic'), sortable: false },

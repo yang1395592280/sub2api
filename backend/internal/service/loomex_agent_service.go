@@ -157,11 +157,12 @@ type LoomexAgentSettings struct {
 }
 
 type LoomexAgentRegisterRequest struct {
-	DeviceID   string `json:"device_id"`
-	DeviceName string `json:"device_name"`
-	OS         string `json:"os"`
-	Arch       string `json:"arch"`
-	AppVersion string `json:"app_version"`
+	DeviceID     string `json:"device_id"`
+	DeviceName   string `json:"device_name"`
+	OS           string `json:"os"`
+	Arch         string `json:"arch"`
+	AppVersion   string `json:"app_version"`
+	HardwareHash string `json:"hardware_hash,omitempty"`
 }
 
 type LoomexAgentRegisterResponse struct {
@@ -559,6 +560,11 @@ func (s *LoomexAgentService) RegisterSession(ctx context.Context, userID int64, 
 			LastIP:     clientIP,
 			LastSeenAt: now,
 		})
+		if hwHash := NormalizeHardwareHash(req.HardwareHash); hwHash != "" {
+			if inviteRepo, ok := s.repo.(LoomexAgentInviteRepository); ok && inviteRepo != nil {
+				_ = inviteRepo.TouchDeviceHardwareHash(ctx, userID, deviceID, hwHash)
+			}
+		}
 	}
 
 	rec := &loomexAgentSessionRecord{
