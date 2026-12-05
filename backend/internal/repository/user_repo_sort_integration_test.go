@@ -161,4 +161,58 @@ func (s *UserRepoSuite) TestListWithFilters_SortByLastUsedAtDesc_UsesUsageLogsNo
 	s.Require().Equal(nilUsage.ID, users[2].ID)
 }
 
+func (s *UserRepoSuite) TestListWithFilters_SortByAgentInviteCount() {
+	deviceInviter := s.mustCreateUser(&service.User{Email: "agent-inviter-devices@example.com"})
+	rewardInviter := s.mustCreateUser(&service.User{Email: "agent-inviter-granted@example.com"})
+	blockedInviter := s.mustCreateUser(&service.User{Email: "agent-inviter-blocked@example.com"})
+	zeroInviter := s.mustCreateUser(&service.User{Email: "agent-inviter-zero@example.com"})
+	deviceInvitee := s.mustCreateUser(&service.User{Email: "agent-invitee-devices@example.com"})
+	grantedOne := s.mustCreateUser(&service.User{Email: "agent-invitee-granted-one@example.com"})
+	grantedTwo := s.mustCreateUser(&service.User{Email: "agent-invitee-granted-two@example.com"})
+	blockedInvitee := s.mustCreateUser(&service.User{Email: "agent-invitee-blocked@example.com"})
+	revokedInvitee := s.mustCreateUser(&service.User{Email: "agent-invitee-revoked@example.com"})
+
+	_, err := integrationDB.ExecContext(s.ctx, `
+		INSERT INTO user_affiliates (user_id, aff_code, inviter_id) VALUES ($1, 'agent-sort-device', $2)
+	`, deviceInvitee.ID, deviceInviter.ID)
+	s.Require().NoError(err)
+	_, err = integrationDB.ExecContext(s.ctx, `
+		INSERT INTO agent_devices (user_id, device_id) VALUES ($1, 'one'), ($1, 'two'), ($1, 'three')
+	`, deviceInvitee.ID)
+	s.Require().NoError(err)
+	_, err = integrationDB.ExecContext(s.ctx, `
+		INSERT INTO loomex_agent_invite_rewards (inviter_id, invitee_id, play_date, hardware_hash, status)
+		VALUES ($1, $2, CURRENT_DATE, 'one', 'granted'), ($1, $3, CURRENT_DATE, 'two', 'granted'),
+		       ($4, $5, CURRENT_DATE, 'three', 'blocked'), ($4, $6, CURRENT_DATE, 'four', 'revoked')
+	`, rewardInviter.ID, grantedOne.ID, grantedTwo.ID, blockedInviter.ID, blockedInvitee.ID, revokedInvitee.ID)
+	s.Require().NoError(err)
+
+	stats, err := s.repo.GetAgentInviteStatsByUserIDs(s.ctx, []int64{deviceInviter.ID, rewardInviter.ID, blockedInviter.ID, zeroInviter.ID})
+	s.Require().NoError(err)
+	s.Require().Equal(1, stats[deviceInviter.ID].TotalAgentUsers)
+	s.Require().Equal(2, stats[rewardInviter.ID].TotalAgentUsers)
+	s.Require().Zero(stats[blockedInviter.ID].TotalAgentUsers)
+	s.Require().Zero(stats[zeroInviter.ID].TotalAgentUsers)
+
+	for _, tc := range []struct {
+		order string
+		want  []int64
+	}{
+		{"asc", []int64{blockedInviter.ID, zeroInviter.ID, deviceInviter.ID, rewardInviter.ID}},
+		{"desc", []int64{rewardInviter.ID, deviceInviter.ID, zeroInviter.ID, blockedInviter.ID}},
+	} {
+		s.Run(tc.order, func() {
+			for page := 1; page <= 2; page++ {
+				users, pag, err := s.repo.ListWithFilters(s.ctx, pagination.PaginationParams{
+					Page: page, PageSize: 2, SortBy: "agent_invite_count", SortOrder: tc.order,
+				}, service.UserListFilters{Search: "agent-inviter-"})
+				s.Require().NoError(err)
+				s.Require().Equal(int64(4), pag.Total)
+				s.Require().Len(users, 2)
+				s.Require().Equal(tc.want[(page-1)*2:page*2], []int64{users[0].ID, users[1].ID})
+			}
+		})
+	}
+}
+
 func TestUserRepoSortSuiteSmoke(_ *testing.T) {}

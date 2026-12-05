@@ -125,14 +125,14 @@ const PaginationStub = {
   template: '<button data-test="next-page" @click="$emit(\'update:page\', 2)">next</button>'
 }
 
-const mountBulkDeleteView = () => mount(UsersView, {
+const mountBulkDeleteView = (useRealTable = false) => mount(UsersView, {
   global: {
     stubs: {
       AppLayout: { template: '<div><slot /></div>' },
       TablePageLayout: {
         template: '<div><slot name="filters" /><slot name="table" /><slot name="pagination" /></div>'
       },
-      DataTable: DataTableStub,
+      DataTable: useRealTable ? false : DataTableStub,
       Pagination: PaginationStub,
       ConfirmDialog: {
         props: ['show', 'message'],
@@ -234,6 +234,35 @@ describe('admin UsersView', () => {
     const restored = mountBulkDeleteView()
     await flushPromises()
     expect(listUsers).toHaveBeenLastCalledWith(1, 20, expect.objectContaining({ sort_by: 'welfare_balance', sort_order: 'asc' }), expect.any(Object))
+    restored.unmount()
+  })
+
+  it('sorts Agent invites via the table header, across pages and after remounting', async () => {
+    listUsers.mockResolvedValue({
+      items: [createAdminUser({ agent_invite_count: 2 })], total: 40, page: 1, page_size: 20, pages: 2
+    })
+    const wrapper = mountBulkDeleteView(true)
+    await flushPromises()
+    const header = wrapper.get('[data-column-key="agent_invite_count"]')
+    await header.trigger('click')
+    await flushPromises()
+    expect(header.attributes('aria-sort')).toBe('ascending')
+    expect(listUsers).toHaveBeenLastCalledWith(1, 20, expect.objectContaining({ sort_by: 'agent_invite_count', sort_order: 'asc' }), expect.any(Object))
+
+    await wrapper.get('[data-test="next-page"]').trigger('click')
+    await flushPromises()
+    expect(listUsers).toHaveBeenLastCalledWith(2, 20, expect.objectContaining({ sort_by: 'agent_invite_count', sort_order: 'asc' }), expect.any(Object))
+
+    await header.trigger('click')
+    await flushPromises()
+    expect(header.attributes('aria-sort')).toBe('descending')
+    expect(listUsers).toHaveBeenLastCalledWith(1, 20, expect.objectContaining({ sort_by: 'agent_invite_count', sort_order: 'desc' }), expect.any(Object))
+    wrapper.unmount()
+
+    const restored = mountBulkDeleteView(true)
+    await flushPromises()
+    expect(restored.get('[data-column-key="agent_invite_count"]').attributes('aria-sort')).toBe('descending')
+    expect(listUsers).toHaveBeenLastCalledWith(1, 20, expect.objectContaining({ sort_by: 'agent_invite_count', sort_order: 'desc' }), expect.any(Object))
     restored.unmount()
   })
 

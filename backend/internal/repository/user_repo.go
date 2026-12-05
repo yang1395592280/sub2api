@@ -699,6 +699,9 @@ func userListOrder(params pagination.PaginationParams) []func(*entsql.Selector) 
 	if sortBy == "welfare_balance" {
 		return userWelfareBalanceOrder(sortOrder)
 	}
+	if sortBy == "agent_invite_count" {
+		return userAgentInviteCountOrder(sortOrder)
+	}
 
 	var field string
 	defaultField := true
@@ -863,6 +866,30 @@ func (r *userRepository) GetAgentInviteStatsByUserIDs(ctx context.Context, userI
 	}
 
 	return result, nil
+}
+
+func userAgentInviteCountOrder(sortOrder string) []func(*entsql.Selector) {
+	direction, tieOrder := "DESC", entsql.Desc
+	if sortOrder == pagination.SortOrderAsc {
+		direction, tieOrder = "ASC", entsql.Asc
+	}
+
+	return []func(*entsql.Selector){func(s *entsql.Selector) {
+		userID := s.C(dbuser.FieldID)
+		// Keep sorting consistent with GetAgentInviteStatsByUserIDs: each invitee
+		// counts once regardless of device count, with granted rewards as a floor.
+		expr := fmt.Sprintf(`GREATEST(
+			(SELECT COUNT(*)
+			 FROM user_affiliates ua
+			 WHERE ua.inviter_id = %[1]s
+			   AND EXISTS (SELECT 1 FROM agent_devices ad WHERE ad.user_id = ua.user_id)),
+			(SELECT COUNT(*)
+			 FROM loomex_agent_invite_rewards rewards
+			 WHERE rewards.inviter_id = %[1]s AND rewards.status = 'granted')
+		) %[2]s`, userID, direction)
+		s.OrderExpr(entsql.Expr(expr))
+		s.OrderBy(tieOrder(userID))
+	}}
 }
 
 func userLastUsedAtOrder(sortOrder string) []func(*entsql.Selector) {
