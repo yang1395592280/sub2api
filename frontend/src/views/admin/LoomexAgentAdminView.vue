@@ -4,7 +4,7 @@
       <div class="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 class="text-2xl font-bold">Loomex Agent 运营中心</h1>
-          <p class="mt-1 text-sm text-gray-500">实时在线设备监控、客户端专属 8 折活动开关与用户意见反馈管理</p>
+          <p class="mt-1 text-sm text-gray-500">实时在线设备监控、客户端专属折扣、邀请送福利配置与用户意见反馈管理</p>
         </div>
         <div class="flex flex-wrap items-center gap-2">
           <button
@@ -12,7 +12,7 @@
             :class="activeTab === 'online' ? 'btn-primary' : 'btn-secondary'"
             @click="activeTab = 'online'"
           >
-            在线与 8 折配置
+            在线与活动配置
           </button>
           <button
             class="btn"
@@ -162,6 +162,90 @@
             </button>
             <span v-if="saveMessage" class="text-xs text-emerald-600">{{ saveMessage }}</span>
             <span v-if="saveError" class="text-xs text-red-500">{{ saveError }}</span>
+          </div>
+        </form>
+
+        <form class="card space-y-4 p-5" @submit.prevent="saveInviteConfig">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex items-center gap-2">
+              <h2 class="font-semibold">邀请送福利余额设置</h2>
+              <span
+                class="rounded-full px-2 py-0.5 text-xs font-medium"
+                :class="
+                  inviteConfig.enabled
+                    ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300'
+                    : 'bg-gray-100 text-gray-500 dark:bg-dark-700 dark:text-gray-400'
+                "
+              >
+                {{ inviteConfig.enabled ? `已开启 · 每次 $${Number((inviteConfig.reward_amount || 0).toFixed(2))}` : '已关闭' }}
+              </span>
+            </div>
+            <span class="text-xs text-gray-500">好友首次下载并使用客户端后，发放至邀请人福利余额（gift_balance）</span>
+          </div>
+          <label class="flex items-center gap-2 text-sm">
+            <input v-model="inviteConfig.enabled" type="checkbox" />
+            开启邀请好友使用 Loomex Agent 送福利余额活动（关闭后客户端将自动隐藏邀请福利入口并停止发放）
+          </label>
+          <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <label class="block text-sm">
+              单次邀请奖励额度（USD）
+              <input
+                v-model.number="inviteConfig.reward_amount"
+                class="input mt-1"
+                type="number"
+                min="0.01"
+                max="500"
+                step="0.5"
+                required
+              />
+              <span class="mt-1 block text-xs text-gray-400">支持小数，范围 0.01 ~ 500</span>
+            </label>
+            <label class="block text-sm">
+              单人每日奖励上限（次）
+              <input
+                v-model.number="inviteConfig.daily_cap"
+                class="input mt-1"
+                type="number"
+                min="1"
+                max="50"
+                step="1"
+                required
+              />
+              <span class="mt-1 block text-xs text-gray-400">每个邀请人每日最多领取次数（1 ~ 50）</span>
+            </label>
+            <label class="block text-sm">
+              邀请人最低消费门槛（USD）
+              <input
+                v-model.number="inviteConfig.inviter_min_usage"
+                class="input mt-1"
+                type="number"
+                min="0"
+                max="10000"
+                step="0.5"
+                required
+              />
+              <span class="mt-1 block text-xs text-gray-400">需累计消费满该额度或有充值记录，0 不限</span>
+            </label>
+            <label class="block text-sm">
+              好友最低真实对话次数
+              <input
+                v-model.number="inviteConfig.invitee_min_requests"
+                class="input mt-1"
+                type="number"
+                min="1"
+                max="50"
+                step="1"
+                required
+              />
+              <span class="mt-1 block text-xs text-gray-400">被邀请人完成该次数客户端对话后触发发奖</span>
+            </label>
+          </div>
+          <div class="flex items-center gap-3">
+            <button class="btn btn-primary" :disabled="savingInviteConfig">
+              {{ savingInviteConfig ? '保存中...' : '保存邀请配置' }}
+            </button>
+            <span v-if="inviteSaveMessage" class="text-xs text-emerald-600">{{ inviteSaveMessage }}</span>
+            <span v-if="inviteSaveError" class="text-xs text-red-500">{{ inviteSaveError }}</span>
           </div>
         </form>
 
@@ -654,6 +738,7 @@ import {
   type CommunityPluginItem,
   type CommunityPluginReportItem,
   type LoomexAgentDailyTrendPoint,
+  type LoomexAgentInviteConfig,
   type LoomexAgentOnlineStats,
   type LoomexAgentSettings,
   type LoomexAgentUsageAnalytics,
@@ -669,6 +754,9 @@ const hoveredDay = ref<LoomexAgentDailyTrendPoint | null>(null)
 const savingSettings = ref(false)
 const saveMessage = ref('')
 const saveError = ref('')
+const savingInviteConfig = ref(false)
+const inviteSaveMessage = ref('')
+const inviteSaveError = ref('')
 const stats = ref<LoomexAgentOnlineStats | null>(null)
 const settings = reactive<LoomexAgentSettings>({
   discount_enabled: true,
@@ -676,6 +764,13 @@ const settings = reactive<LoomexAgentSettings>({
   max_devices_per_user: 5,
   online_ttl_seconds: 120,
   min_discount_version: ''
+})
+const inviteConfig = reactive<LoomexAgentInviteConfig>({
+  enabled: true,
+  reward_amount: 10,
+  daily_cap: 3,
+  inviter_min_usage: 1,
+  invitee_min_requests: 1
 })
 
 const feedbacks = ref<UserFeedbackItem[]>([])
@@ -768,6 +863,13 @@ async function loadOnline() {
   }
 }
 
+async function loadInviteConfig() {
+  const res = await loomexAgentAPI.getInviteConfig()
+  if (res) {
+    Object.assign(inviteConfig, res)
+  }
+}
+
 async function loadFeedbacks(page = feedbackPage.value) {
   feedbackPage.value = page
   const res = await loomexAgentAPI.listFeedbacks({
@@ -807,7 +909,12 @@ function switchToAnalytics() {
 async function refreshAll() {
   busy.value = true
   try {
-    const tasks: Promise<unknown>[] = [loadOnline(), loadFeedbacks(feedbackPage.value), loadCommunityPlugins(1)]
+    const tasks: Promise<unknown>[] = [
+      loadOnline(),
+      loadInviteConfig(),
+      loadFeedbacks(feedbackPage.value),
+      loadCommunityPlugins(1)
+    ]
     if (activeTab.value === 'analytics' || analytics.value) {
       tasks.push(loadAnalytics(analyticsDays.value))
     }
@@ -886,6 +993,27 @@ async function saveSettings() {
     saveError.value = err?.response?.data?.message || err?.message || '保存配置失败，请检查版本号格式（如 0.1.15）'
   } finally {
     savingSettings.value = false
+  }
+}
+
+async function saveInviteConfig() {
+  savingInviteConfig.value = true
+  inviteSaveMessage.value = ''
+  inviteSaveError.value = ''
+  try {
+    const saved = await loomexAgentAPI.saveInviteConfig({
+      enabled: Boolean(inviteConfig.enabled),
+      reward_amount: Number(inviteConfig.reward_amount),
+      daily_cap: Math.trunc(Number(inviteConfig.daily_cap)),
+      inviter_min_usage: Number(inviteConfig.inviter_min_usage),
+      invitee_min_requests: Math.trunc(Number(inviteConfig.invitee_min_requests))
+    })
+    Object.assign(inviteConfig, saved)
+    inviteSaveMessage.value = '邀请送福利配置已保存并立即生效'
+  } catch (err: any) {
+    inviteSaveError.value = err?.response?.data?.message || err?.message || '保存邀请配置失败，请检查填写范围'
+  } finally {
+    savingInviteConfig.value = false
   }
 }
 

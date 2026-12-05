@@ -513,3 +513,15 @@ func (h *LoomexAgentHandler) ActivateInviteReward(c *gin.Context) {
 	}
 	response.Success(c, res)
 }
+
+// GetLatestRelease returns the cached latest Loomex Agent release manifest with direct GitHub asset download URLs.
+// GET /api/v1/agent/latest-release
+func (h *LoomexAgentHandler) GetLatestRelease(c *gin.Context) {
+	forceRefresh := strings.TrimSpace(c.Query("refresh")) == "1" || strings.EqualFold(strings.TrimSpace(c.Query("refresh")), "true")
+	rel, err := h.agentService.GetLatestRelease(c.Request.Context(), forceRefresh)
+	if err != nil {
+		response.Error(c, http.StatusBadGateway, "获取客户端最新版本失败，请稍后重试或直接前往 GitHub 发布页下载")
+		return
+	}
+	response.Success(c, rel)
+}

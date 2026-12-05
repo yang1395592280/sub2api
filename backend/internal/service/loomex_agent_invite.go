@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net/netip"
 	"strconv"
 	"strings"
@@ -31,6 +32,7 @@ const (
 var (
 	ErrLoomexInviteRewardNotFound = errors.New("loomex agent invite reward not found")
 	ErrLoomexInviteInvalidInput   = errors.New("invalid invite activation request")
+	ErrLoomexInviteInvalidConfig  = errors.New("invalid loomex agent invite config")
 )
 
 type LoomexAgentInviteConfig struct {
@@ -82,46 +84,46 @@ type LoomexAgentInviteActivateResult struct {
 }
 
 type LoomexAgentInviteRecord struct {
-	ID            int64      `json:"id"`
-	InviterID     int64      `json:"inviter_id"`
-	InviterEmail  string     `json:"inviter_email,omitempty"`
-	InviteeID     int64      `json:"invitee_id"`
-	InviteeEmail  string     `json:"invitee_email"`
-	PlayDate      string     `json:"play_date"`
-	HardwareHash  string     `json:"hardware_hash,omitempty"`
-	DeviceID      string     `json:"device_id,omitempty"`
-	InviterIP     string     `json:"inviter_ip,omitempty"`
-	InviteeIP     string     `json:"invitee_ip,omitempty"`
-	OS            string     `json:"os,omitempty"`
-	Arch          string     `json:"arch,omitempty"`
-	AppVersion    string     `json:"app_version,omitempty"`
-	IsVM          bool       `json:"is_vm"`
-	RewardAmount  float64    `json:"reward_amount"`
-	Status        string     `json:"status"`
-	RiskReason    string     `json:"risk_reason,omitempty"`
-	GrantedAt     *time.Time `json:"granted_at,omitempty"`
-	RevokedAt     *time.Time `json:"revoked_at,omitempty"`
-	CreatedAt     time.Time  `json:"created_at"`
+	ID           int64      `json:"id"`
+	InviterID    int64      `json:"inviter_id"`
+	InviterEmail string     `json:"inviter_email,omitempty"`
+	InviteeID    int64      `json:"invitee_id"`
+	InviteeEmail string     `json:"invitee_email"`
+	PlayDate     string     `json:"play_date"`
+	HardwareHash string     `json:"hardware_hash,omitempty"`
+	DeviceID     string     `json:"device_id,omitempty"`
+	InviterIP    string     `json:"inviter_ip,omitempty"`
+	InviteeIP    string     `json:"invitee_ip,omitempty"`
+	OS           string     `json:"os,omitempty"`
+	Arch         string     `json:"arch,omitempty"`
+	AppVersion   string     `json:"app_version,omitempty"`
+	IsVM         bool       `json:"is_vm"`
+	RewardAmount float64    `json:"reward_amount"`
+	Status       string     `json:"status"`
+	RiskReason   string     `json:"risk_reason,omitempty"`
+	GrantedAt    *time.Time `json:"granted_at,omitempty"`
+	RevokedAt    *time.Time `json:"revoked_at,omitempty"`
+	CreatedAt    time.Time  `json:"created_at"`
 }
 
 type LoomexAgentInviteSummary struct {
-	Enabled              bool                      `json:"enabled"`
-	AffCode              string                    `json:"aff_code"`
-	RewardAmount         float64                   `json:"reward_amount"`
-	DailyCap             int                       `json:"daily_cap"`
-	TodayGrantedCount    int                       `json:"today_granted_count"`
-	TodayRemaining       int                       `json:"today_remaining"`
-	TotalGrantedCount    int                       `json:"total_granted_count"`
-	TotalRewardAmount    float64                   `json:"total_reward_amount"`
-	InviterEligible      bool                      `json:"inviter_eligible"`
-	InviterMinUsage      float64                   `json:"inviter_min_usage"`
-	InviterTotalRecharged float64                  `json:"inviter_total_recharged"`
-	InviterHistoricalUse float64                   `json:"inviter_historical_usage"`
-	InviteeMinRequests   int                       `json:"invitee_min_requests"`
-	HasInviter           bool                      `json:"has_inviter"`
-	MyActivationStatus   string                    `json:"my_activation_status,omitempty"`
-	MyActivationReason   string                    `json:"my_activation_reason,omitempty"`
-	RecentRecords        []LoomexAgentInviteRecord `json:"recent_records"`
+	Enabled               bool                      `json:"enabled"`
+	AffCode               string                    `json:"aff_code"`
+	RewardAmount          float64                   `json:"reward_amount"`
+	DailyCap              int                       `json:"daily_cap"`
+	TodayGrantedCount     int                       `json:"today_granted_count"`
+	TodayRemaining        int                       `json:"today_remaining"`
+	TotalGrantedCount     int                       `json:"total_granted_count"`
+	TotalRewardAmount     float64                   `json:"total_reward_amount"`
+	InviterEligible       bool                      `json:"inviter_eligible"`
+	InviterMinUsage       float64                   `json:"inviter_min_usage"`
+	InviterTotalRecharged float64                   `json:"inviter_total_recharged"`
+	InviterHistoricalUse  float64                   `json:"inviter_historical_usage"`
+	InviteeMinRequests    int                       `json:"invitee_min_requests"`
+	HasInviter            bool                      `json:"has_inviter"`
+	MyActivationStatus    string                    `json:"my_activation_status,omitempty"`
+	MyActivationReason    string                    `json:"my_activation_reason,omitempty"`
+	RecentRecords         []LoomexAgentInviteRecord `json:"recent_records"`
 }
 
 type LoomexAgentInviteAdminFilter struct {
@@ -169,44 +171,99 @@ func DefaultLoomexAgentInviteConfig() LoomexAgentInviteConfig {
 }
 
 func (s *LoomexAgentService) GetInviteConfig(ctx context.Context) LoomexAgentInviteConfig {
+	if s == nil {
+		return DefaultLoomexAgentInviteConfig()
+	}
+	s.inviteConfigMu.RLock()
+	if s.cachedInviteConfig != nil && (s.settingRepo == nil || time.Since(s.cachedInviteConfigAt) < loomexAgentSettingsCacheTTL) {
+		out := *s.cachedInviteConfig
+		s.inviteConfigMu.RUnlock()
+		return out
+	}
+	s.inviteConfigMu.RUnlock()
+
 	cfg := DefaultLoomexAgentInviteConfig()
-	if s == nil || s.settingRepo == nil {
-		return cfg
-	}
-	raw, err := s.settingRepo.GetMultiple(ctx, []string{
-		SettingKeyLoomexAgentInviteEnabled,
-		SettingKeyLoomexAgentInviteRewardAmount,
-		SettingKeyLoomexAgentInviteDailyCap,
-		SettingKeyLoomexAgentInviteInviterMinUsage,
-		SettingKeyLoomexAgentInviteInviteeMinRequests,
-	})
-	if err != nil {
-		return cfg
-	}
-	if v := strings.TrimSpace(raw[SettingKeyLoomexAgentInviteEnabled]); v != "" {
-		cfg.Enabled = strings.EqualFold(v, "true") || v == "1"
-	}
-	if v := strings.TrimSpace(raw[SettingKeyLoomexAgentInviteRewardAmount]); v != "" {
-		if parsed, err := strconv.ParseFloat(v, 64); err == nil && parsed > 0 && parsed <= 500 {
-			cfg.RewardAmount = parsed
+	if s.settingRepo != nil {
+		raw, err := s.settingRepo.GetMultiple(ctx, []string{
+			SettingKeyLoomexAgentInviteEnabled,
+			SettingKeyLoomexAgentInviteRewardAmount,
+			SettingKeyLoomexAgentInviteDailyCap,
+			SettingKeyLoomexAgentInviteInviterMinUsage,
+			SettingKeyLoomexAgentInviteInviteeMinRequests,
+		})
+		if err == nil {
+			if v := strings.TrimSpace(raw[SettingKeyLoomexAgentInviteEnabled]); v != "" {
+				cfg.Enabled = strings.EqualFold(v, "true") || v == "1"
+			}
+			if v := strings.TrimSpace(raw[SettingKeyLoomexAgentInviteRewardAmount]); v != "" {
+				if parsed, err := strconv.ParseFloat(v, 64); err == nil && parsed > 0 && parsed <= 500 {
+					cfg.RewardAmount = parsed
+				}
+			}
+			if v := strings.TrimSpace(raw[SettingKeyLoomexAgentInviteDailyCap]); v != "" {
+				if parsed, err := strconv.Atoi(v); err == nil && parsed >= 1 && parsed <= 50 {
+					cfg.DailyCap = parsed
+				}
+			}
+			if v := strings.TrimSpace(raw[SettingKeyLoomexAgentInviteInviterMinUsage]); v != "" {
+				if parsed, err := strconv.ParseFloat(v, 64); err == nil && parsed >= 0 && parsed <= 10000 {
+					cfg.InviterMinUsage = parsed
+				}
+			}
+			if v := strings.TrimSpace(raw[SettingKeyLoomexAgentInviteInviteeMinRequests]); v != "" {
+				if parsed, err := strconv.Atoi(v); err == nil && parsed >= 1 && parsed <= 50 {
+					cfg.InviteeMinRequests = parsed
+				}
+			}
 		}
 	}
-	if v := strings.TrimSpace(raw[SettingKeyLoomexAgentInviteDailyCap]); v != "" {
-		if parsed, err := strconv.Atoi(v); err == nil && parsed >= 1 && parsed <= 50 {
-			cfg.DailyCap = parsed
-		}
-	}
-	if v := strings.TrimSpace(raw[SettingKeyLoomexAgentInviteInviterMinUsage]); v != "" {
-		if parsed, err := strconv.ParseFloat(v, 64); err == nil && parsed >= 0 && parsed <= 10000 {
-			cfg.InviterMinUsage = parsed
-		}
-	}
-	if v := strings.TrimSpace(raw[SettingKeyLoomexAgentInviteInviteeMinRequests]); v != "" {
-		if parsed, err := strconv.Atoi(v); err == nil && parsed >= 1 && parsed <= 50 {
-			cfg.InviteeMinRequests = parsed
-		}
-	}
+
+	s.inviteConfigMu.Lock()
+	cfgCopy := cfg
+	s.cachedInviteConfig = &cfgCopy
+	s.cachedInviteConfigAt = time.Now()
+	s.inviteConfigMu.Unlock()
 	return cfg
+}
+
+func (s *LoomexAgentService) UpdateInviteConfig(ctx context.Context, next LoomexAgentInviteConfig) (LoomexAgentInviteConfig, error) {
+	if s == nil {
+		return LoomexAgentInviteConfig{}, ErrLoomexInviteInvalidConfig
+	}
+	if math.IsNaN(next.RewardAmount) || math.IsInf(next.RewardAmount, 0) || next.RewardAmount < 0.01 || next.RewardAmount > 500 {
+		return LoomexAgentInviteConfig{}, fmt.Errorf("%w: reward_amount must be between 0.01 and 500", ErrLoomexInviteInvalidConfig)
+	}
+	if next.DailyCap < 1 || next.DailyCap > 50 {
+		return LoomexAgentInviteConfig{}, fmt.Errorf("%w: daily_cap must be between 1 and 50", ErrLoomexInviteInvalidConfig)
+	}
+	if math.IsNaN(next.InviterMinUsage) || math.IsInf(next.InviterMinUsage, 0) || next.InviterMinUsage < 0 || next.InviterMinUsage > 10000 {
+		return LoomexAgentInviteConfig{}, fmt.Errorf("%w: inviter_min_usage must be between 0 and 10000", ErrLoomexInviteInvalidConfig)
+	}
+	if next.InviteeMinRequests < 1 || next.InviteeMinRequests > 50 {
+		return LoomexAgentInviteConfig{}, fmt.Errorf("%w: invitee_min_requests must be between 1 and 50", ErrLoomexInviteInvalidConfig)
+	}
+	next.RewardAmount = math.Round(next.RewardAmount*100) / 100
+	next.InviterMinUsage = math.Round(next.InviterMinUsage*100) / 100
+
+	if s.settingRepo != nil {
+		err := s.settingRepo.SetMultiple(ctx, map[string]string{
+			SettingKeyLoomexAgentInviteEnabled:            strconv.FormatBool(next.Enabled),
+			SettingKeyLoomexAgentInviteRewardAmount:       strconv.FormatFloat(next.RewardAmount, 'f', -1, 64),
+			SettingKeyLoomexAgentInviteDailyCap:           strconv.Itoa(next.DailyCap),
+			SettingKeyLoomexAgentInviteInviterMinUsage:    strconv.FormatFloat(next.InviterMinUsage, 'f', -1, 64),
+			SettingKeyLoomexAgentInviteInviteeMinRequests: strconv.Itoa(next.InviteeMinRequests),
+		})
+		if err != nil {
+			return LoomexAgentInviteConfig{}, err
+		}
+	}
+
+	s.inviteConfigMu.Lock()
+	cfgCopy := next
+	s.cachedInviteConfig = &cfgCopy
+	s.cachedInviteConfigAt = time.Now()
+	s.inviteConfigMu.Unlock()
+	return next, nil
 }
 
 func loomexInvitePlayDate(now time.Time) time.Time {

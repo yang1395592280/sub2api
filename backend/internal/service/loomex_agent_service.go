@@ -63,9 +63,9 @@ const (
 )
 
 var (
-	ErrLoomexAgentSessionInvalid     = errors.New("invalid or expired agent session")
-	ErrLoomexAgentDeviceNotFound     = errors.New("agent device not found")
-	ErrLoomexAgentInvalidSettings    = errors.New("invalid loomex agent settings")
+	ErrLoomexAgentSessionInvalid      = errors.New("invalid or expired agent session")
+	ErrLoomexAgentDeviceNotFound      = errors.New("agent device not found")
+	ErrLoomexAgentInvalidSettings     = errors.New("invalid loomex agent settings")
 	ErrLoomexAgentRegisterRateLimited = errors.New("too many agent session registrations, please retry later")
 )
 
@@ -242,6 +242,14 @@ type LoomexAgentService struct {
 	settingsMu       sync.RWMutex
 	cachedSettings   *LoomexAgentSettings
 	cachedSettingsAt time.Time
+
+	inviteConfigMu       sync.RWMutex
+	cachedInviteConfig   *LoomexAgentInviteConfig
+	cachedInviteConfigAt time.Time
+
+	releaseCacheMu  sync.RWMutex
+	cachedRelease   *LoomexAgentLatestRelease
+	cachedReleaseAt time.Time
 
 	// In-memory fallback used when redis == nil (unit tests or local non-redis dev).
 	memMu         sync.Mutex

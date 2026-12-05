@@ -8,6 +8,34 @@ export interface LoomexAgentSettings {
   min_discount_version: string
 }
 
+export interface LoomexAgentInviteConfig {
+  enabled: boolean
+  reward_amount: number
+  daily_cap: number
+  inviter_min_usage: number
+  invitee_min_requests: number
+}
+
+export interface LoomexAgentReleaseAsset {
+  name: string
+  platform: string
+  format: string
+  size: number
+  download_url: string
+}
+
+export interface LoomexAgentLatestRelease {
+  repo: string
+  tag_name: string
+  version: string
+  name: string
+  body: string
+  html_url: string
+  published_at: string
+  checksums_url?: string
+  assets: LoomexAgentReleaseAsset[]
+}
+
 export interface LoomexAgentOnlineDevice {
   user_id: number
   user_email: string
@@ -158,6 +186,12 @@ export const loomexAgentAPI = {
   async saveSettings(settings: LoomexAgentSettings) {
     return (await apiClient.put<LoomexAgentSettings>('/admin/agent/settings', settings)).data
   },
+  async getInviteConfig() {
+    return (await apiClient.get<LoomexAgentInviteConfig>('/admin/agent/invite-config')).data
+  },
+  async saveInviteConfig(config: LoomexAgentInviteConfig) {
+    return (await apiClient.put<LoomexAgentInviteConfig>('/admin/agent/invite-config', config)).data
+  },
   async listFeedbacks(params: { status?: string; category?: string; keyword?: string; page?: number; page_size?: number }) {
     return (await apiClient.get<{ items: UserFeedbackItem[]; total: number; page: number; page_size: number }>('/admin/feedbacks', { params })).data
   },
@@ -172,5 +206,12 @@ export const loomexAgentAPI = {
   },
   async listCommunityPluginReports(id: number) {
     return (await apiClient.get<{ items: CommunityPluginReportItem[] }>(`/admin/agent/plugins/${id}/reports`)).data
+  },
+  async getLatestRelease(forceRefresh = false) {
+    return (
+      await apiClient.get<LoomexAgentLatestRelease>('/agent/latest-release', {
+        params: forceRefresh ? { refresh: '1' } : undefined
+      })
+    ).data
   }
 }

@@ -112,6 +112,32 @@ func (h *LoomexAgentHandler) UpdateSettings(c *gin.Context) {
 	response.Success(c, updated)
 }
 
+// GetInviteConfig returns Loomex Agent invite welfare reward configuration.
+// GET /api/v1/admin/agent/invite-config
+func (h *LoomexAgentHandler) GetInviteConfig(c *gin.Context) {
+	response.Success(c, h.agentService.GetInviteConfig(c.Request.Context()))
+}
+
+// UpdateInviteConfig updates Loomex Agent invite welfare reward switch, amount and anti-fraud thresholds.
+// PUT /api/v1/admin/agent/invite-config
+func (h *LoomexAgentHandler) UpdateInviteConfig(c *gin.Context) {
+	var req service.LoomexAgentInviteConfig
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "Invalid agent invite config payload")
+		return
+	}
+	updated, err := h.agentService.UpdateInviteConfig(c.Request.Context(), req)
+	if err != nil {
+		if errors.Is(err, service.ErrLoomexInviteInvalidConfig) {
+			response.BadRequest(c, err.Error())
+			return
+		}
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, updated)
+}
+
 // ListFeedbacks lists all users' feedbacks with filters.
 // GET /api/v1/admin/feedbacks
 func (h *LoomexAgentHandler) ListFeedbacks(c *gin.Context) {

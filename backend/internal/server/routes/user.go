@@ -21,6 +21,9 @@ func RegisterUserRoutes(
 	// WebSocket endpoint for PC × Mobile Loomex Agent real-time sync.
 	// Browser WebSocket API cannot set Authorization header directly, so bridge ?token=... into Bearer before jwtAuth.
 	if h.LoomexAgent != nil {
+		// Public endpoint returning cached latest Loomex Agent GitHub release & per-platform download URLs.
+		v1.GET("/agent/latest-release", h.LoomexAgent.GetLatestRelease)
+
 		wsGroup := v1.Group("/agent")
 		wsGroup.Use(func(c *gin.Context) {
 			if c.GetHeader("Authorization") == "" {

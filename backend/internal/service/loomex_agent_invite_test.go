@@ -139,3 +139,81 @@ func TestActivateInviteRewardValidatesSessionDeviceAndHash(t *testing.T) {
 	require.Equal(t, DefaultLoomexAgentInviteInviterMinUsage, repo.lastInput.InviterMinUsage)
 	require.Equal(t, DefaultLoomexAgentInviteInviteeMinRequests, repo.lastInput.InviteeMinRequests)
 }
+
+func TestUpdateInviteConfigControlsSwitchAndAmount(t *testing.T) {
+	repo := &stubInviteAgentRepo{}
+	svc := NewLoomexAgentService(repo, nil, nil)
+	ctx := context.Background()
+
+	hw := strings.Repeat("c3", 32)
+	reg, err := svc.RegisterSession(ctx, 303, LoomexAgentRegisterRequest{
+		DeviceID:     "dev-invite-002",
+		DeviceName:   "Mac Studio",
+		OS:           "macos",
+		Arch:         "aarch64",
+		AppVersion:   "0.1.38",
+		HardwareHash: hw,
+	}, "198.51.100.88")
+	require.NoError(t, err)
+
+	// Invalid reward amount rejected
+	_, err = svc.UpdateInviteConfig(ctx, LoomexAgentInviteConfig{
+		Enabled:            true,
+		RewardAmount:       0,
+		DailyCap:           3,
+		InviterMinUsage:    1,
+		InviteeMinRequests: 1,
+	})
+	require.ErrorIs(t, err, ErrLoomexInviteInvalidConfig)
+
+	// Update custom amount and disable campaign
+	updated, err := svc.UpdateInviteConfig(ctx, LoomexAgentInviteConfig{
+		Enabled:            false,
+		RewardAmount:       5.5,
+		DailyCap:           5,
+		InviterMinUsage:    2.5,
+		InviteeMinRequests: 2,
+	})
+	require.NoError(t, err)
+	require.False(t, updated.Enabled)
+	require.InDelta(t, 5.5, updated.RewardAmount, 1e-9)
+	require.Equal(t, 5, updated.DailyCap)
+
+	summary, err := svc.GetInviteSummary(ctx, 303)
+	require.NoError(t, err)
+	require.False(t, summary.Enabled)
+	require.InDelta(t, 5.5, summary.RewardAmount, 1e-9)
+	require.Equal(t, 5, summary.DailyCap)
+
+	disabledRes, err := svc.ActivateInviteReward(ctx, 303, LoomexAgentInviteActivateRequest{
+		SessionToken: reg.SessionToken,
+		DeviceID:     "dev-invite-002",
+		HardwareHash: hw,
+	}, "198.51.100.88")
+	require.NoError(t, err)
+	require.Equal(t, "disabled", disabledRes.Status)
+	require.False(t, disabledRes.WelfareCredited)
+
+	// Re-enable campaign and verify custom reward amount & thresholds take effect
+	_, err = svc.UpdateInviteConfig(ctx, LoomexAgentInviteConfig{
+		Enabled:            true,
+		RewardAmount:       5.5,
+		DailyCap:           5,
+		InviterMinUsage:    2.5,
+		InviteeMinRequests: 2,
+	})
+	require.NoError(t, err)
+
+	grantedRes, err := svc.ActivateInviteReward(ctx, 303, LoomexAgentInviteActivateRequest{
+		SessionToken: reg.SessionToken,
+		DeviceID:     "dev-invite-002",
+		HardwareHash: hw,
+	}, "198.51.100.88")
+	require.NoError(t, err)
+	require.Equal(t, LoomexAgentInviteStatusGranted, grantedRes.Status)
+	require.InDelta(t, 5.5, grantedRes.RewardAmount, 1e-9)
+	require.Equal(t, 5, grantedRes.DailyCap)
+	require.NotNil(t, repo.lastInput)
+	require.InDelta(t, 2.5, repo.lastInput.InviterMinUsage, 1e-9)
+	require.Equal(t, 2, repo.lastInput.InviteeMinRequests)
+}
