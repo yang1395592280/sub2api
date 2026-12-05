@@ -373,7 +373,7 @@
       </template>
 
       <!-- Tab 3: User Feedbacks -->
-      <template v-else>
+      <template v-else-if="activeTab === 'feedback'">
         <section class="card space-y-4 p-5">
           <div class="flex flex-wrap items-center gap-3">
             <select v-model="feedbackFilter.status" class="input w-36" @change="loadFeedbacks(1)">
@@ -487,7 +487,7 @@
       </template>
 
       <!-- Tab 4: Community Plugin Marketplace Moderation -->
-      <template v-if="activeTab === 'plugins'">
+      <template v-else-if="activeTab === 'plugins'">
         <section class="card space-y-4 p-5">
           <div class="flex flex-wrap items-center justify-between gap-3">
             <div>
