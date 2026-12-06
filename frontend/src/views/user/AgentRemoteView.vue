@@ -741,9 +741,17 @@
                 </details>
 
                 <div
-                  class="whitespace-pre-wrap break-words rounded-2xl rounded-tl-sm border border-gray-200 bg-white px-4 py-3 text-xs leading-relaxed text-gray-800 shadow-xs dark:border-dark-600 dark:bg-dark-800 dark:text-gray-100"
+                  class="break-words rounded-2xl rounded-tl-sm border border-gray-200 bg-white px-4 py-3 text-xs leading-relaxed text-gray-800 shadow-xs dark:border-dark-600 dark:bg-dark-800 dark:text-gray-100"
                 >
-                  <span v-if="turn.content">{{ turn.content }}</span>
+                  <RemoteMarkdownMessage
+                    v-if="turn.content"
+                    :content="turn.content"
+                    :preview-assets="turn.preview_assets"
+                    :device-online="activeDevice.online"
+                    :workspace-dir="activeSession?.workspace_dir || selectedProjectObj?.path"
+                    @fetch-asset="handleFetchPreviewAsset"
+                    @open-lightbox="openLightbox"
+                  />
                   <span v-else-if="turn.status === 'streaming'" class="inline-flex items-center gap-2 text-primary-600 dark:text-primary-400">
                     <span class="h-2 w-2 animate-ping rounded-full bg-primary-500" />
                     <span>电脑端正在思考与执行中…</span>
@@ -755,7 +763,70 @@
           </div>
 
           <!-- Remote Composer -->
-          <form class="border-t border-gray-100 bg-white p-3 dark:border-dark-700 dark:bg-dark-800" @submit.prevent="sendPrompt">
+          <form class="space-y-2 border-t border-gray-100 bg-white p-3 dark:border-dark-700 dark:bg-dark-800" @submit.prevent="sendPrompt">
+            <!-- Remote Group / Model / Thinking Bar -->
+            <div
+              v-if="(activeDevice.available_groups?.length || 0) > 0 || (activeDevice.available_models?.length || 0) > 0"
+              class="flex flex-wrap items-center gap-1.5 text-[11px]"
+            >
+              <select
+                v-if="(activeDevice.available_groups?.length || 0) > 0"
+                :value="activeDevice.active_group_id || ''"
+                :disabled="!activeDevice.online || switchingModel"
+                aria-label="选择分组"
+                class="input max-w-[175px] truncate py-1 pr-6 text-[11px]"
+                @change="handleSelectGroup(($event.target as HTMLSelectElement).value)"
+              >
+                <option value="" disabled>选择分组</option>
+                <option
+                  v-for="g in activeDevice.available_groups"
+                  :key="g.id"
+                  :value="g.id"
+                >
+                  {{ g.name }}{{ g.rate_multiplier ? ` (${g.rate_multiplier}x)` : '' }}
+                </option>
+              </select>
+
+              <select
+                v-if="(activeDevice.available_models?.length || 0) > 0"
+                :value="activeDevice.active_model_id || ''"
+                :disabled="!activeDevice.online || switchingModel"
+                aria-label="选择模型"
+                class="input max-w-[215px] truncate py-1 pr-6 font-mono text-[11px]"
+                @change="handleSelectModel(($event.target as HTMLSelectElement).value)"
+              >
+                <option value="" disabled>选择模型</option>
+                <option
+                  v-for="m in activeDevice.available_models"
+                  :key="m"
+                  :value="m"
+                >
+                  {{ m }}
+                </option>
+              </select>
+
+              <select
+                v-if="(activeDevice.available_thinking_levels?.length || 0) > 0"
+                :value="activeDevice.active_thinking_level || ''"
+                :disabled="!activeDevice.online || switchingModel"
+                aria-label="思考等级"
+                class="input max-w-[115px] py-1 pr-6 text-[11px]"
+                @change="handleSelectThinking(($event.target as HTMLSelectElement).value)"
+              >
+                <option
+                  v-for="lv in activeDevice.available_thinking_levels"
+                  :key="lv"
+                  :value="lv"
+                >
+                  思考: {{ lv }}
+                </option>
+              </select>
+
+              <span v-if="switchingModel" class="text-[10.5px] text-primary-500">
+                切换中…
+              </span>
+            </div>
+
             <div class="flex items-end gap-2">
               <textarea
                 v-model="promptText"
@@ -791,12 +862,49 @@
         </section>
       </div>
     </div>
+
+    <!-- Image Preview Lightbox -->
+    <div
+      v-if="lightboxItem"
+      class="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
+      @click.self="lightboxItem = null"
+    >
+      <div class="relative flex max-h-[90vh] max-w-[92vw] flex-col overflow-hidden rounded-2xl border border-white/15 bg-dark-900 shadow-2xl">
+        <div class="flex items-center justify-between gap-3 border-b border-white/10 px-4 py-2.5 text-xs text-white">
+          <span class="truncate font-mono">{{ lightboxItem.filename }}</span>
+          <div class="flex items-center gap-2">
+            <a
+              :href="lightboxItem.url"
+              :download="lightboxItem.filename"
+              class="rounded-lg bg-white/10 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-white/20"
+            >
+              下载原图
+            </a>
+            <button
+              type="button"
+              class="rounded-lg bg-white/10 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-white/20"
+              @click="lightboxItem = null"
+            >
+              关闭
+            </button>
+          </div>
+        </div>
+        <div class="flex items-center justify-center overflow-auto bg-black/40 p-3">
+          <img
+            :src="lightboxItem.url"
+            :alt="lightboxItem.filename"
+            class="max-h-[78vh] max-w-[88vw] rounded-lg object-contain"
+          />
+        </div>
+      </div>
+    </div>
   </AppLayout>
 </template>
 
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import AppLayout from '@/components/layout/AppLayout.vue'
+import RemoteMarkdownMessage from '@/components/agent/RemoteMarkdownMessage.vue'
 import {
   agentRemoteAPI,
   type RemoteDeviceSnapshot,
@@ -821,9 +929,11 @@ const errorMsg = ref('')
 const promptText = ref('')
 const promptMode = ref<'queue' | 'steer'>('queue')
 const sendingCmd = ref(false)
+const switchingModel = ref(false)
 const runningTaskId = ref<string | null>(null)
 const resolvingId = ref<string | null>(null)
 const approvalInputs = reactive<Record<string, string>>({})
+const lightboxItem = ref<{ url: string; filename: string; mimeType?: string } | null>(null)
 
 let ws: WebSocket | null = null
 let reconnectTimer: number | null = null
@@ -1164,6 +1274,84 @@ function handleComposerKeydown(e: KeyboardEvent) {
   if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
     e.preventDefault()
     void sendPrompt()
+  }
+}
+
+function openLightbox(payload: { url: string; filename: string; mimeType?: string }) {
+  lightboxItem.value = payload
+}
+
+async function handleSelectGroup(rawVal: string) {
+  const groupId = Number(rawVal)
+  if (!activeDevice.value || !activeDevice.value.online || !groupId) return
+  switchingModel.value = true
+  errorMsg.value = ''
+  try {
+    await agentRemoteAPI.dispatchCommand({
+      device_id: activeDevice.value.device_id,
+      session_id: activeSession.value?.session_id,
+      type: 'select_model',
+      group_id: groupId,
+    })
+    flashNotice('已通知电脑端切换分组，模型列表将自动刷新')
+  } catch (err: any) {
+    errorMsg.value = err?.response?.data?.message || err?.message || '切换分组失败'
+  } finally {
+    switchingModel.value = false
+  }
+}
+
+async function handleSelectModel(modelId: string) {
+  if (!activeDevice.value || !activeDevice.value.online || !modelId) return
+  switchingModel.value = true
+  errorMsg.value = ''
+  try {
+    await agentRemoteAPI.dispatchCommand({
+      device_id: activeDevice.value.device_id,
+      session_id: activeSession.value?.session_id,
+      type: 'select_model',
+      model_id: modelId,
+    })
+    flashNotice(`已切换模型：${modelId}`)
+  } catch (err: any) {
+    errorMsg.value = err?.response?.data?.message || err?.message || '切换模型失败'
+  } finally {
+    switchingModel.value = false
+  }
+}
+
+async function handleSelectThinking(level: string) {
+  if (!activeDevice.value || !activeDevice.value.online || !level) return
+  switchingModel.value = true
+  errorMsg.value = ''
+  try {
+    await agentRemoteAPI.dispatchCommand({
+      device_id: activeDevice.value.device_id,
+      session_id: activeSession.value?.session_id,
+      type: 'select_model',
+      thinking_level: level,
+    })
+    flashNotice(`已切换思考等级：${level}`)
+  } catch (err: any) {
+    errorMsg.value = err?.response?.data?.message || err?.message || '切换思考等级失败'
+  } finally {
+    switchingModel.value = false
+  }
+}
+
+async function handleFetchPreviewAsset(payload: { path: string; workspaceDir?: string }) {
+  if (!activeDevice.value || !activeDevice.value.online || !payload.path) return
+  try {
+    await agentRemoteAPI.dispatchCommand({
+      device_id: activeDevice.value.device_id,
+      session_id: activeSession.value?.session_id,
+      workspace_dir: payload.workspaceDir,
+      type: 'fetch_preview_asset',
+      path: payload.path,
+    })
+    flashNotice('已向电脑端请求预览图，上传完成后将自动显示')
+  } catch (err: any) {
+    errorMsg.value = err?.response?.data?.message || err?.message || '拉取预览图失败'
   }
 }
 

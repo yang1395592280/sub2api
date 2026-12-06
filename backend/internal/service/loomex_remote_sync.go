@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,9 +16,12 @@ const (
 	redisKeyRemoteSnapshotPrefix   = "loomex:agent:sync:snap:"
 	redisKeyRemoteCmdQueuePrefix   = "loomex:agent:sync:cmds:"
 	redisKeyRemoteUILockPrefix     = "loomex:agent:sync:ui_lock:"
+	redisKeyRemoteAssetPrefix      = "loomex:agent:sync:asset:"
 	remoteSnapshotTTL              = 5 * time.Minute
 	remoteCmdQueueTTL              = 2 * time.Minute
 	remoteUILockTTL                = 10 * time.Minute
+	remotePreviewAssetTTL          = 2 * time.Hour
+	remoteMaxPreviewAssetBytes     = 3 * 1024 * 1024
 	remoteMaxSessionsPerSnapshot   = 50
 	remoteMaxProjectsPerSnapshot   = 50
 	remoteMaxTasksPerSnapshot      = 80
@@ -28,7 +32,23 @@ const (
 var (
 	ErrRemoteApprovalAlreadyResolved = errors.New("该请求已在其他设备处理完成")
 	ErrRemoteCommandInvalid          = errors.New("无效的远程控制指令")
+	ErrRemoteAssetNotFound           = errors.New("远程预览图片不存在或已过期")
+	ErrRemoteAssetInvalid            = errors.New("远程预览图片格式或大小不符合要求")
 )
+
+type RemotePreviewAsset struct {
+	RawPath  string `json:"raw_path,omitempty"`
+	AssetID  string `json:"asset_id"`
+	Filename string `json:"filename,omitempty"`
+	MimeType string `json:"mime_type,omitempty"`
+}
+
+type RemoteGroupOption struct {
+	ID             int64   `json:"id"`
+	Name           string  `json:"name"`
+	Platform       string  `json:"platform,omitempty"`
+	RateMultiplier float64 `json:"rate_multiplier,omitempty"`
+}
 
 type RemoteTurnProcessItem struct {
 	Kind   string `json:"kind"`
@@ -38,13 +58,14 @@ type RemoteTurnProcessItem struct {
 }
 
 type RemoteTurnSummary struct {
-	ID           string                  `json:"id"`
-	Role         string                  `json:"role"`
-	Content      string                  `json:"content"`
-	Status       string                  `json:"status,omitempty"`
-	Error        string                  `json:"error,omitempty"`
-	CreatedAt    int64                   `json:"created_at"`
-	ProcessItems []RemoteTurnProcessItem `json:"process_items,omitempty"`
+	ID            string                  `json:"id"`
+	Role          string                  `json:"role"`
+	Content       string                  `json:"content"`
+	Status        string                  `json:"status,omitempty"`
+	Error         string                  `json:"error,omitempty"`
+	CreatedAt     int64                   `json:"created_at"`
+	ProcessItems  []RemoteTurnProcessItem `json:"process_items,omitempty"`
+	PreviewAssets []RemotePreviewAsset    `json:"preview_assets,omitempty"`
 }
 
 type RemoteSessionSnapshot struct {
@@ -97,35 +118,56 @@ type RemoteTaskSnapshot struct {
 }
 
 type RemoteDeviceSnapshot struct {
-	DeviceID            string                  `json:"device_id"`
-	DeviceName          string                  `json:"device_name,omitempty"`
-	OS                  string                  `json:"os,omitempty"`
-	Arch                string                  `json:"arch,omitempty"`
-	AppVersion          string                  `json:"app_version,omitempty"`
-	Online              bool                    `json:"online"`
-	UpdatedAt           int64                   `json:"updated_at"`
-	ActiveSessionID     string                  `json:"active_session_id,omitempty"`
-	DefaultWorkspaceDir string                  `json:"default_workspace_dir,omitempty"`
-	Projects            []RemoteProjectSnapshot `json:"projects"`
-	Tasks               []RemoteTaskSnapshot    `json:"tasks"`
-	Sessions            []RemoteSessionSnapshot `json:"sessions"`
-	PendingApprovals    []RemotePendingApproval `json:"pending_approvals"`
+	DeviceID                string                  `json:"device_id"`
+	DeviceName              string                  `json:"device_name,omitempty"`
+	OS                      string                  `json:"os,omitempty"`
+	Arch                    string                  `json:"arch,omitempty"`
+	AppVersion              string                  `json:"app_version,omitempty"`
+	Online                  bool                    `json:"online"`
+	UpdatedAt               int64                   `json:"updated_at"`
+	ActiveSessionID         string                  `json:"active_session_id,omitempty"`
+	DefaultWorkspaceDir     string                  `json:"default_workspace_dir,omitempty"`
+	ActiveGroupID           int64                   `json:"active_group_id,omitempty"`
+	ActiveGroupName         string                  `json:"active_group_name,omitempty"`
+	ActiveModelID           string                  `json:"active_model_id,omitempty"`
+	ActiveThinkingLevel     string                  `json:"active_thinking_level,omitempty"`
+	AvailableGroups         []RemoteGroupOption     `json:"available_groups,omitempty"`
+	AvailableModels         []string                `json:"available_models,omitempty"`
+	AvailableThinkingLevels []string                `json:"available_thinking_levels,omitempty"`
+	Projects                []RemoteProjectSnapshot `json:"projects"`
+	Tasks                   []RemoteTaskSnapshot    `json:"tasks"`
+	Sessions                []RemoteSessionSnapshot `json:"sessions"`
+	PendingApprovals        []RemotePendingApproval `json:"pending_approvals"`
 }
 
 type RemoteCommand struct {
-	ID           string `json:"id"`
-	DeviceID     string `json:"device_id"`
-	SessionID    string `json:"session_id,omitempty"`
-	WorkspaceDir string `json:"workspace_dir,omitempty"`
-	TaskID       string `json:"task_id,omitempty"`
-	Type         string `json:"type"` // "prompt" | "abort" | "resolve_ui" | "new_session" | "run_task"
-	Text         string `json:"text,omitempty"`
-	Mode         string `json:"mode,omitempty"` // "queue" | "steer"
-	RequestID    string `json:"request_id,omitempty"`
-	Confirmed    *bool  `json:"confirmed,omitempty"`
-	Value        string `json:"value,omitempty"`
-	Cancelled    bool   `json:"cancelled,omitempty"`
-	CreatedAt    int64  `json:"created_at"`
+	ID            string `json:"id"`
+	DeviceID      string `json:"device_id"`
+	SessionID     string `json:"session_id,omitempty"`
+	WorkspaceDir  string `json:"workspace_dir,omitempty"`
+	TaskID        string `json:"task_id,omitempty"`
+	Type          string `json:"type"` // "prompt" | "abort" | "resolve_ui" | "new_session" | "run_task" | "select_model" | "fetch_preview_asset"
+	Text          string `json:"text,omitempty"`
+	Mode          string `json:"mode,omitempty"` // "queue" | "steer"
+	RequestID     string `json:"request_id,omitempty"`
+	Confirmed     *bool  `json:"confirmed,omitempty"`
+	Value         string `json:"value,omitempty"`
+	Cancelled     bool   `json:"cancelled,omitempty"`
+	GroupID       int64  `json:"group_id,omitempty"`
+	ModelID       string `json:"model_id,omitempty"`
+	ThinkingLevel string `json:"thinking_level,omitempty"`
+	Path          string `json:"path,omitempty"`
+	CreatedAt     int64  `json:"created_at"`
+}
+
+type StoredRemotePreviewAsset struct {
+	AssetID    string    `json:"asset_id"`
+	DeviceID   string    `json:"device_id,omitempty"`
+	Filename   string    `json:"filename"`
+	MimeType   string    `json:"mime_type"`
+	DataBase64 string    `json:"data_base64"`
+	SizeBytes  int       `json:"size_bytes"`
+	ExpiresAt  time.Time `json:"expires_at"`
 }
 
 type RemoteWSClient struct {
@@ -139,9 +181,10 @@ type RemoteWSClient struct {
 type loomexRemoteSyncState struct {
 	mu           sync.RWMutex
 	clients      map[int64]map[string]*RemoteWSClient
-	memSnapshots map[string]RemoteDeviceSnapshot // key: userID:deviceID
-	memCommands  map[string][]RemoteCommand      // key: userID:deviceID
-	memUILocks   map[string]uiLockEntry          // key: userID:deviceID:requestID
+	memSnapshots map[string]RemoteDeviceSnapshot     // key: userID:deviceID
+	memCommands  map[string][]RemoteCommand          // key: userID:deviceID
+	memUILocks   map[string]uiLockEntry              // key: userID:deviceID:requestID
+	memAssets    map[string]StoredRemotePreviewAsset // key: userID:assetID
 }
 
 type uiLockEntry struct {
@@ -156,6 +199,7 @@ func (s *LoomexAgentService) remote() *loomexRemoteSyncState {
 			memSnapshots: make(map[string]RemoteDeviceSnapshot),
 			memCommands:  make(map[string][]RemoteCommand),
 			memUILocks:   make(map[string]uiLockEntry),
+			memAssets:    make(map[string]StoredRemotePreviewAsset),
 		}
 	})
 	return s.remoteHub
@@ -401,6 +445,13 @@ func (s *LoomexAgentService) ListRemoteDevices(ctx context.Context, userID int64
 		if snap, ok := s.loadRemoteSnapshot(ctx, userID, dev.DeviceID); ok {
 			normalized := sanitizeSnapshot(*snap)
 			entry.DefaultWorkspaceDir = normalized.DefaultWorkspaceDir
+			entry.ActiveGroupID = normalized.ActiveGroupID
+			entry.ActiveGroupName = normalized.ActiveGroupName
+			entry.ActiveModelID = normalized.ActiveModelID
+			entry.ActiveThinkingLevel = normalized.ActiveThinkingLevel
+			entry.AvailableGroups = normalized.AvailableGroups
+			entry.AvailableModels = normalized.AvailableModels
+			entry.AvailableThinkingLevels = normalized.AvailableThinkingLevels
 			entry.Projects = normalized.Projects
 			entry.Tasks = normalized.Tasks
 			entry.Sessions = normalized.Sessions
@@ -568,6 +619,18 @@ func (s *LoomexAgentService) DispatchRemoteCommand(ctx context.Context, userID i
 		if cmd.TaskID == "" {
 			return nil, fmt.Errorf("%w: task_id is required", ErrRemoteCommandInvalid)
 		}
+	case "select_model":
+		cmd.ModelID = strings.TrimSpace(cmd.ModelID)
+		cmd.ThinkingLevel = strings.TrimSpace(cmd.ThinkingLevel)
+		if cmd.GroupID <= 0 && cmd.ModelID == "" && cmd.ThinkingLevel == "" {
+			return nil, fmt.Errorf("%w: group_id, model_id or thinking_level is required", ErrRemoteCommandInvalid)
+		}
+	case "fetch_preview_asset":
+		cmd.Path = strings.TrimSpace(cmd.Path)
+		cmd.WorkspaceDir = strings.TrimSpace(cmd.WorkspaceDir)
+		if cmd.Path == "" {
+			return nil, fmt.Errorf("%w: path is required", ErrRemoteCommandInvalid)
+		}
 	case "resolve_ui":
 		cmd.RequestID = strings.TrimSpace(cmd.RequestID)
 		if cmd.RequestID == "" {
@@ -655,4 +718,118 @@ func (s *LoomexAgentService) PollRemoteCommands(ctx context.Context, userID int6
 		return []RemoteCommand{}, nil
 	}
 	return items, nil
+}
+
+func isAllowedRemoteAssetMime(mime string) bool {
+	switch strings.ToLower(strings.TrimSpace(mime)) {
+	case "image/png", "image/jpeg", "image/webp", "image/gif", "image/svg+xml":
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *LoomexAgentService) StoreRemotePreviewAsset(
+	ctx context.Context,
+	userID int64,
+	deviceID, filename, mimeType, dataBase64 string,
+) (*StoredRemotePreviewAsset, error) {
+	if userID <= 0 {
+		return nil, ErrRemoteAssetInvalid
+	}
+	cleanMime := strings.ToLower(strings.TrimSpace(mimeType))
+	if !isAllowedRemoteAssetMime(cleanMime) {
+		return nil, fmt.Errorf("%w: unsupported mime type", ErrRemoteAssetInvalid)
+	}
+	trimmedB64 := strings.TrimSpace(dataBase64)
+	if trimmedB64 == "" {
+		return nil, fmt.Errorf("%w: empty payload", ErrRemoteAssetInvalid)
+	}
+	decoded, err := base64.StdEncoding.DecodeString(trimmedB64)
+	if err != nil || len(decoded) == 0 || len(decoded) > remoteMaxPreviewAssetBytes {
+		return nil, fmt.Errorf("%w: invalid base64 or exceeds 3MB limit", ErrRemoteAssetInvalid)
+	}
+	cleanName := strings.TrimSpace(filename)
+	if cleanName == "" {
+		cleanName = "preview.png"
+	}
+	if len(cleanName) > 180 {
+		cleanName = cleanName[:180]
+	}
+	assetHex, _ := randomHexBytes(16)
+	assetID := "ast_" + assetHex
+	entry := StoredRemotePreviewAsset{
+		AssetID:    assetID,
+		DeviceID:   strings.TrimSpace(deviceID),
+		Filename:   cleanName,
+		MimeType:   cleanMime,
+		DataBase64: trimmedB64,
+		SizeBytes:  len(decoded),
+		ExpiresAt:  time.Now().Add(remotePreviewAssetTTL),
+	}
+
+	key := fmt.Sprintf("%d:%s", userID, assetID)
+	if s.redis != nil {
+		if raw, err := json.Marshal(entry); err == nil {
+			if err := s.redis.Set(ctx, redisKeyRemoteAssetPrefix+key, raw, remotePreviewAssetTTL).Err(); err != nil {
+				return nil, err
+			}
+		}
+	} else {
+		hub := s.remote()
+		hub.mu.Lock()
+		now := time.Now()
+		for k, v := range hub.memAssets {
+			if v.ExpiresAt.Before(now) {
+				delete(hub.memAssets, k)
+			}
+		}
+		if len(hub.memAssets) >= 120 {
+			for k := range hub.memAssets {
+				delete(hub.memAssets, k)
+				if len(hub.memAssets) < 100 {
+					break
+				}
+			}
+		}
+		hub.memAssets[key] = entry
+		hub.mu.Unlock()
+	}
+	return &entry, nil
+}
+
+func (s *LoomexAgentService) GetRemotePreviewAsset(
+	ctx context.Context,
+	userID int64,
+	assetID string,
+) ([]byte, *StoredRemotePreviewAsset, error) {
+	cleanID := strings.TrimSpace(assetID)
+	if userID <= 0 || cleanID == "" {
+		return nil, nil, ErrRemoteAssetNotFound
+	}
+	key := fmt.Sprintf("%d:%s", userID, cleanID)
+	var entry StoredRemotePreviewAsset
+	if s.redis != nil {
+		raw, err := s.redis.Get(ctx, redisKeyRemoteAssetPrefix+key).Bytes()
+		if err != nil {
+			return nil, nil, ErrRemoteAssetNotFound
+		}
+		if err := json.Unmarshal(raw, &entry); err != nil {
+			return nil, nil, ErrRemoteAssetNotFound
+		}
+	} else {
+		hub := s.remote()
+		hub.mu.RLock()
+		found, ok := hub.memAssets[key]
+		hub.mu.RUnlock()
+		if !ok || found.ExpiresAt.Before(time.Now()) {
+			return nil, nil, ErrRemoteAssetNotFound
+		}
+		entry = found
+	}
+	decoded, err := base64.StdEncoding.DecodeString(entry.DataBase64)
+	if err != nil {
+		return nil, nil, ErrRemoteAssetNotFound
+	}
+	return decoded, &entry, nil
 }

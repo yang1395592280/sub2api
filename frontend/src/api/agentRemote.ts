@@ -7,6 +7,20 @@ export interface RemoteTurnProcessItem {
   status?: string
 }
 
+export interface RemotePreviewAsset {
+  raw_path?: string
+  asset_id: string
+  filename?: string
+  mime_type?: string
+}
+
+export interface RemoteGroupOption {
+  id: number
+  name: string
+  platform?: string
+  rate_multiplier?: number
+}
+
 export interface RemoteTurnSummary {
   id: string
   role: 'user' | 'assistant' | string
@@ -15,6 +29,7 @@ export interface RemoteTurnSummary {
   error?: string
   created_at: number
   process_items?: RemoteTurnProcessItem[]
+  preview_assets?: RemotePreviewAsset[]
 }
 
 export interface RemoteSessionSnapshot {
@@ -76,6 +91,13 @@ export interface RemoteDeviceSnapshot {
   updated_at: number
   active_session_id?: string
   default_workspace_dir?: string
+  active_group_id?: number
+  active_group_name?: string
+  active_model_id?: string
+  active_thinking_level?: string
+  available_groups?: RemoteGroupOption[]
+  available_models?: string[]
+  available_thinking_levels?: string[]
   projects: RemoteProjectSnapshot[]
   tasks: RemoteTaskSnapshot[]
   sessions: RemoteSessionSnapshot[]
@@ -87,13 +109,24 @@ export interface RemoteCommandPayload {
   session_id?: string
   workspace_dir?: string
   task_id?: string
-  type: 'prompt' | 'abort' | 'resolve_ui' | 'new_session' | 'run_task'
+  type:
+    | 'prompt'
+    | 'abort'
+    | 'resolve_ui'
+    | 'new_session'
+    | 'run_task'
+    | 'select_model'
+    | 'fetch_preview_asset'
   text?: string
   mode?: 'queue' | 'steer'
   request_id?: string
   confirmed?: boolean
   value?: string
   cancelled?: boolean
+  group_id?: number
+  model_id?: string
+  thinking_level?: string
+  path?: string
 }
 
 export const agentRemoteAPI = {
@@ -103,6 +136,13 @@ export const agentRemoteAPI = {
   },
   async dispatchCommand(payload: RemoteCommandPayload) {
     return (await apiClient.post('/agent/sync/commands', payload)).data
+  },
+  async fetchPreviewAssetBlob(assetId: string): Promise<Blob> {
+    const res = await apiClient.get<Blob>(
+      `/agent/sync/assets/${encodeURIComponent(assetId)}`,
+      { responseType: 'blob' }
+    )
+    return res.data
   },
   async renameDevice(deviceId: string, deviceName: string) {
     return (await apiClient.patch(`/agent/devices/${encodeURIComponent(deviceId)}`, { device_name: deviceName })).data

@@ -345,6 +345,70 @@ func (h *LoomexAgentHandler) SyncNotifyUIResolved(c *gin.Context) {
 	response.Success(c, gin.H{"claimed": claimed})
 }
 
+func (h *LoomexAgentHandler) SyncUploadPreviewAsset(c *gin.Context) {
+	subject, ok := middleware.GetAuthSubjectFromContext(c)
+	if !ok {
+		response.Unauthorized(c, "User not authenticated")
+		return
+	}
+	var req struct {
+		DeviceID   string `json:"device_id"`
+		Filename   string `json:"filename"`
+		MimeType   string `json:"mime_type"`
+		DataBase64 string `json:"data_base64"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "Invalid preview asset payload")
+		return
+	}
+	stored, err := h.agentService.StoreRemotePreviewAsset(
+		c.Request.Context(),
+		subject.UserID,
+		req.DeviceID,
+		req.Filename,
+		req.MimeType,
+		req.DataBase64,
+	)
+	if err != nil {
+		if errors.Is(err, service.ErrRemoteAssetInvalid) {
+			response.BadRequest(c, err.Error())
+			return
+		}
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, gin.H{
+		"asset_id":   stored.AssetID,
+		"filename":   stored.Filename,
+		"mime_type":  stored.MimeType,
+		"size_bytes": stored.SizeBytes,
+	})
+}
+
+func (h *LoomexAgentHandler) SyncGetPreviewAsset(c *gin.Context) {
+	subject, ok := middleware.GetAuthSubjectFromContext(c)
+	if !ok {
+		response.Unauthorized(c, "User not authenticated")
+		return
+	}
+	assetID := strings.TrimSpace(c.Param("asset_id"))
+	data, meta, err := h.agentService.GetRemotePreviewAsset(c.Request.Context(), subject.UserID, assetID)
+	if err != nil {
+		if errors.Is(err, service.ErrRemoteAssetNotFound) {
+			response.NotFound(c, err.Error())
+			return
+		}
+		response.ErrorFrom(c, err)
+		return
+	}
+	c.Header("X-Content-Type-Options", "nosniff")
+	c.Header("Cache-Control", "private, max-age=3600")
+	if meta.MimeType == "image/svg+xml" {
+		c.Header("Content-Security-Policy", "sandbox")
+	}
+	c.Data(http.StatusOK, meta.MimeType, data)
+}
+
 func (h *LoomexAgentHandler) SyncWebSocket(c *gin.Context) {
 	subject, ok := middleware.GetAuthSubjectFromContext(c)
 	if !ok {

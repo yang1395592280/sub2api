@@ -70,6 +70,8 @@ func RegisterUserRoutes(
 					agent.POST("/sync/commands", h.LoomexAgent.SyncDispatchCommand)
 					agent.GET("/sync/commands/poll", h.LoomexAgent.SyncPollCommands)
 					agent.POST("/sync/ui-resolved", h.LoomexAgent.SyncNotifyUIResolved)
+					agent.POST("/sync/assets", h.LoomexAgent.SyncUploadPreviewAsset)
+					agent.GET("/sync/assets/:asset_id", h.LoomexAgent.SyncGetPreviewAsset)
 					agent.GET("/invite/summary", h.LoomexAgent.GetInviteSummary)
 					agent.POST("/invite/activate", panelRateLimiter.Heavy(), h.LoomexAgent.ActivateInviteReward)
 					agent.GET("/plugins/public", h.LoomexAgent.ListPublicCommunityPlugins)
