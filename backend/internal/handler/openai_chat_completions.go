@@ -270,6 +270,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 		if autoGroupMode {
 			channelMapping, _ = h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKeyForRequest.GroupID, reqModel)
 			if err := h.billingCacheService.CheckBillingEligibility(c.Request.Context(), apiKeyForRequest.User, apiKeyForRequest, apiKeyForRequest.Group, subscription, service.QuotaPlatform(c.Request.Context(), apiKeyForRequest)); err != nil {
+				releaseSelectedAccountSlot(selection)
 				reqLog.Info("openai_chat_completions.billing_eligibility_check_failed", zap.Error(err))
 				status, code, message, retryAfter := billingErrorDetails(err)
 				if retryAfter > 0 {
@@ -292,7 +293,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 		// 放在槽位获取前，deny/over-limit 可直接终止而不占槽。
 		poolPolicyBody := body
 		if cappedBody, changed, err := applyCompositePoolReasoningEffortPolicyForSelectedAccount(c, apiKey, account, body); err != nil {
-			releaseCompositePoolSelection(selection)
+			releaseSelectedAccountSlot(selection)
 			respondOpenAIReasoningEffortPolicyError(c, err, func(cc *gin.Context, status int, code, message string) {
 				h.handleStreamingAwareError(cc, status, code, message, streamStarted)
 			})
@@ -315,7 +316,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 				c.Request.Context(), h.billingCacheService, h.gatewayService, apiKey, subscription, account, reqModel, false)
 			isPoolAttempt = true
 			if attemptPolicy.Failure.denied() {
-				releaseCompositePoolSelection(selection)
+				releaseSelectedAccountSlot(selection)
 				// streaming-aware writer：并发排队心跳可能已开始流，终止时不能拼 JSON。
 				streamAwareWrite := func(cc *gin.Context, status int, code, message string) {
 					h.handleStreamingAwareError(cc, status, code, message, streamStarted)

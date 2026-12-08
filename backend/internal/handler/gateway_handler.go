@@ -789,7 +789,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				bindOpenAIReasoningEffortPolicyForMessagesRequest(c, schedAPIKey, body)
 				if !schedAPIKey.Group.AllowMessagesDispatch {
 					if !isPoolRequest && account.Platform == service.PlatformOpenAI {
-						releaseCompositePoolSelection(selection)
+						releaseSelectedAccountSlot(selection)
 						h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionKey)
 						h.handleStreamingAwareError(c, http.StatusForbidden, "permission_error", "This group does not allow /v1/messages dispatch", streamStarted)
 						return
@@ -802,7 +802,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			if switchedGroup && !isPoolRequest {
 				if nextQuotaPlatform := service.QuotaPlatform(nextCtx, currentAPIKey); nextQuotaPlatform != "" && nextQuotaPlatform != prevQuotaPlatform {
 					if quotaErr := compositePoolAttemptQuotaError(h.billingCacheService, nextCtx, currentAPIKey, currentSubscription, nextQuotaPlatform); quotaErr != nil {
-						releaseCompositePoolSelection(selection)
+						releaseSelectedAccountSlot(selection)
 						h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionKey)
 						respondCompositePoolAttemptPolicyFailure(c, compositePoolAttemptPolicyFailure{QuotaErr: quotaErr}, func(cc *gin.Context, status int, code, message string) {
 							h.handleStreamingAwareError(cc, status, code, message, streamStarted)
@@ -839,7 +839,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					attemptPolicy.Failure.MessagesDispatchForbidden = true
 				}
 				if attemptPolicy.Failure.denied() {
-					releaseCompositePoolSelection(selection)
+					releaseSelectedAccountSlot(selection)
 					// 选号链可能已为该账号注册会话槽：排除前释放，镜像 profit-veto 分支。
 					h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionKey)
 					if attemptPolicy.Failure.deniesPlatform() {
@@ -865,14 +865,14 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				}
 				cappedBody, changed, policyErr := applyCompositePoolAnthropicReasoningEffortPolicy(schedAPIKey, account, attemptParsedReq.Body.Bytes())
 				if policyErr != nil {
-					releaseCompositePoolSelection(selection)
+					releaseSelectedAccountSlot(selection)
 					h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionKey)
 					respondOpenAIReasoningEffortPolicyError(c, policyErr, streamAwareWrite)
 					return
 				}
 				if changed {
 					if err := attemptParsedReq.ReplaceBody(cappedBody); err != nil {
-						releaseCompositePoolSelection(selection)
+						releaseSelectedAccountSlot(selection)
 						h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionKey)
 						streamAwareWrite(c, http.StatusBadRequest, "invalid_request_error", "Failed to apply reasoning effort policy")
 						return

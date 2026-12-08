@@ -124,17 +124,24 @@ func (h *OpenAIGatewayHandler) Embeddings(c *gin.Context) {
 		}
 	}
 
-	// 余额模式在途预留（与计费同口径估算；计费任务扣减余额缓存后才释放）。
-	inflightDone, inflightErr := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, service.InflightEstimateRequest{Model: reqModel, BodyBytes: len(body), MaxTokens: 1, Kind: service.InflightEstimateToken})
-	if inflightErr != nil {
-		status, code, message, retryAfter := billingErrorDetails(inflightErr)
-		if retryAfter > 0 {
-			c.Header("Retry-After", strconv.Itoa(retryAfter))
+	// 自动分组等账号选定后再按该分组价格预留余额。
+	var inflight requestInflightReservation
+	defer inflight.Done()
+	estimate := service.InflightEstimateRequest{Model: reqModel, BodyBytes: len(body), MaxTokens: 1, Kind: service.InflightEstimateToken}
+	reserveInflight := func(key *service.APIKey) bool {
+		if err := inflight.Reserve(c, h.billingCacheService, h.gatewayService, key, subscription, estimate); err != nil {
+			status, code, message, retryAfter := billingErrorDetails(err)
+			if retryAfter > 0 {
+				c.Header("Retry-After", strconv.Itoa(retryAfter))
+			}
+			h.errorResponse(c, status, code, message)
+			return false
 		}
-		h.errorResponse(c, status, code, message)
+		return true
+	}
+	if !autoGroupMode && !reserveInflight(apiKey) {
 		return
 	}
-	defer inflightDone()
 
 	profitVetoCount := 0
 	failedAccountIDs := make(map[int64]struct{})
@@ -209,6 +216,7 @@ func (h *OpenAIGatewayHandler) Embeddings(c *gin.Context) {
 		if autoGroupMode {
 			channelMapping, _ = h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKeyForRequest.GroupID, reqModel)
 			if err := h.billingCacheService.CheckBillingEligibility(c.Request.Context(), apiKeyForRequest.User, apiKeyForRequest, apiKeyForRequest.Group, subscription, service.QuotaPlatform(c.Request.Context(), apiKeyForRequest)); err != nil {
+				releaseSelectedAccountSlot(selection)
 				reqLog.Info("openai_embeddings.billing_check_failed", zap.Error(err))
 				status, code, message, retryAfter := billingErrorDetails(err)
 				if retryAfter > 0 {
@@ -234,6 +242,12 @@ func (h *OpenAIGatewayHandler) Embeddings(c *gin.Context) {
 			continue
 		}
 		if slotResult != openAISlotAcquireOK {
+			return
+		}
+		if autoGroupMode && !reserveInflight(apiKeyForRequest) {
+			if accountReleaseFunc != nil {
+				accountReleaseFunc()
+			}
 			return
 		}
 

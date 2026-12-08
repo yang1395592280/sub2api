@@ -290,7 +290,7 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 		if switchedGroup && !isPoolRequest {
 			if nextQuotaPlatform := service.QuotaPlatform(nextCtx, apiKey); nextQuotaPlatform != "" && nextQuotaPlatform != prevQuotaPlatform {
 				if quotaErr := compositePoolAttemptQuotaError(h.billingCacheService, nextCtx, apiKey, subscription, nextQuotaPlatform); quotaErr != nil {
-					releaseCompositePoolSelection(selection)
+					releaseSelectedAccountSlot(selection)
 					h.gatewayService.ReleaseAccountSession(context.Background(), account, selectionSessionHash)
 					streamAwareWrite := func(cc *gin.Context, status int, code, message string) {
 						if streamStarted {
@@ -319,7 +319,7 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 				c.Request.Context(), h.billingCacheService, h.openAIGatewayService, apiKey, schedAPIKey, subscription, account, reqModel, false)
 			isPoolAttempt = true
 			if attemptPolicy.Failure.denied() {
-				releaseCompositePoolSelection(selection)
+				releaseSelectedAccountSlot(selection)
 				// 选号链可能已为该账号注册会话槽（键与选号一致）：排除前释放
 				//（镜像 Messages 池分支）。
 				h.gatewayService.ReleaseAccountSession(context.Background(), account, selectionSessionHash)

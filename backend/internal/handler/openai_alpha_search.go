@@ -26,11 +26,12 @@ func (h *OpenAIGatewayHandler) AlphaSearch(c *gin.Context) {
 	requestStart := time.Now()
 
 	apiKey, ok := middleware2.GetAPIKeyFromContext(c)
-	if !ok || apiKey.Group == nil {
+	autoGroupMode := apiKey.UsesOpenAIAutoCheapestGroup()
+	if !ok || apiKey == nil || (apiKey.Group == nil && !autoGroupMode) {
 		h.errorResponse(c, http.StatusUnauthorized, "authentication_error", "Invalid API key")
 		return
 	}
-	if apiKey.Group.Platform != service.PlatformOpenAI && apiKey.Group.Platform != service.PlatformComposite {
+	if apiKey.Group != nil && apiKey.Group.Platform != service.PlatformOpenAI && apiKey.Group.Platform != service.PlatformComposite {
 		h.errorResponse(c, http.StatusNotFound, "not_found_error", "Codex alpha search is only available for OpenAI and Composite groups")
 		return
 	}
@@ -98,7 +99,6 @@ func (h *OpenAIGatewayHandler) AlphaSearch(c *gin.Context) {
 		defer userRelease()
 	}
 
-	autoGroupMode := apiKey.UsesOpenAIAutoCheapestGroup()
 	if autoGroupMode {
 		c.Request = c.Request.WithContext(service.PrepareOpenAIAutoCheapestRequestContext(c.Request.Context(), true, h.gatewayService.OpenAIAutoCheapestGroupCircuit()))
 	}
@@ -113,17 +113,25 @@ func (h *OpenAIGatewayHandler) AlphaSearch(c *gin.Context) {
 		}
 	}
 
-	// 余额模式在途预留（与计费同口径估算；计费任务扣减余额缓存后才释放）。
-	inflightDone, inflightErr := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, service.InflightEstimateRequest{Model: requestedModel, BodyBytes: len(body), MaxTokens: requestMaxOutputTokens(body), Kind: service.InflightEstimateToken, SearchCalls: 1})
-	if inflightErr != nil {
-		status, code, message, retryAfter := billingErrorDetails(inflightErr)
-		if retryAfter > 0 {
-			c.Header("Retry-After", strconv.Itoa(retryAfter))
+	// 自动分组的模型单价和搜索单价都要等实际分组确定后才能估算。
+	var inflight requestInflightReservation
+	defer inflight.Done()
+	estimate := tokenInflightEstimate(requestedModel, body)
+	estimate.SearchCalls = 1
+	reserveInflight := func(key *service.APIKey) bool {
+		if err := inflight.Reserve(c, h.billingCacheService, h.gatewayService, key, subscription, estimate); err != nil {
+			status, code, message, retryAfter := billingErrorDetails(err)
+			if retryAfter > 0 {
+				c.Header("Retry-After", strconv.Itoa(retryAfter))
+			}
+			h.errorResponse(c, status, code, message)
+			return false
 		}
-		h.errorResponse(c, status, code, message)
+		return true
+	}
+	if !autoGroupMode && !reserveInflight(apiKey) {
 		return
 	}
-	defer inflightDone()
 
 	searchID := strings.TrimSpace(gjson.GetBytes(body, "id").String())
 	sessionHash := h.gatewayService.GenerateSessionHashWithFallback(c, nil, searchID)
@@ -190,6 +198,7 @@ func (h *OpenAIGatewayHandler) AlphaSearch(c *gin.Context) {
 		}
 		if autoGroupMode {
 			if err := h.billingCacheService.CheckBillingEligibility(c.Request.Context(), apiKeyForRequest.User, apiKeyForRequest, apiKeyForRequest.Group, subscription, service.QuotaPlatform(c.Request.Context(), apiKeyForRequest)); err != nil {
+				releaseSelectedAccountSlot(selection)
 				status, code, message, retryAfter := billingErrorDetails(err)
 				if retryAfter > 0 {
 					c.Header("Retry-After", strconv.Itoa(retryAfter))
@@ -215,6 +224,12 @@ func (h *OpenAIGatewayHandler) AlphaSearch(c *gin.Context) {
 			continue
 		}
 		if slotResult != openAISlotAcquireOK {
+			return
+		}
+		if autoGroupMode && !reserveInflight(apiKeyForRequest) {
+			if accountRelease != nil {
+				accountRelease()
+			}
 			return
 		}
 		service.SetOpsLatencyMs(c, service.OpsRoutingLatencyMsKey, time.Since(routingStart).Milliseconds())

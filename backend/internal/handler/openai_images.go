@@ -162,17 +162,24 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 		}
 	}
 
-	// 余额模式在途预留（与计费同口径估算；计费任务扣减余额缓存后才释放）。
-	inflightDone, inflightErr := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, service.InflightEstimateRequest{Model: routingModel, BodyBytes: len(body), Kind: service.InflightEstimateImage, Units: parsed.N})
-	if inflightErr != nil {
-		status, code, message, retryAfter := billingErrorDetails(inflightErr)
-		if retryAfter > 0 {
-			c.Header("Retry-After", strconv.Itoa(retryAfter))
+	// 自动分组等账号选定后再按该分组价格预留余额。
+	var inflight requestInflightReservation
+	defer inflight.Done()
+	estimate := service.InflightEstimateRequest{Model: routingModel, BodyBytes: len(body), Kind: service.InflightEstimateImage, Units: parsed.N}
+	reserveInflight := func(key *service.APIKey) bool {
+		if err := inflight.Reserve(c, h.billingCacheService, h.gatewayService, key, subscription, estimate); err != nil {
+			status, code, message, retryAfter := billingErrorDetails(err)
+			if retryAfter > 0 {
+				c.Header("Retry-After", strconv.Itoa(retryAfter))
+			}
+			h.handleStreamingAwareError(c, status, code, message, streamStarted)
+			return false
 		}
-		h.handleStreamingAwareError(c, status, code, message, streamStarted)
+		return true
+	}
+	if !autoGroupMode && !reserveInflight(apiKey) {
 		return
 	}
-	defer inflightDone()
 
 	sessionHash := h.gatewayService.GenerateExplicitSessionHash(c, body)
 	requestCtx := service.WithOpenAIImageSizeRouting(service.WithOpenAIImagesEndpoint(service.WithOpenAIImageGenerationIntent(c.Request.Context())), parsed.Size)
@@ -269,6 +276,7 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 		}
 		if autoGroupMode {
 			if !service.GroupAllowsImageGeneration(apiKeyForRequest.Group) {
+				releaseSelectedAccountSlot(selection)
 				h.handleStreamingAwareError(c, http.StatusForbidden, "permission_error", service.ImageGenerationPermissionMessage(), streamStarted)
 				return
 			}
@@ -277,6 +285,7 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 				channelMapping.MappedModel = effectiveRoutingModel
 			}
 			if err := h.billingCacheService.CheckBillingEligibility(c.Request.Context(), apiKeyForRequest.User, apiKeyForRequest, apiKeyForRequest.Group, subscription, service.QuotaPlatform(c.Request.Context(), apiKeyForRequest)); err != nil {
+				releaseSelectedAccountSlot(selection)
 				reqLog.Info("openai.images.billing_eligibility_check_failed", zap.Error(err))
 				status, code, message, retryAfter := billingErrorDetails(err)
 				if retryAfter > 0 {
@@ -304,6 +313,12 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 			continue
 		}
 		if slotResult != openAISlotAcquireOK {
+			return
+		}
+		if autoGroupMode && !reserveInflight(apiKeyForRequest) {
+			if accountReleaseFunc != nil {
+				accountReleaseFunc()
+			}
 			return
 		}
 

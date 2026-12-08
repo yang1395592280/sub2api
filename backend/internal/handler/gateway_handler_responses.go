@@ -308,7 +308,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 			// 跨组降级进入 composite 组（单目标或账号池）前从未做过 previous_response_id 租户校验，
 			// 绝不允许把未校验的 previous_response_id 委派到共享 OpenAI 账号。
 			if strings.TrimSpace(gjson.GetBytes(body, "previous_response_id").String()) != "" {
-				releaseCompositePoolSelection(selection)
+				releaseSelectedAccountSlot(selection)
 				h.gatewayService.ReleaseAccountSession(context.Background(), account, selectionSessionHash)
 				if streamStarted {
 					h.handleStreamingAwareError(c, http.StatusBadRequest, "invalid_request_error",
@@ -324,7 +324,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		if switchedGroup && !isPoolRequest {
 			if nextQuotaPlatform := service.QuotaPlatform(requestCtx, apiKey); nextQuotaPlatform != "" && nextQuotaPlatform != prevQuotaPlatform {
 				if quotaErr := compositePoolAttemptQuotaError(h.billingCacheService, requestCtx, apiKey, subscription, nextQuotaPlatform); quotaErr != nil {
-					releaseCompositePoolSelection(selection)
+					releaseSelectedAccountSlot(selection)
 					h.gatewayService.ReleaseAccountSession(context.Background(), account, selectionSessionHash)
 					streamAwareWrite := func(cc *gin.Context, status int, code, message string) {
 						if streamStarted {
@@ -343,7 +343,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		// 未配置 Gemini 兼容服务时，池请求整平台屏蔽 gemini 后重选，候选只剩 gemini 时终止，
 		// 避免 Gemini 凭据误入 generic Anthropic 链。
 		if compositeOrPoolDispatchActive(isPoolRequest, schedAPIKey) && account.Platform == service.PlatformGemini && h.geminiCompatService == nil {
-			releaseCompositePoolSelection(selection)
+			releaseSelectedAccountSlot(selection)
 			h.gatewayService.ReleaseAccountSession(context.Background(), account, selectionSessionHash)
 			if isPoolRequest {
 				poolDenials.deny(account.Platform)
@@ -376,7 +376,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 				requestCtx, h.billingCacheService, h.openAIGatewayService, apiKey, schedAPIKey, subscription, account, reqModel, false)
 			isPoolAttempt = true
 			if attemptPolicy.Failure.denied() {
-				releaseCompositePoolSelection(selection)
+				releaseSelectedAccountSlot(selection)
 				// 选号链可能已为该账号注册会话槽：排除前释放（镜像 Messages 池分支）。
 				h.gatewayService.ReleaseAccountSession(context.Background(), account, selectionSessionHash)
 				if attemptPolicy.Failure.deniesPlatform() {

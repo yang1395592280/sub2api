@@ -884,7 +884,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		// 失败被排除后再选到其他账号时同样由此拦下。早退须先释放 selector 已
 		// 持有的槽位（Acquired=true 时 ReleaseFunc 非空，恰一次）。
 		if previousResponseID != "" && compositePoolResponseStateGuardApplies(c, apiKey) && !scheduleDecision.StickyPreviousHit {
-			releaseCompositePoolSelection(selection)
+			releaseSelectedAccountSlot(selection)
 			// 归属账号本次已失败被排除（如 429）：返回其可重试错误，不能变成永久性的 400。
 			if lastFailoverErr != nil {
 				h.handleFailoverExhausted(c, lastFailoverErr, streamStarted)
@@ -929,12 +929,14 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		}
 		if autoGroupMode {
 			if imageIntent && !service.GroupAllowsImageGeneration(apiKeyForRequest.Group) {
+				releaseSelectedAccountSlot(selection)
 				h.handleStreamingAwareError(c, http.StatusForbidden, "permission_error", service.ImageGenerationPermissionMessage(), streamStarted)
 				return
 			}
 			channelMapping, _ = h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKeyForRequest.GroupID, reqModel)
 			forwardBody = openAIModelMappedBody(body, channelMapping.Mapped, channelMapping.MappedModel, h.gatewayService.ReplaceModelInBody)
 			if err := h.billingCacheService.CheckBillingEligibility(c.Request.Context(), apiKeyForRequest.User, apiKeyForRequest, apiKeyForRequest.Group, subscription, service.QuotaPlatform(c.Request.Context(), apiKeyForRequest)); err != nil {
+				releaseSelectedAccountSlot(selection)
 				reqLog.Info("openai.billing_eligibility_check_failed", zap.Error(err))
 				status, code, message, retryAfter := billingErrorDetails(err)
 				if retryAfter > 0 {
@@ -957,7 +959,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		// forwardBody 保持不可变，策略结果只用于本次尝试的派生。
 		poolPolicyBody := forwardBody
 		if cappedBody, changed, err := applyCompositePoolReasoningEffortPolicyForSelectedAccount(c, apiKey, account, forwardBody); err != nil {
-			releaseCompositePoolSelection(selection)
+			releaseSelectedAccountSlot(selection)
 			respondOpenAIReasoningEffortPolicyError(c, err, func(cc *gin.Context, status int, code, message string) {
 				h.handleStreamingAwareError(cc, status, code, message, streamStarted)
 			})
@@ -981,7 +983,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 				c.Request.Context(), h.billingCacheService, h.gatewayService, apiKey, subscription, account, reqModel, requireCompact)
 			isPoolAttempt = true
 			if attemptPolicy.Failure.denied() {
-				releaseCompositePoolSelection(selection)
+				releaseSelectedAccountSlot(selection)
 				// streaming-aware writer：并发排队心跳可能已开始流，终止时不能拼 JSON。
 				streamAwareWrite := func(cc *gin.Context, status int, code, message string) {
 					h.handleStreamingAwareError(cc, status, code, message, streamStarted)
@@ -1696,6 +1698,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 		}
 		if autoGroupModeMsg {
 			if apiKeyForRequest.Group != nil && !apiKeyForRequest.Group.AllowMessagesDispatch {
+				releaseSelectedAccountSlot(selection)
 				h.anthropicStreamingAwareError(c, http.StatusForbidden, "permission_error", "This group does not allow /v1/messages dispatch", streamStarted)
 				return
 			}
@@ -1705,6 +1708,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 				effectiveMappedModel = channelMappingMsg.MappedModel
 			}
 			if err := h.billingCacheService.CheckBillingEligibility(c.Request.Context(), apiKeyForRequest.User, apiKeyForRequest, apiKeyForRequest.Group, subscription, service.QuotaPlatform(c.Request.Context(), apiKeyForRequest)); err != nil {
+				releaseSelectedAccountSlot(selection)
 				reqLog.Info("openai_messages.billing_eligibility_check_failed", zap.Error(err))
 				status, code, message, retryAfter := billingErrorDetails(err)
 				if retryAfter > 0 {
@@ -1736,7 +1740,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 				c.Request.Context(), h.billingCacheService, h.gatewayService, apiKey, subscription, account, reqModel, false)
 			isPoolAttemptMsg = true
 			if attemptPolicyMsg.Failure.denied() {
-				releaseCompositePoolSelection(selection)
+				releaseSelectedAccountSlot(selection)
 				if attemptPolicyMsg.Failure.deniesPlatform() {
 					poolDenials.deny(account.Platform)
 				}
@@ -3649,7 +3653,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				ctx, h.billingCacheService, h.gatewayService, apiKey, subscription, account, wsRouteModel, false)
 			wsAttemptCtx = attemptPolicyWS.AttemptCtx
 			if attemptPolicyWS.Failure.denied() {
-				releaseCompositePoolSelection(selection)
+				releaseSelectedAccountSlot(selection)
 				if attemptPolicyWS.Failure.deniesPlatform() {
 					wsPoolDenials.deny(account.Platform)
 				}
@@ -3689,11 +3693,13 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		}
 		if autoGroupModeWS {
 			if imageIntentWS && !service.GroupAllowsImageGeneration(apiKeyForRequest.Group) {
+				releaseSelectedAccountSlot(selection)
 				closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, service.ImageGenerationPermissionMessage())
 				return
 			}
 			channelMappingWS, _ = h.gatewayService.ResolveChannelMappingAndRestrict(ctx, apiKeyForRequest.GroupID, reqModel)
 			if err := h.billingCacheService.CheckBillingEligibility(ctx, apiKeyForRequest.User, apiKeyForRequest, apiKeyForRequest.Group, subscription, service.QuotaPlatform(c.Request.Context(), apiKeyForRequest)); err != nil {
+				releaseSelectedAccountSlot(selection)
 				reqLog.Info("openai.websocket_billing_eligibility_check_failed", zap.Error(err))
 				closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "billing check failed")
 				return

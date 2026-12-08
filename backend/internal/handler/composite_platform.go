@@ -275,16 +275,6 @@ func compositePoolResponseStateGuardApplies(c *gin.Context, apiKey *service.APIK
 	return isPool
 }
 
-// releaseCompositePoolSelection 在选号之后、handler 抢槽之前的守卫早退路径上
-// 释放 selector 已持有的账号槽位（Acquired=true 时 ReleaseFunc 非空）。置空
-// ReleaseFunc 保证恰一次释放，不与后续 acquire/release 路径重复。
-func releaseCompositePoolSelection(selection *service.AccountSelectionResult) {
-	if selection != nil && selection.ReleaseFunc != nil {
-		selection.ReleaseFunc()
-		selection.ReleaseFunc = nil
-	}
-}
-
 // applyCompositePoolAnthropicReasoningEffortPolicy 为 composite 账号池 /v1/messages
 // 选中 anthropic 账号的 attempt 补齐分组推理强度策略：池请求准入期有效平台为
 // composite，applyAnthropicReasoningEffortPolicyForRequest 不生效；选中 anthropic
