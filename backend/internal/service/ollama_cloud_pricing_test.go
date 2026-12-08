@@ -274,6 +274,7 @@ func TestApplyChannelOverrides_TaggedModelInheritsLookup(t *testing.T) {
 // 精确配置 miss 后按剥 tag 名再跑一轮 exact 匹配。
 func TestMatchGroupModelPricing_TaggedModelExactFallback(t *testing.T) {
 	group := &Group{
+		Platform: PlatformOpenAI,
 		ModelPricing: []ChannelModelPricing{
 			tokenPricingForModels([]string{"deepseek-v4-flash"}, 0.4),
 		},
@@ -289,6 +290,7 @@ func TestMatchGroupModelPricing_TaggedModelExactFallback(t *testing.T) {
 // 不相关配置：无任何可命中 pattern 时保持 nil。
 func TestMatchGroupModelPricing_TaggedNilWhenUnmatched(t *testing.T) {
 	group := &Group{
+		Platform: PlatformOpenAI,
 		ModelPricing: []ChannelModelPricing{
 			tokenPricingForModels([]string{"gpt-5.4"}, 0.9),
 		},
@@ -301,6 +303,7 @@ func TestMatchGroupModelPricing_TaggedNilWhenUnmatched(t *testing.T) {
 // 前缀命中带 tag 名，剥 tag 改动不得破坏该路径。
 func TestMatchGroupModelPricing_WildcardStillMatchesTagged(t *testing.T) {
 	group := &Group{
+		Platform: PlatformOpenAI,
 		ModelPricing: []ChannelModelPricing{
 			tokenPricingForModels([]string{"gpt-oss:120b*"}, 0.2),
 		},
@@ -317,7 +320,7 @@ func TestMatchGroupModelPricing_WildcardStillMatchesTagged(t *testing.T) {
 func TestMatchGroupModelPricing_BedrockDoubleKey(t *testing.T) {
 	taggedEntry := tokenPricingForModels([]string{"us.anthropic.claude-sonnet-4-5-20250929-v1:0"}, 1.0)
 	bareEntry := tokenPricingForModels([]string{"us.anthropic.claude-sonnet-4-5-20250929-v1"}, 3.0)
-	group := &Group{ModelPricing: []ChannelModelPricing{taggedEntry, bareEntry}}
+	group := &Group{Platform: PlatformOpenAI, ModelPricing: []ChannelModelPricing{taggedEntry, bareEntry}}
 
 	tagged := matchGroupModelPricing(context.Background(), group, "us.anthropic.claude-sonnet-4-5-20250929-v1:0")
 	require.NotNil(t, tagged)
@@ -352,7 +355,7 @@ func TestOllamaTaggedModelPricingConsistentAcrossSources(t *testing.T) {
 	require.InDelta(t, tierInput, chResolved.BasePricing.InputPricePerToken, 1e-12)
 
 	// 分组价（剥 tag exact 命中）
-	group := &Group{ModelPricing: []ChannelModelPricing{
+	group := &Group{Platform: PlatformOpenAI, ModelPricing: []ChannelModelPricing{
 		tokenPricingForModels([]string{"deepseek-v4-flash"}, 0.15),
 	}}
 	gp := matchGroupModelPricing(context.Background(), group, model)
