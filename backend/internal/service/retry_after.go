@@ -99,13 +99,13 @@ func parseUpstreamRetryAfterDelay(headers http.Header, body []byte) (time.Durati
 			continue
 		}
 		if value.milliseconds {
-			if millis, err := strconv.ParseFloat(raw, 64); err == nil && millis > 0 {
-				return time.Duration(millis * float64(time.Millisecond)), true
+			if delay, ok := parseUpstreamRetryAfterNumber(raw, time.Millisecond); ok {
+				return delay, true
 			}
 			continue
 		}
-		if seconds, err := strconv.ParseFloat(raw, 64); err == nil && seconds > 0 {
-			return time.Duration(seconds * float64(time.Second)), true
+		if delay, ok := parseUpstreamRetryAfterNumber(raw, time.Second); ok {
+			return delay, true
 		}
 		if resetAt, err := http.ParseTime(raw); err == nil {
 			if delay := time.Until(resetAt); delay > 0 {
@@ -114,6 +114,20 @@ func parseUpstreamRetryAfterDelay(headers http.Header, body []byte) (time.Durati
 		}
 	}
 	return 0, false
+}
+
+func parseUpstreamRetryAfterNumber(raw string, unit time.Duration) (time.Duration, bool) {
+	value, err := strconv.ParseFloat(raw, 64)
+	if err != nil || !(value > 0) || math.IsInf(value, 0) {
+		return 0, false
+	}
+	nanoseconds := value * float64(unit)
+	// Saturate before converting so a finite long hint remains above the retry budget.
+	if nanoseconds >= float64(math.MaxInt64) {
+		return time.Duration(math.MaxInt64), true
+	}
+	delay := time.Duration(nanoseconds)
+	return delay, delay > 0
 }
 
 // ceilRetryAfterSeconds converts a recovery duration into whole seconds,
