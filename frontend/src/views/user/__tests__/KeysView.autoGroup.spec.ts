@@ -606,4 +606,76 @@ describe('KeysView OpenAI auto cheapest group', () => {
 
     expect(wrapper.text()).toContain('keys.openaiAutoCheapest.waitingFirstUse')
   })
+
+  it('shows Codex transport options instead of Claude/Gemini when importing an openai_auto_cheapest key to CC-Switch', async () => {
+    listKeys.mockResolvedValue({
+      items: [
+        {
+          id: 19,
+          key: 'sk-auto-ccs',
+          name: 'auto-key-ccs',
+          group_id: null,
+          group_select_mode: 'openai_auto_cheapest',
+          group: null,
+          status: 'active',
+          ip_whitelist: [],
+          ip_blacklist: [],
+          quota: 0,
+          quota_used: 0,
+          rate_limit_5h: 0,
+          rate_limit_1d: 0,
+          rate_limit_7d: 0,
+          usage_5h: 0,
+          usage_1d: 0,
+          usage_7d: 0,
+          reset_5h_at: null,
+          reset_1d_at: null,
+          reset_7d_at: null,
+          created_at: '2026-06-30T00:00:00Z',
+          updated_at: '2026-06-30T00:00:00Z',
+          last_used_at: null,
+          expires_at: null,
+          last_effective_group_id: null,
+          last_effective_group_at: null,
+          last_effective_group: null,
+        },
+      ],
+      total: 1,
+      page: 1,
+      page_size: 10,
+      pages: 1,
+    })
+
+    const wrapper = mount(KeysView, {
+      global: {
+        stubs: {
+          AppLayout: Passthrough,
+          TablePageLayout: TablePageLayoutStub,
+          DataTable: DataTableStub,
+          Pagination: true,
+          BaseDialog: BaseDialogStub,
+          ConfirmDialog: true,
+          EmptyState: true,
+          SearchInput: true,
+          EndpointPopover: true,
+          UseKeyModal: true,
+          Icon: true,
+          Teleport: true,
+        },
+      },
+    })
+    await flushPromises()
+
+    const ccsBtn = wrapper
+      .findAll('button')
+      .find((b) => b.text().includes('keys.importToCcSwitch'))
+    expect(ccsBtn).toBeTruthy()
+    await ccsBtn!.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('keys.ccsClientSelect.codexHttp')
+    expect(wrapper.text()).toContain('keys.ccsClientSelect.codexWebSocket')
+    expect(wrapper.text()).not.toContain('keys.ccsClientSelect.claudeCode')
+    expect(wrapper.text()).not.toContain('keys.ccsClientSelect.geminiCli')
+  })
 })

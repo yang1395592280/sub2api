@@ -1585,7 +1585,9 @@ const showColumnDropdown = ref(false)
 const showAutoCheapestRateDialog = ref(false)
 const autoCheapestRateSubmitting = ref(false)
 const pendingCcsRow = ref<ApiKey | null>(null)
-const selectingCodexTransport = computed(() => pendingCcsRow.value?.group?.platform === 'openai')
+const selectingCodexTransport = computed(
+  () => pendingCcsRow.value !== null && resolveKeyPlatform(pendingCcsRow.value) === 'openai'
+)
 const ccsClientOptions = computed(() => selectingCodexTransport.value
   ? [
       { clientType: 'codex-http', icon: 'terminal', label: 'codexHttp' },
