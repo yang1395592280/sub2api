@@ -432,95 +432,12 @@ func (r *loomexAgentRepository) ProcessInviteActivation(
 		return recordBlocked("shared_hardware_device", "检测到同一设备登录过其他账号，判定为同人多号拦截")
 	}
 
-	// 5. Anti-fraud: Browser fingerprint & IP / subnet overlap with inviter or high-frequency IP cluster
+	// 5. Anti-fraud: Browser fingerprint overlap with inviter.
+	// 不再按同 IP / 同网段拦截，避免公司内网、校园网或共享出口代理场景误杀真实同事互邀；
+	// 审计字段 (inviter_ip / invitee_ip / subnet) 仍照常入库留痕，防刷由硬件指纹、虚拟机检测、
+	// 同设备多号、浏览器指纹、邀请人活跃门槛及每日上限共同保障。
 	if inviterCampDev != "" && inviteeCampDev != "" && inviterCampDev == inviteeCampDev {
 		return recordBlocked("same_browser_fingerprint", "检测到注册环境指纹与邀请人一致，判定为同人操作")
-	}
-
-	// Collect inviter's known IPs (registration IP + recent Loomex Agent device IPs)
-	inviterIPSet := map[string]struct{}{}
-	inviterSubnetSet := map[string]struct{}{}
-	if inviterIPNorm != "" {
-		inviterIPSet[inviterIPNorm] = struct{}{}
-	}
-	if inviterSubnet != "" {
-		inviterSubnetSet[inviterSubnet] = struct{}{}
-	}
-	ipRows, err := tx.QueryContext(
-		ctx,
-		`SELECT DISTINCT last_ip FROM agent_devices WHERE user_id = $1 AND last_ip <> ''`,
-		inviterID.Int64,
-	)
-	if err != nil {
-		return nil, err
-	}
-	for ipRows.Next() {
-		var rawIP string
-		if scanErr := ipRows.Scan(&rawIP); scanErr == nil {
-			nIP, nSub := service.NormalizeClientIPAndSubnet(rawIP)
-			if nIP != "" {
-				inviterIPSet[nIP] = struct{}{}
-			}
-			if nSub != "" {
-				inviterSubnetSet[nSub] = struct{}{}
-			}
-		}
-	}
-	ipRows.Close()
-
-	inviteeRegNorm, inviteeRegSubnet := service.NormalizeClientIPAndSubnet(inviteeRegIP)
-	for _, candidateIP := range []string{inviteeIPNorm, inviteeRegNorm} {
-		if candidateIP == "" {
-			continue
-		}
-		if _, same := inviterIPSet[candidateIP]; same {
-			return recordBlocked("same_ip_as_inviter", "检测到与邀请人同 IP 网络，判定为自邀拦截")
-		}
-	}
-
-	// Same /24 (IPv4) or /56 (IPv6) subnet as inviter + already has granted record in past 7 days
-	for _, candidateSub := range []string{inviteeSubnet, inviteeRegSubnet} {
-		if candidateSub == "" {
-			continue
-		}
-		if _, sameSub := inviterSubnetSet[candidateSub]; sameSub {
-			var recentSameSub int
-			if err = tx.QueryRowContext(
-				ctx,
-				`SELECT COUNT(*)
-				 FROM loomex_agent_invite_rewards
-				 WHERE inviter_id = $1
-				   AND invitee_subnet = $2
-				   AND status = 'granted'
-				   AND created_at >= NOW() - INTERVAL '7 days'`,
-				inviterID.Int64,
-				candidateSub,
-			).Scan(&recentSameSub); err != nil {
-				return nil, err
-			}
-			if recentSameSub >= 1 {
-				return recordBlocked("same_subnet_cluster", "检测到同网段高频邀请激活，触发风控拦截")
-			}
-		}
-	}
-
-	// Global IP 24h cluster cap: at most 2 granted activations from the same IP in 24h
-	if inviteeIPNorm != "" {
-		var ip24hCount int
-		if err = tx.QueryRowContext(
-			ctx,
-			`SELECT COUNT(*)
-			 FROM loomex_agent_invite_rewards
-			 WHERE invitee_ip = $1
-			   AND status = 'granted'
-			   AND created_at >= NOW() - INTERVAL '24 hours'`,
-			inviteeIPNorm,
-		).Scan(&ip24hCount); err != nil {
-			return nil, err
-		}
-		if ip24hCount >= 2 {
-			return recordBlocked("ip_24h_rate_limit", "当前网络 24 小时内邀请激活次数过多，已触发防刷拦截")
-		}
 	}
 
 	// 6. Anti-fraud: Invitee MUST complete >= N real Loomex Agent AI chat requests first (do NOT mark blocked yet)
