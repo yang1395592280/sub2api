@@ -1155,6 +1155,18 @@ func getOpenAIReasoningEffortFromReqBody(reqBody map[string]any, requestedModel 
 		return "", false
 	}
 
+	items, _ := reqBody["input"].([]any)
+	for i := len(items) - 1; i >= 0; i-- {
+		item, _ := items[i].(map[string]any)
+		if item["type"] == responsesConfigurationUpdate {
+			reasoning, _ := item["reasoning"].(map[string]any)
+			effort, _ := reasoning["effort"].(string)
+			if isRecognizedResponsesInputEffort(requestedModel, effort) {
+				return normalizeOpenAIReasoningEffortForModel(effort, requestedModel), true
+			}
+		}
+	}
+
 	// Primary: reasoning.effort
 	if reasoning, ok := reqBody["reasoning"].(map[string]any); ok {
 		if effort, ok := reasoning["effort"].(string); ok {
@@ -2188,23 +2200,8 @@ func isOpenAICodexModel(model string) bool {
 }
 
 func extractOpenAIReasoningEffortFromView(view openAIRequestView, modelCandidates ...string) *string {
-	reasoningEffort := view.ReasoningEffort
-	if reasoningEffort == "" {
-		reasoningEffort = view.ReasoningEffortTop
-	}
-	if reasoningEffort != "" {
-		normalized := normalizeOpenAIReasoningEffortForModel(reasoningEffort, firstNonEmpty(modelCandidates...))
-		if normalized == "" {
-			return nil
-		}
-		return &normalized
-	}
-
-	value := deriveOpenAIReasoningEffortFromModelCandidates(modelCandidates)
-	if value == "" {
-		return nil
-	}
-	return &value
+	_, updateEffort := latestRecognizedResponsesInputEffort(view.body, firstNonEmpty(modelCandidates...))
+	return resolveOpenAIReasoningEffort(firstNonEmpty(updateEffort, view.ReasoningEffort, view.ReasoningEffortTop), modelCandidates...)
 }
 
 // extractOpenAIReasoningEffortFromBody 按优先级传入模型候选（如 upstreamModel,
@@ -2212,23 +2209,21 @@ func extractOpenAIReasoningEffortFromView(view openAIRequestView, modelCandidate
 // 非空候选；body 未携带 effort 时的模型后缀推导依次尝试每个候选——OAuth 的
 // normalizeCodexModel 会剥掉 upstreamModel 的 effort 后缀，只有原始模型名还留着。
 func extractOpenAIReasoningEffortFromBody(body []byte, modelCandidates ...string) *string {
-	reasoningEffort := strings.TrimSpace(gjson.GetBytes(body, "reasoning.effort").String())
+	_, reasoningEffort := latestRecognizedResponsesInputEffort(body, firstNonEmpty(modelCandidates...))
+	if reasoningEffort == "" {
+		reasoningEffort = strings.TrimSpace(gjson.GetBytes(body, "reasoning.effort").String())
+	}
 	if reasoningEffort == "" {
 		reasoningEffort = strings.TrimSpace(gjson.GetBytes(body, "reasoning_effort").String())
 	}
-	if reasoningEffort != "" {
-		normalized := normalizeOpenAIReasoningEffortForModel(reasoningEffort, firstNonEmpty(modelCandidates...))
-		if normalized == "" {
-			return nil
-		}
-		return &normalized
-	}
+	return resolveOpenAIReasoningEffort(reasoningEffort, modelCandidates...)
+}
 
-	value := deriveOpenAIReasoningEffortFromModelCandidates(modelCandidates)
-	if value == "" {
-		return nil
+func resolveOpenAIReasoningEffort(raw string, modelCandidates ...string) *string {
+	if raw != "" {
+		return optionalTrimmedStringPtr(normalizeOpenAIReasoningEffortForModel(raw, firstNonEmpty(modelCandidates...)))
 	}
-	return &value
+	return optionalTrimmedStringPtr(deriveOpenAIReasoningEffortFromModelCandidates(modelCandidates))
 }
 
 // ExtractOpenAIReasoningEffortForScheduling returns the normalized request
@@ -2247,6 +2242,35 @@ func ExtractOpenAIReasoningEffortForScheduling(body []byte, modelCandidates ...s
 }
 
 const responsesConfigurationUpdate = "configuration_update"
+
+// Codex keeps prior configuration updates in the input for prompt caching.
+// Use the last recognized effort for policy, scheduling and usage metadata.
+func latestRecognizedResponsesInputEffort(body []byte, model string) (int, string) {
+	if !bytes.Contains(body, []byte(responsesConfigurationUpdate)) && !JSONMayEscapePlainASCII(body) {
+		return -1, ""
+	}
+	input := parseRawJSONView(body).Get("input")
+	if !input.IsArray() {
+		return -1, ""
+	}
+	lastIndex, lastEffort := -1, ""
+	index := 0
+	input.ForEach(func(_, item gjson.Result) bool {
+		if item.Get("type").Str == responsesConfigurationUpdate {
+			effort := strings.TrimSpace(item.Get("reasoning.effort").Str)
+			if isRecognizedResponsesInputEffort(model, effort) {
+				lastIndex, lastEffort = index, effort
+			}
+		}
+		index++
+		return true
+	})
+	return lastIndex, lastEffort
+}
+
+func isRecognizedResponsesInputEffort(model, effort string) bool {
+	return normalizeReasoningEffortMappingSource(effort) != "" || isGPT63PersistentEffort(model, effort)
+}
 
 // Responses clients can keep the top-level effort fixed for prompt caching.
 // Each input update takes effect from its position until another sets effort.

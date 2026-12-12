@@ -69,6 +69,91 @@ func TestExtractOpenAIReasoningEffortFromBodyModelCandidates(t *testing.T) {
 	}
 }
 
+func TestGPT63ConfigurationUpdateEffectiveReasoningEffort(t *testing.T) {
+	const model = "gpt-6.3-astra"
+	for _, tt := range []struct {
+		name       string
+		input      string
+		want       string
+		wantBucket string
+	}{
+		{
+			name: "latest recognized update overrides top level and ignores unknown values",
+			input: `[{"type":"configuration_update","reasoning":{"effort":"high"}},
+				{"type":"configuration_update","reasoning":{"effort":"max"}},
+				{"type":"configuration_update","reasoning":{"effort":"unknown"}}]`,
+			want: "max", wantBucket: "xhigh",
+		},
+		{
+			name:  "low effort update replaces earlier expensive update",
+			input: `[{"type":"configuration_update","reasoning":{"effort":"max"}},{"type":"configuration_update","reasoning":{"effort":"low"}}]`,
+			want:  "low",
+		},
+		{
+			name:  "persistent mode clears the fixed effort",
+			input: `[{"type":"configuration_update","reasoning":{"effort":"disabled"}}]`,
+		},
+		{
+			name:       "unrecognized update falls back to top level",
+			input:      `[{"type":"configuration_update","reasoning":{"effort":"unknown"}}]`,
+			want:       "high",
+			wantBucket: "high",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			body := []byte(`{"model":"` + model + `","reasoning":{"effort":"high"},"input":` + tt.input + `}`)
+			decoded, err := getOpenAIRequestBodyMap(nil, body)
+			require.NoError(t, err)
+
+			for _, effort := range []*string{
+				extractOpenAIReasoningEffortFromBody(body, model),
+				extractOpenAIReasoningEffortFromView(newOpenAIRequestView(body), model),
+				extractOpenAIReasoningEffort(decoded, model),
+			} {
+				if tt.want == "" {
+					require.Nil(t, effort)
+					continue
+				}
+				require.NotNil(t, effort)
+				require.Equal(t, tt.want, *effort)
+			}
+			require.Equal(t, tt.wantBucket, ExtractOpenAIReasoningEffortForScheduling(body, model))
+		})
+	}
+}
+
+func TestGPT63ResponsesForwardReportsEffectiveReasoningEffort(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	body := []byte(`{"model":"gpt-6.3-astra","reasoning":{"effort":"low"},"input":[{"type":"configuration_update","reasoning":{"effort":"disabled"}},{"role":"user","content":"continue"}],"stream":false}`)
+	for _, route := range []string{"native", "passthrough"} {
+		t.Run(route, func(t *testing.T) {
+			account := &Account{
+				Platform:    PlatformOpenAI,
+				Type:        AccountTypeAPIKey,
+				Credentials: map[string]any{"api_key": "test-key", "base_url": "https://upstream.example"},
+				Extra:       map[string]any{"openai_passthrough": route == "passthrough"},
+			}
+			upstream := &httpUpstreamRecorder{resp: &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"usage":{"input_tokens":1,"output_tokens":2}}`)),
+			}}
+			gateway := &OpenAIGatewayService{cfg: &config.Config{}, httpUpstream: upstream}
+			request, _ := gin.CreateTestContext(httptest.NewRecorder())
+			request.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+			SetOpenAIClientTransport(request, OpenAIClientTransportHTTP)
+			ctx := WithOpenAIReasoningEffortPolicy(context.Background(), "high", nil, ReasoningEffortOverLimitDowngrade)
+			result, err := gateway.Forward(ctx, request, account, body)
+
+			require.NoError(t, err)
+			require.Equal(t, "low", gjson.GetBytes(upstream.lastBody, "reasoning.effort").String())
+			require.Equal(t, "high", gjson.GetBytes(upstream.lastBody, "input.0.reasoning.effort").String())
+			require.NotNil(t, result.ReasoningEffort)
+			require.Equal(t, "high", *result.ReasoningEffort)
+		})
+	}
+}
+
 func TestExtractOpenAIReasoningEffortModelCandidates(t *testing.T) {
 	reqBody := map[string]any{"model": "gpt-5.3-codex-high", "input": "hello"}
 
