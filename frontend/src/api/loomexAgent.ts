@@ -39,6 +39,7 @@ export interface LoomexAgentLatestRelease {
 export interface LoomexAgentOnlineDevice {
   user_id: number
   user_email: string
+  user_online_count?: number
   device_id: string
   device_name: string
   os: string

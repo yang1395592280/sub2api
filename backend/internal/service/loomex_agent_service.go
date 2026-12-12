@@ -188,15 +188,16 @@ type LoomexAgentHeartbeatResponse struct {
 }
 
 type LoomexAgentOnlineDevice struct {
-	UserID     int64     `json:"user_id"`
-	UserEmail  string    `json:"user_email"`
-	DeviceID   string    `json:"device_id"`
-	DeviceName string    `json:"device_name"`
-	OS         string    `json:"os"`
-	Arch       string    `json:"arch"`
-	AppVersion string    `json:"app_version"`
-	IP         string    `json:"ip"`
-	LastSeenAt time.Time `json:"last_seen_at"`
+	UserID          int64     `json:"user_id"`
+	UserEmail       string    `json:"user_email"`
+	UserOnlineCount int       `json:"user_online_count"`
+	DeviceID        string    `json:"device_id"`
+	DeviceName      string    `json:"device_name"`
+	OS              string    `json:"os"`
+	Arch            string    `json:"arch"`
+	AppVersion      string    `json:"app_version"`
+	IP              string    `json:"ip"`
+	LastSeenAt      time.Time `json:"last_seen_at"`
 }
 
 type LoomexAgentOnlineStats struct {
@@ -1001,13 +1002,13 @@ func (s *LoomexAgentService) GetOnlineStats(ctx context.Context) (*LoomexAgentOn
 	cutoff := time.Now().UTC().Add(-time.Duration(settings.OnlineTTLSeconds) * time.Second)
 	devices := s.listOnlineDevices(ctx, cutoff)
 
-	userIDSet := make(map[int64]struct{})
+	userDeviceCount := make(map[int64]int)
 	userIDs := make([]int64, 0, len(devices))
 	for _, d := range devices {
-		if _, exists := userIDSet[d.UserID]; !exists {
-			userIDSet[d.UserID] = struct{}{}
+		if _, exists := userDeviceCount[d.UserID]; !exists {
 			userIDs = append(userIDs, d.UserID)
 		}
+		userDeviceCount[d.UserID]++
 	}
 	emailMap := map[int64]string{}
 	if s.repo != nil && len(userIDs) > 0 {
@@ -1019,6 +1020,7 @@ func (s *LoomexAgentService) GetOnlineStats(ctx context.Context) (*LoomexAgentOn
 	platformBreakdown := make(map[string]int)
 	versionBreakdown := make(map[string]int)
 	for i := range devices {
+		devices[i].UserOnlineCount = userDeviceCount[devices[i].UserID]
 		if email := emailMap[devices[i].UserID]; email != "" {
 			devices[i].UserEmail = email
 		}
@@ -1034,12 +1036,25 @@ func (s *LoomexAgentService) GetOnlineStats(ctx context.Context) (*LoomexAgentOn
 		versionBreakdown[verKey]++
 	}
 
-	sort.Slice(devices, func(i, j int) bool {
-		return devices[i].LastSeenAt.After(devices[j].LastSeenAt)
+	// Deterministic stable order so periodic heartbeat updates do not cause rows to jump:
+	// group by user (users with more concurrent online devices first), then sort stably by device.
+	sort.SliceStable(devices, func(i, j int) bool {
+		if devices[i].UserOnlineCount != devices[j].UserOnlineCount {
+			return devices[i].UserOnlineCount > devices[j].UserOnlineCount
+		}
+		if devices[i].UserID != devices[j].UserID {
+			return devices[i].UserID < devices[j].UserID
+		}
+		nameI := strings.ToLower(strings.TrimSpace(devices[i].DeviceName))
+		nameJ := strings.ToLower(strings.TrimSpace(devices[j].DeviceName))
+		if nameI != nameJ {
+			return nameI < nameJ
+		}
+		return devices[i].DeviceID < devices[j].DeviceID
 	})
 
 	return &LoomexAgentOnlineStats{
-		OnlineUsers:       len(userIDSet),
+		OnlineUsers:       len(userDeviceCount),
 		OnlineDevices:     len(devices),
 		PlatformBreakdown: platformBreakdown,
 		VersionBreakdown:  versionBreakdown,

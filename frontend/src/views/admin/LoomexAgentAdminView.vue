@@ -250,7 +250,32 @@
         </form>
 
         <section class="card space-y-4 p-5">
-          <h2 class="font-semibold">当前在线设备列表</h2>
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div class="flex flex-wrap items-center gap-2">
+              <h2 class="font-semibold">当前在线设备列表</h2>
+              <span
+                v-if="stats && stats.online_devices > 0"
+                class="rounded-full bg-gray-100 px-2.5 py-0.5 text-xs text-gray-600 dark:bg-dark-700 dark:text-gray-300"
+              >
+                {{ stats.online_users }} 个账号 · {{ stats.online_devices }} 台设备
+              </span>
+              <span
+                v-if="multiDeviceUserCount > 0"
+                class="rounded-full bg-blue-100 px-2.5 py-0.5 text-xs font-medium text-blue-700 dark:bg-blue-900/40 dark:text-blue-300"
+              >
+                {{ multiDeviceUserCount }} 个账号多设备在线
+              </span>
+            </div>
+            <label class="flex items-center gap-2 text-xs text-gray-500">
+              <span>排序方式</span>
+              <select v-model="deviceSortMode" class="input !w-auto !py-1 text-xs">
+                <option value="user_devices_desc">多设备优先（按账号稳定归组）</option>
+                <option value="user_id_asc">按用户 ID（稳定）</option>
+                <option value="version_desc">按客户端版本（降序）</option>
+                <option value="last_seen_desc">按最近心跳</option>
+              </select>
+            </label>
+          </div>
           <div class="overflow-x-auto">
             <table class="w-full text-left text-sm">
               <thead>
@@ -264,12 +289,34 @@
                 </tr>
               </thead>
               <tbody>
-                <tr v-if="!stats || stats.devices.length === 0">
+                <tr v-if="sortedOnlineDevices.length === 0">
                   <td colspan="6" class="p-6 text-center text-gray-400">当前无在线 Loomex Agent 设备</td>
                 </tr>
-                <tr v-for="d in stats?.devices || []" :key="`${d.user_id}:${d.device_id}`" class="border-t dark:border-dark-600">
+                <tr
+                  v-for="(d, idx) in sortedOnlineDevices"
+                  :key="`${d.user_id}:${d.device_id}`"
+                  class="border-t dark:border-dark-600"
+                  :class="
+                    idx > 0 && sortedOnlineDevices[idx - 1].user_id === d.user_id
+                      ? 'bg-gray-50/60 dark:bg-dark-700/30'
+                      : ''
+                  "
+                >
                   <td class="p-2">
-                    <div class="font-medium">{{ d.user_email || `User #${d.user_id}` }}</div>
+                    <div class="flex flex-wrap items-center gap-1.5">
+                      <span class="font-medium">{{ d.user_email || `User #${d.user_id}` }}</span>
+                      <span
+                        class="rounded-full px-2 py-0.5 text-[11px] font-medium"
+                        :class="
+                          getUserOnlineCount(d) > 1
+                            ? 'bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-300'
+                            : 'bg-gray-100 text-gray-500 dark:bg-dark-700 dark:text-gray-400'
+                        "
+                        :title="`该账号当前共有 ${getUserOnlineCount(d)} 台设备在线`"
+                      >
+                        {{ getUserOnlineCount(d) }} 台在线
+                      </span>
+                    </div>
                     <div class="text-xs text-gray-400">ID: {{ d.user_id }}</div>
                   </td>
                   <td class="p-2">
@@ -739,6 +786,7 @@ import {
   type CommunityPluginReportItem,
   type LoomexAgentDailyTrendPoint,
   type LoomexAgentInviteConfig,
+  type LoomexAgentOnlineDevice,
   type LoomexAgentOnlineStats,
   type LoomexAgentSettings,
   type LoomexAgentUsageAnalytics,
@@ -758,6 +806,7 @@ const savingInviteConfig = ref(false)
 const inviteSaveMessage = ref('')
 const inviteSaveError = ref('')
 const stats = ref<LoomexAgentOnlineStats | null>(null)
+const deviceSortMode = ref<'user_devices_desc' | 'user_id_asc' | 'version_desc' | 'last_seen_desc'>('user_devices_desc')
 const settings = reactive<LoomexAgentSettings>({
   discount_enabled: true,
   discount_multiplier: 0.8,
@@ -801,8 +850,73 @@ const pluginReportsMap = reactive<Record<number, CommunityPluginReportItem[]>>({
 
 let pollTimer: number | null = null
 
-const platformEntries = computed(() => Object.entries(stats.value?.platform_breakdown || {}))
-const versionEntries = computed(() => Object.entries(stats.value?.version_breakdown || {}))
+const platformEntries = computed(() =>
+  Object.entries(stats.value?.platform_breakdown || {}).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+)
+const versionEntries = computed(() =>
+  Object.entries(stats.value?.version_breakdown || {}).sort((a, b) => compareSemver(a[0], b[0]))
+)
+
+const userOnlineCountMap = computed(() => {
+  const counts: Record<number, number> = {}
+  for (const d of stats.value?.devices || []) {
+    counts[d.user_id] = (counts[d.user_id] || 0) + 1
+  }
+  return counts
+})
+
+const multiDeviceUserCount = computed(
+  () => Object.values(userOnlineCountMap.value).filter((count) => count > 1).length
+)
+
+function getUserOnlineCount(device: LoomexAgentOnlineDevice): number {
+  if (typeof device.user_online_count === 'number' && device.user_online_count > 0) {
+    return device.user_online_count
+  }
+  return userOnlineCountMap.value[device.user_id] || 1
+}
+
+function compareSemver(a: string, b: string): number {
+  const partsA = (a || '').replace(/^v/i, '').split('.').map((p) => parseInt(p, 10) || 0)
+  const partsB = (b || '').replace(/^v/i, '').split('.').map((p) => parseInt(p, 10) || 0)
+  const len = Math.max(partsA.length, partsB.length)
+  for (let i = 0; i < len; i++) {
+    const diff = (partsA[i] || 0) - (partsB[i] || 0)
+    if (diff !== 0) return diff
+  }
+  return (a || '').localeCompare(b || '')
+}
+
+function compareDeviceIdentity(a: LoomexAgentOnlineDevice, b: LoomexAgentOnlineDevice): number {
+  if (a.user_id !== b.user_id) return a.user_id - b.user_id
+  const nameDiff = (a.device_name || '').trim().toLowerCase().localeCompare((b.device_name || '').trim().toLowerCase())
+  if (nameDiff !== 0) return nameDiff
+  return (a.device_id || '').localeCompare(b.device_id || '')
+}
+
+const sortedOnlineDevices = computed(() => {
+  const list = [...(stats.value?.devices || [])]
+  list.sort((a, b) => {
+    if (deviceSortMode.value === 'user_devices_desc') {
+      const countDiff = getUserOnlineCount(b) - getUserOnlineCount(a)
+      if (countDiff !== 0) return countDiff
+      return compareDeviceIdentity(a, b)
+    }
+    if (deviceSortMode.value === 'user_id_asc') {
+      return compareDeviceIdentity(a, b)
+    }
+    if (deviceSortMode.value === 'version_desc') {
+      const verDiff = compareSemver(b.app_version, a.app_version)
+      if (verDiff !== 0) return verDiff
+      return compareDeviceIdentity(a, b)
+    }
+    const timeA = Date.parse(a.last_seen_at || '') || 0
+    const timeB = Date.parse(b.last_seen_at || '') || 0
+    if (timeB !== timeA) return timeB - timeA
+    return compareDeviceIdentity(a, b)
+  })
+  return list
+})
 const maxDailySiteCost = computed(() => {
   const list = analytics.value?.daily || []
   return Math.max(0.0001, ...list.map((d) => Math.max(d.site_actual_cost, d.app_actual_cost)))

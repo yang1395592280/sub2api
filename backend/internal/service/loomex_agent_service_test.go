@@ -569,3 +569,81 @@ func TestLoomexAgentService_MinDiscountVersion(t *testing.T) {
 	require.True(t, oldOk2)
 	require.InDelta(t, 0.8, disc2, 1e-9)
 }
+
+func TestLoomexAgentService_OnlineDevicesStableOrderAndUserCount(t *testing.T) {
+	ctx := context.Background()
+	svc := NewLoomexAgentService(nil, nil, nil)
+
+	// User 10 has 1 device; User 20 has 2 devices; User 5 has 1 device.
+	regU10, err := svc.RegisterSession(ctx, 10, LoomexAgentRegisterRequest{
+		DeviceID:   "dev-u10-a",
+		DeviceName: "Win-Office",
+		OS:         "windows",
+		Arch:       "x86_64",
+		AppVersion: "0.1.62",
+	}, "198.51.100.10")
+	require.NoError(t, err)
+
+	_, err = svc.RegisterSession(ctx, 20, LoomexAgentRegisterRequest{
+		DeviceID:   "dev-u20-b",
+		DeviceName: "MacBook-Pro",
+		OS:         "macos",
+		Arch:       "aarch64",
+		AppVersion: "0.1.62",
+	}, "198.51.100.20")
+	require.NoError(t, err)
+
+	_, err = svc.RegisterSession(ctx, 20, LoomexAgentRegisterRequest{
+		DeviceID:   "dev-u20-a",
+		DeviceName: "Home-PC",
+		OS:         "windows",
+		Arch:       "x86_64",
+		AppVersion: "0.1.61",
+	}, "198.51.100.21")
+	require.NoError(t, err)
+
+	_, err = svc.RegisterSession(ctx, 5, LoomexAgentRegisterRequest{
+		DeviceID:   "dev-u5-a",
+		DeviceName: "Linux-Box",
+		OS:         "linux",
+		Arch:       "x86_64",
+		AppVersion: "0.1.62",
+	}, "198.51.100.5")
+	require.NoError(t, err)
+
+	statsBefore, err := svc.GetOnlineStats(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 3, statsBefore.OnlineUsers)
+	require.Equal(t, 4, statsBefore.OnlineDevices)
+	require.Len(t, statsBefore.Devices, 4)
+
+	// User 20 (2 devices) comes first, sorted by device_name: Home-PC then MacBook-Pro;
+	// followed by User 5 (1 device) then User 10 (1 device).
+	require.Equal(t, []string{"dev-u20-a", "dev-u20-b", "dev-u5-a", "dev-u10-a"}, []string{
+		statsBefore.Devices[0].DeviceID,
+		statsBefore.Devices[1].DeviceID,
+		statsBefore.Devices[2].DeviceID,
+		statsBefore.Devices[3].DeviceID,
+	})
+	require.Equal(t, 2, statsBefore.Devices[0].UserOnlineCount)
+	require.Equal(t, 2, statsBefore.Devices[1].UserOnlineCount)
+	require.Equal(t, 1, statsBefore.Devices[2].UserOnlineCount)
+	require.Equal(t, 1, statsBefore.Devices[3].UserOnlineCount)
+
+	// Heartbeat from User 10 updates LastSeenAt, but must NOT disturb the deterministic row order.
+	time.Sleep(15 * time.Millisecond)
+	_, err = svc.Heartbeat(ctx, 10, LoomexAgentHeartbeatRequest{
+		SessionToken: regU10.SessionToken,
+		AppVersion:   "0.1.62",
+	}, "198.51.100.10")
+	require.NoError(t, err)
+
+	statsAfter, err := svc.GetOnlineStats(ctx)
+	require.NoError(t, err)
+	require.Equal(t, []string{"dev-u20-a", "dev-u20-b", "dev-u5-a", "dev-u10-a"}, []string{
+		statsAfter.Devices[0].DeviceID,
+		statsAfter.Devices[1].DeviceID,
+		statsAfter.Devices[2].DeviceID,
+		statsAfter.Devices[3].DeviceID,
+	})
+}
