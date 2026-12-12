@@ -154,9 +154,14 @@ func TestOpenAIBalancedSchedulerSeparatesExpensiveReasoningEffortHealth(t *testi
 	high.ReasoningEffort = "high"
 	xhigh := base
 	xhigh.ReasoningEffort = "xhigh"
+	max := base
+	max.RequestedModel = "gpt-6.3-astra"
+	max.ReasoningEffort = ExtractOpenAIReasoningEffortForScheduling([]byte(`{"reasoning":{"effort":"max"}}`), max.RequestedModel)
 	require.Equal(t, "gpt-5.6-sol", svc.openAIBalancedHealthKeyForCandidate(account, base).ModelFamily)
 	require.Equal(t, "gpt-5.6-sol#effort=high", svc.openAIBalancedHealthKeyForCandidate(account, high).ModelFamily)
 	require.Equal(t, "gpt-5.6-sol#effort=xhigh", svc.openAIBalancedHealthKeyForCandidate(account, xhigh).ModelFamily)
+	require.Equal(t, "xhigh", max.ReasoningEffort)
+	require.Equal(t, "gpt-6.3-astra#effort=xhigh", svc.openAIBalancedHealthKeyForCandidate(account, max).ModelFamily)
 }
 
 func TestOpenAIBalancedSchedulerUsesGroupPriority(t *testing.T) {
