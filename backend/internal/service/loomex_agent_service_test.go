@@ -647,3 +647,74 @@ func TestLoomexAgentService_OnlineDevicesStableOrderAndUserCount(t *testing.T) {
 		statsAfter.Devices[3].DeviceID,
 	})
 }
+
+func TestLoomexAgentService_RemoteSignalsAndDeviceControlMetadata(t *testing.T) {
+	ctx := context.Background()
+	svc := NewLoomexAgentService(nil, nil, nil)
+
+	// Default L3 relay URL pins to high-bandwidth www.loomex.lol.
+	require.Equal(t, "https://www.loomex.lol", svc.GetRemoteL3RelayURL())
+
+	// Snapshot persists remote control metadata.
+	err := svc.UpsertRemoteSnapshot(ctx, 55, RemoteDeviceSnapshot{
+		DeviceID:             "pc-home",
+		DeviceName:           "Home Mac",
+		OS:                   "macos",
+		Arch:                 "aarch64",
+		RemoteControlEnabled: true,
+		RemoteAuthMode:       "password",
+		RemoteCapabilities:   []string{"L1", "L2"},
+	})
+	require.NoError(t, err)
+
+	devices, err := svc.ListRemoteDevices(ctx, 55)
+	require.NoError(t, err)
+	require.Len(t, devices, 1)
+	require.True(t, devices[0].RemoteControlEnabled)
+	require.Equal(t, "password", devices[0].RemoteAuthMode)
+	require.Equal(t, []string{"L1", "L2"}, devices[0].RemoteCapabilities)
+
+	// Dispatch encrypted signal from pc-office -> pc-home under same user.
+	sig, err := svc.DispatchRemoteSignal(ctx, 55, RemoteSignalMessage{
+		FromDeviceID:   "pc-office",
+		FromDeviceName: "Office Win",
+		TargetDeviceID: "pc-home",
+		SessionID:      "rc_sess_1",
+		Kind:           "auth_req",
+		Level:          "L1",
+		Payload:        []byte(`{"eph_pub":"abc"}`),
+	})
+	require.NoError(t, err)
+	require.NotEmpty(t, sig.ID)
+
+	// Cross-user poll must see nothing.
+	otherUserSignals, err := svc.PollRemoteSignals(ctx, 99, "pc-home")
+	require.NoError(t, err)
+	require.Empty(t, otherUserSignals)
+
+	// Target device polls once and drains queue.
+	polled, err := svc.PollRemoteSignals(ctx, 55, "pc-home")
+	require.NoError(t, err)
+	require.Len(t, polled, 1)
+	require.Equal(t, "auth_req", polled[0].Kind)
+	require.Equal(t, "pc-office", polled[0].FromDeviceID)
+
+	polledAgain, err := svc.PollRemoteSignals(ctx, 55, "pc-home")
+	require.NoError(t, err)
+	require.Empty(t, polledAgain)
+
+	// Self-signaling and unsupported kinds are rejected.
+	_, err = svc.DispatchRemoteSignal(ctx, 55, RemoteSignalMessage{
+		FromDeviceID:   "pc-home",
+		TargetDeviceID: "pc-home",
+		Kind:           "auth_req",
+	})
+	require.ErrorIs(t, err, ErrRemoteSignalInvalid)
+
+	_, err = svc.DispatchRemoteSignal(ctx, 55, RemoteSignalMessage{
+		FromDeviceID:   "pc-office",
+		TargetDeviceID: "pc-home",
+		Kind:           "evil_kind",
+	})
+	require.ErrorIs(t, err, ErrRemoteSignalInvalid)
+}

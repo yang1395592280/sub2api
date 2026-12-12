@@ -277,7 +277,10 @@ func (h *LoomexAgentHandler) SyncListDevices(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
-	response.Success(c, gin.H{"devices": devices})
+	response.Success(c, gin.H{
+		"devices":      devices,
+		"l3_relay_url": h.agentService.GetRemoteL3RelayURL(),
+	})
 }
 
 func (h *LoomexAgentHandler) SyncDispatchCommand(c *gin.Context) {
@@ -320,6 +323,44 @@ func (h *LoomexAgentHandler) SyncPollCommands(c *gin.Context) {
 		return
 	}
 	response.Success(c, gin.H{"commands": cmds})
+}
+
+func (h *LoomexAgentHandler) SyncDispatchSignal(c *gin.Context) {
+	subject, ok := middleware.GetAuthSubjectFromContext(c)
+	if !ok {
+		response.Unauthorized(c, "User not authenticated")
+		return
+	}
+	var sig service.RemoteSignalMessage
+	if err := c.ShouldBindJSON(&sig); err != nil {
+		response.BadRequest(c, "Invalid signal payload")
+		return
+	}
+	dispatched, err := h.agentService.DispatchRemoteSignal(c.Request.Context(), subject.UserID, sig)
+	if err != nil {
+		if errors.Is(err, service.ErrRemoteSignalInvalid) {
+			response.BadRequest(c, err.Error())
+			return
+		}
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, dispatched)
+}
+
+func (h *LoomexAgentHandler) SyncPollSignals(c *gin.Context) {
+	subject, ok := middleware.GetAuthSubjectFromContext(c)
+	if !ok {
+		response.Unauthorized(c, "User not authenticated")
+		return
+	}
+	deviceID := strings.TrimSpace(c.Query("device_id"))
+	signals, err := h.agentService.PollRemoteSignals(c.Request.Context(), subject.UserID, deviceID)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, gin.H{"signals": signals})
 }
 
 func (h *LoomexAgentHandler) SyncNotifyUIResolved(c *gin.Context) {
@@ -486,6 +527,7 @@ func (h *LoomexAgentHandler) SyncWebSocket(c *gin.Context) {
 			Type       string                        `json:"type"`
 			Snapshot   *service.RemoteDeviceSnapshot `json:"snapshot,omitempty"`
 			Command    *service.RemoteCommand        `json:"command,omitempty"`
+			Signal     *service.RemoteSignalMessage  `json:"signal,omitempty"`
 			DeviceID   string                        `json:"device_id,omitempty"`
 			RequestID  string                        `json:"request_id,omitempty"`
 			ResolvedBy string                        `json:"resolved_by,omitempty"`
@@ -523,6 +565,13 @@ func (h *LoomexAgentHandler) SyncWebSocket(c *gin.Context) {
 		case "command":
 			if envelope.Command != nil {
 				_, _ = h.agentService.DispatchRemoteCommand(c.Request.Context(), subject.UserID, *envelope.Command)
+			}
+		case "remote_signal":
+			if envelope.Signal != nil {
+				if envelope.Signal.FromDeviceID == "" {
+					envelope.Signal.FromDeviceID = deviceID
+				}
+				_, _ = h.agentService.DispatchRemoteSignal(c.Request.Context(), subject.UserID, *envelope.Signal)
 			}
 		}
 	}

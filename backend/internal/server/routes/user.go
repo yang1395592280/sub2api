@@ -69,6 +69,8 @@ func RegisterUserRoutes(
 					agent.GET("/sync/devices", h.LoomexAgent.SyncListDevices)
 					agent.POST("/sync/commands", h.LoomexAgent.SyncDispatchCommand)
 					agent.GET("/sync/commands/poll", h.LoomexAgent.SyncPollCommands)
+					agent.POST("/sync/signals", h.LoomexAgent.SyncDispatchSignal)
+					agent.GET("/sync/signals/poll", h.LoomexAgent.SyncPollSignals)
 					agent.POST("/sync/ui-resolved", h.LoomexAgent.SyncNotifyUIResolved)
 					agent.POST("/sync/assets", h.LoomexAgent.SyncUploadPreviewAsset)
 					agent.GET("/sync/assets/:asset_id", h.LoomexAgent.SyncGetPreviewAsset)
