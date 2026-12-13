@@ -363,6 +363,39 @@ func (h *LoomexAgentHandler) SyncPollSignals(c *gin.Context) {
 	response.Success(c, gin.H{"signals": signals})
 }
 
+func (h *LoomexAgentHandler) SyncIssueRelayTicket(c *gin.Context) {
+	subject, ok := middleware.GetAuthSubjectFromContext(c)
+	if !ok {
+		response.Unauthorized(c, "User not authenticated")
+		return
+	}
+	var req struct {
+		DeviceID  string `json:"device_id"`
+		SessionID string `json:"session_id"`
+		Role      string `json:"role"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "Invalid relay ticket payload")
+		return
+	}
+	ticket, err := h.agentService.IssueRemoteRelayTicket(
+		c.Request.Context(),
+		subject.UserID,
+		req.DeviceID,
+		req.SessionID,
+		req.Role,
+	)
+	if err != nil {
+		if errors.Is(err, service.ErrRemoteSignalInvalid) {
+			response.BadRequest(c, err.Error())
+			return
+		}
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, ticket)
+}
+
 func (h *LoomexAgentHandler) SyncNotifyUIResolved(c *gin.Context) {
 	subject, ok := middleware.GetAuthSubjectFromContext(c)
 	if !ok {

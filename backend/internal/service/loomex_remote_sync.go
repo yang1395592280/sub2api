@@ -2,11 +2,15 @@ package service
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -32,8 +36,11 @@ const (
 	remoteMaxTurnsPerSession        = 12
 	remoteMaxPendingCommandsPerDev  = 30
 	remoteMaxPendingSignalsPerDev   = 120
+	remoteRelayTicketTTL            = 10 * time.Minute
 	defaultRemoteL3RelayURL         = "https://www.loomex.lol"
 )
+
+var validRemoteSessionIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{8,96}$`)
 
 var (
 	ErrRemoteApprovalAlreadyResolved = errors.New("该请求已在其他设备处理完成")
@@ -916,6 +923,69 @@ func isAllowedRemoteSignalKind(kind string) bool {
 	}
 }
 
+type RemoteRelayTicket struct {
+	Ticket    string `json:"ticket"`
+	ExpiresAt int64  `json:"expires_at"`
+	RelayURL  string `json:"relay_url"`
+}
+
+func (s *LoomexAgentService) isRegisteredRemoteDevice(ctx context.Context, userID int64, deviceID string) bool {
+	cleanID := strings.TrimSpace(deviceID)
+	if userID <= 0 || cleanID == "" {
+		return false
+	}
+	if onlineSet := s.onlineDeviceKeySet(ctx); onlineSet[fmt.Sprintf("%d:%s", userID, cleanID)] {
+		return true
+	}
+	devices, err := s.ListUserDevices(ctx, userID)
+	if err == nil {
+		for _, dev := range devices {
+			if strings.TrimSpace(dev.DeviceID) == cleanID {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// IssueRemoteRelayTicket mints a short-lived stateless HMAC-SHA256 ticket verified by
+// `loomex-remote-relay` on www.loomex.lol so anonymous clients cannot hijack sessions or abuse relay bandwidth.
+func (s *LoomexAgentService) IssueRemoteRelayTicket(
+	ctx context.Context,
+	userID int64,
+	deviceID, sessionID, role string,
+) (*RemoteRelayTicket, error) {
+	if userID <= 0 {
+		return nil, ErrRemoteSignalInvalid
+	}
+	cleanDevice := strings.TrimSpace(deviceID)
+	cleanSession := strings.TrimSpace(sessionID)
+	cleanRole := strings.ToLower(strings.TrimSpace(role))
+	if cleanRole != "host" && cleanRole != "controller" {
+		return nil, fmt.Errorf("%w: invalid relay role", ErrRemoteSignalInvalid)
+	}
+	if !validRemoteSessionIDPattern.MatchString(cleanSession) {
+		return nil, fmt.Errorf("%w: invalid session_id format", ErrRemoteSignalInvalid)
+	}
+	if !s.isRegisteredRemoteDevice(ctx, userID, cleanDevice) {
+		return nil, fmt.Errorf("%w: unregistered device_id", ErrRemoteSignalInvalid)
+	}
+
+	expiresAt := time.Now().Add(remoteRelayTicketTTL).Unix()
+	secret := strings.TrimSpace(os.Getenv("LOOMEX_REMOTE_RELAY_SECRET"))
+	ticket := ""
+	if secret != "" {
+		mac := hmac.New(sha256.New, []byte(secret))
+		_, _ = fmt.Fprintf(mac, "loomex-relay-v1|%s|%s|%d", cleanSession, cleanRole, expiresAt)
+		ticket = fmt.Sprintf("%d.%s", expiresAt, hex.EncodeToString(mac.Sum(nil)))
+	}
+	return &RemoteRelayTicket{
+		Ticket:    ticket,
+		ExpiresAt: expiresAt,
+		RelayURL:  s.GetRemoteL3RelayURL(),
+	}, nil
+}
+
 // DispatchRemoteSignal forwards an end-to-end encrypted control/signaling packet
 // between two devices signed into the exact same user account.
 func (s *LoomexAgentService) DispatchRemoteSignal(ctx context.Context, userID int64, sig RemoteSignalMessage) (*RemoteSignalMessage, error) {
@@ -934,6 +1004,14 @@ func (s *LoomexAgentService) DispatchRemoteSignal(ctx context.Context, userID in
 	}
 	if sig.FromDeviceID == sig.TargetDeviceID {
 		return nil, fmt.Errorf("%w: cannot signal the same device", ErrRemoteSignalInvalid)
+	}
+	// Enforce strict registered device ownership so a compromised JWT cannot spoof arbitrary
+	// random from_device_id values to bypass the host's per-device password lockout.
+	if !s.isRegisteredRemoteDevice(ctx, userID, sig.FromDeviceID) {
+		return nil, fmt.Errorf("%w: from_device_id is not a registered device of this account", ErrRemoteSignalInvalid)
+	}
+	if !s.isRegisteredRemoteDevice(ctx, userID, sig.TargetDeviceID) {
+		return nil, fmt.Errorf("%w: target_device_id is not a registered device of this account", ErrRemoteSignalInvalid)
 	}
 	if !isAllowedRemoteSignalKind(sig.Kind) {
 		return nil, fmt.Errorf("%w: unsupported signal kind %q", ErrRemoteSignalInvalid, sig.Kind)
@@ -985,14 +1063,22 @@ func (s *LoomexAgentService) PollRemoteSignals(ctx context.Context, userID int64
 	if userID <= 0 || deviceID == "" {
 		return []RemoteSignalMessage{}, nil
 	}
+	if !s.isRegisteredRemoteDevice(ctx, userID, deviceID) {
+		return []RemoteSignalMessage{}, nil
+	}
 	key := fmt.Sprintf("%d:%s", userID, deviceID)
 	if s.redis != nil {
 		listKey := redisKeyRemoteSignalQueuePrefix + key
-		rawList, err := s.redis.LRange(ctx, listKey, 0, -1).Result()
-		if err != nil || len(rawList) == 0 {
+		pipe := s.redis.TxPipeline()
+		lrange := pipe.LRange(ctx, listKey, 0, -1)
+		pipe.Del(ctx, listKey)
+		if _, err := pipe.Exec(ctx); err != nil {
 			return []RemoteSignalMessage{}, nil
 		}
-		_ = s.redis.Del(ctx, listKey).Err()
+		rawList := lrange.Val()
+		if len(rawList) == 0 {
+			return []RemoteSignalMessage{}, nil
+		}
 		out := make([]RemoteSignalMessage, 0, len(rawList))
 		for _, item := range rawList {
 			var sig RemoteSignalMessage

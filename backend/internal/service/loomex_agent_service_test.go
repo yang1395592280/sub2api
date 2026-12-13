@@ -655,8 +655,26 @@ func TestLoomexAgentService_RemoteSignalsAndDeviceControlMetadata(t *testing.T) 
 	// Default L3 relay URL pins to high-bandwidth www.loomex.lol.
 	require.Equal(t, "https://www.loomex.lol", svc.GetRemoteL3RelayURL())
 
+	// Register both devices under user 55.
+	_, err := svc.RegisterSession(ctx, 55, LoomexAgentRegisterRequest{
+		DeviceID:   "pc-home",
+		DeviceName: "Home Mac",
+		OS:         "macos",
+		Arch:       "aarch64",
+		AppVersion: "0.1.64",
+	}, "127.0.0.1")
+	require.NoError(t, err)
+	_, err = svc.RegisterSession(ctx, 55, LoomexAgentRegisterRequest{
+		DeviceID:   "pc-office",
+		DeviceName: "Office Win",
+		OS:         "windows",
+		Arch:       "x86_64",
+		AppVersion: "0.1.64",
+	}, "127.0.0.1")
+	require.NoError(t, err)
+
 	// Snapshot persists remote control metadata.
-	err := svc.UpsertRemoteSnapshot(ctx, 55, RemoteDeviceSnapshot{
+	err = svc.UpsertRemoteSnapshot(ctx, 55, RemoteDeviceSnapshot{
 		DeviceID:             "pc-home",
 		DeviceName:           "Home Mac",
 		OS:                   "macos",
@@ -670,9 +688,20 @@ func TestLoomexAgentService_RemoteSignalsAndDeviceControlMetadata(t *testing.T) 
 	devices, err := svc.ListRemoteDevices(ctx, 55)
 	require.NoError(t, err)
 	require.Len(t, devices, 1)
-	require.True(t, devices[0].RemoteControlEnabled)
-	require.Equal(t, "password", devices[0].RemoteAuthMode)
-	require.Equal(t, []string{"L1", "L2"}, devices[0].RemoteCapabilities)
+	homeDev := &devices[0]
+	require.True(t, homeDev.RemoteControlEnabled)
+	require.Equal(t, "password", homeDev.RemoteAuthMode)
+	require.Equal(t, []string{"L1", "L2"}, homeDev.RemoteCapabilities)
+
+	// Spoofed unregistered from_device_id must be rejected to prevent lockout bypass.
+	_, err = svc.DispatchRemoteSignal(ctx, 55, RemoteSignalMessage{
+		FromDeviceID:   "spoofed-device-999",
+		TargetDeviceID: "pc-home",
+		SessionID:      "rc_sess_spoof",
+		Kind:           "auth_req",
+		Level:          "L1",
+	})
+	require.ErrorIs(t, err, ErrRemoteSignalInvalid)
 
 	// Dispatch encrypted signal from pc-office -> pc-home under same user.
 	sig, err := svc.DispatchRemoteSignal(ctx, 55, RemoteSignalMessage{
@@ -702,6 +731,18 @@ func TestLoomexAgentService_RemoteSignalsAndDeviceControlMetadata(t *testing.T) 
 	polledAgain, err := svc.PollRemoteSignals(ctx, 55, "pc-home")
 	require.NoError(t, err)
 	require.Empty(t, polledAgain)
+
+	// Relay ticket issuance enforces device ownership & signs with LOOMEX_REMOTE_RELAY_SECRET.
+	t.Setenv("LOOMEX_REMOTE_RELAY_SECRET", "unit-test-relay-secret-32bytes!!")
+	ticket, err := svc.IssueRemoteRelayTicket(ctx, 55, "pc-office", "rc_session_123456", "controller")
+	require.NoError(t, err)
+	require.Contains(t, ticket.Ticket, ".")
+	require.Equal(t, "https://www.loomex.lol", ticket.RelayURL)
+
+	_, err = svc.IssueRemoteRelayTicket(ctx, 55, "spoofed-dev", "rc_session_123456", "controller")
+	require.ErrorIs(t, err, ErrRemoteSignalInvalid)
+	_, err = svc.IssueRemoteRelayTicket(ctx, 55, "pc-office", "bad", "controller")
+	require.ErrorIs(t, err, ErrRemoteSignalInvalid)
 
 	// Self-signaling and unsupported kinds are rejected.
 	_, err = svc.DispatchRemoteSignal(ctx, 55, RemoteSignalMessage{
