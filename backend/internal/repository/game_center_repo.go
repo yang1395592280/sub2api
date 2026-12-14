@@ -26,19 +26,19 @@ func NewGameCenterRepository(_ *dbent.Client, sqlDB *sql.DB) service.GameCenterR
 
 func (r *gameCenterRepository) GetUserAssets(ctx context.Context, userID int64) (*service.GameCenterAssets, error) {
 	var assets service.GameCenterAssets
-	var checkin, liyu, gift float64
+	var wallet service.WalletBalance
 	err := r.db.QueryRowContext(ctx, `
 		SELECT balance, checkin_balance, liyu_balance, gift_balance, points
 		FROM users
 		WHERE id = $1 AND deleted_at IS NULL
-	`, userID).Scan(&assets.Balance, &checkin, &liyu, &gift, &assets.Points)
+	`, userID).Scan(&assets.Balance, &wallet.Checkin, &wallet.Liyu, &wallet.Gift, &assets.Points)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, service.ErrUserNotFound
 	}
 	if err != nil {
 		return nil, err
 	}
-	assets.WelfareBalance = math.Max(0, checkin) + math.Max(0, liyu) + math.Max(0, gift)
+	assets.WelfareBalance = wallet.PositiveWelfare()
 	return &assets, nil
 }
 
@@ -92,14 +92,14 @@ func (r *gameCenterRepository) ExchangeBalanceToPoints(ctx context.Context, inpu
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	var checkin, liyu, gift float64
+	var wallet service.WalletBalance
 	var pointsBefore int64
 	err = tx.QueryRowContext(ctx, `
 		SELECT checkin_balance, liyu_balance, gift_balance, points
 		FROM users
 		WHERE id = $1 AND deleted_at IS NULL
 		FOR UPDATE
-	`, input.UserID).Scan(&checkin, &liyu, &gift, &pointsBefore)
+	`, input.UserID).Scan(&wallet.Checkin, &wallet.Liyu, &wallet.Gift, &pointsBefore)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, service.ErrUserNotFound
 	}
@@ -107,29 +107,25 @@ func (r *gameCenterRepository) ExchangeBalanceToPoints(ctx context.Context, inpu
 		return nil, err
 	}
 
-	totalWelfare := math.Max(0, checkin) + math.Max(0, liyu) + math.Max(0, gift)
-	if totalWelfare < input.Amount {
+	// 以加锁后的福利净额为上限，避免并发兑换或活动扣款后透支福利。
+	if wallet.PositiveWelfare() < input.Amount {
 		return nil, service.ErrGameCenterInsufficientBalance
 	}
 
-	// 按优先级分配扣除福利余额：优先扣 checkin，再扣 liyu，最后扣 gift
+	// 只有正余额来源参与扣款，保留签到、礼遇、赠送的扣款顺序。
 	remainingToDebit := input.Amount
 	var debitCheckin, debitLiyu, debitGift float64
 
-	if checkin > 0 && remainingToDebit > 0 {
-		take := math.Min(checkin, remainingToDebit)
-		debitCheckin = take
-		remainingToDebit -= take
+	if wallet.Checkin > 0 && remainingToDebit > 0 {
+		debitCheckin = math.Min(wallet.Checkin, remainingToDebit)
+		remainingToDebit -= debitCheckin
 	}
-	if liyu > 0 && remainingToDebit > 0 {
-		take := math.Min(liyu, remainingToDebit)
-		debitLiyu = take
-		remainingToDebit -= take
+	if wallet.Liyu > 0 && remainingToDebit > 0 {
+		debitLiyu = math.Min(wallet.Liyu, remainingToDebit)
+		remainingToDebit -= debitLiyu
 	}
-	if gift > 0 && remainingToDebit > 0 {
-		take := math.Min(gift, remainingToDebit)
-		debitGift = take
-		remainingToDebit -= take
+	if wallet.Gift > 0 && remainingToDebit > 0 {
+		debitGift = math.Min(wallet.Gift, remainingToDebit)
 	}
 
 	// 充值余额（Paid）绝对为 0

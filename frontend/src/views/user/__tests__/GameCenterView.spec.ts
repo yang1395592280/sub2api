@@ -63,6 +63,17 @@ describe('Game Center exchanges', () => {
     wrapper.unmount()
   })
 
+  it('blocks welfare conversion when the overview reports zero available welfare', async () => {
+    getOverview.mockResolvedValue({ ...overview(), welfare_balance: 0 })
+    const wrapper = await mountExchange()
+    await wrapper.findAll('input[type="number"]')[0].setValue(0.1)
+    const submit = wrapper.findAll('button').find(button => button.text() === '福利净额需大于 0 才能兑换')!
+    expect(submit.attributes('disabled')).toBeDefined()
+    await submit.trigger('click')
+    expect(exchangeBalanceToPoints).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
   it('enforces configured minimums and submits the chosen points', async () => {
     const wrapper = await mountExchange()
     const inputs = wrapper.findAll('input[type="number"]')

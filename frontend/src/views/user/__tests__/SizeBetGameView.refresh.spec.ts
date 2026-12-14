@@ -3,7 +3,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import SizeBetGameView from '../SizeBetGameView.vue'
 import type { SizeBetBet, SizeBetCurrentRoundView, SizeBetRoundSummary, SizeBetRoundsView } from '@/types/sizeBet'
 
-const { getCurrent, getRounds } = vi.hoisted(() => ({ getCurrent: vi.fn(), getRounds: vi.fn() }))
+const { getCurrent, getRounds, getOverview, exchangeBalanceToPoints, authStore } = vi.hoisted(() => ({
+  getCurrent: vi.fn(),
+  getRounds: vi.fn(),
+  getOverview: vi.fn(),
+  exchangeBalanceToPoints: vi.fn(),
+  authStore: { user: null as { welfare_balance: number; checkin_balance: number; liyu_balance: number; points: number } | null },
+}))
 
 vi.mock('@/api/sizeBet', () => ({ sizeBetAPI: {
   getCurrent,
@@ -11,11 +17,9 @@ vi.mock('@/api/sizeBet', () => ({ sizeBetAPI: {
   getRules: vi.fn().mockResolvedValue({ allowed_stakes: [2] }),
   getHistory: vi.fn().mockResolvedValue({ items: [] }),
 } }))
-vi.mock('@/api/gameCenter', () => ({ gameCenterAPI: {
-  getOverview: vi.fn().mockResolvedValue({ points: 100, exchange: {} }),
-} }))
+vi.mock('@/api/gameCenter', () => ({ gameCenterAPI: { getOverview, exchangeBalanceToPoints } }))
 vi.mock('@/stores/app', () => ({ useAppStore: () => ({ cachedPublicSettings: {} }) }))
-vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ user: null }) }))
+vi.mock('@/stores/auth', () => ({ useAuthStore: () => authStore }))
 vi.mock('vue-i18n', async () => ({
   ...await vi.importActual<typeof import('vue-i18n')>('vue-i18n'),
   useI18n: () => ({
@@ -74,6 +78,9 @@ enableAutoUnmount(afterEach)
 beforeEach(() => {
   vi.useFakeTimers()
   vi.setSystemTime(startsAt)
+  authStore.user = null
+  getOverview.mockReset().mockResolvedValue({ points: 100, exchange: {} })
+  exchangeBalanceToPoints.mockReset()
   getRounds.mockReset().mockResolvedValue(roundsPage([activeRound]))
   getCurrent.mockReset().mockImplementation(async () => currentView(Date.now() < startsAt + 4000 ? activeRound : nextRound))
 })
@@ -142,6 +149,26 @@ describe('size bet draw results', () => {
     expect(wrapper.text()).not.toContain('sizeBet.rounds.roundLabel 102')
     expect(getRounds).toHaveBeenCalledTimes(3)
   })
+})
+
+it('blocks quick exchange when cached net welfare is negative even with a positive source', async () => {
+  authStore.user = { welfare_balance: -13.99, checkin_balance: 0.01, liyu_balance: -14, points: 100 }
+  getOverview.mockResolvedValue({
+    points: 100,
+    exchange: { balance_to_points_enabled: true, balance_to_points_rate: 100 },
+  })
+
+  const wrapper = mountView()
+  await flushPromises()
+  await wrapper.get('button[title="使用福利余额补充筹码"]').trigger('click')
+  await wrapper.get('input[placeholder="金额(元)"]').setValue(0.01)
+
+  expect(wrapper.text()).toContain('可用 ¥0.00')
+  expect(wrapper.text()).toContain('福利净额需大于 0 才能兑换')
+  const submit = wrapper.findAll('button').find(button => button.text() === '确认换成 1 筹码')!
+  expect(submit.attributes('disabled')).toBeDefined()
+  await submit.trigger('click')
+  expect(exchangeBalanceToPoints).not.toHaveBeenCalled()
 })
 
 it('refreshes the market for a bettor and hides its counts after the round changes', async () => {

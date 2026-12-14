@@ -215,16 +215,34 @@ func TestGameWelfareAssetsAndUserSort(t *testing.T) {
 		}
 		require.Equal(t, want, []int64{users[0].ID, users[1].ID, users[2].ID})
 	}
-	// The game wallet counts only spendable positive buckets. A debt in one
-	// bucket must not hide the amount the exchange repository can actually debit.
 	require.NoError(t, tx.Commit())
 	t.Cleanup(func() {
+		_, err := integrationDB.Exec(`DELETE FROM game_points_ledger WHERE user_id=$1`, ids[1])
+		require.NoError(t, err)
+		_, err = integrationDB.Exec(`DELETE FROM game_points_exchanges WHERE user_id=$1`, ids[1])
+		require.NoError(t, err)
+		_, err = integrationDB.Exec(`DELETE FROM wallet_transactions WHERE user_id=$1`, ids[1])
+		require.NoError(t, err)
 		for _, id := range ids {
 			_, err := integrationDB.Exec(`DELETE FROM users WHERE id=$1`, id)
 			require.NoError(t, err)
 		}
 	})
-	assets, err := NewGameCenterRepository(client, integrationDB).GetUserAssets(ctx, ids[1])
+	gameRepo := NewGameCenterRepository(client, integrationDB)
+	assets, err := gameRepo.GetUserAssets(ctx, ids[1])
 	require.NoError(t, err)
-	require.Equal(t, float64(2), assets.WelfareBalance)
+	// 兑换概览和实际扣款都以净额为准，即使签到分项单独看还有 2。
+	require.Equal(t, float64(1), assets.WelfareBalance)
+	exchange := service.ExchangeBalanceToPointsInput{UserID: ids[1], Amount: 1.01, TargetPoints: 101, Rate: 100}
+	_, err = gameRepo.ExchangeBalanceToPoints(ctx, exchange)
+	require.ErrorIs(t, err, service.ErrGameCenterInsufficientBalance)
+
+	exchange.Amount, exchange.TargetPoints = 1, 100
+	_, err = gameRepo.ExchangeBalanceToPoints(ctx, exchange)
+	require.NoError(t, err)
+	assets, err = gameRepo.GetUserAssets(ctx, ids[1])
+	require.NoError(t, err)
+	require.Zero(t, assets.WelfareBalance)
+	require.Equal(t, float64(1), assets.Balance)
+	require.Equal(t, int64(100), assets.Points)
 }

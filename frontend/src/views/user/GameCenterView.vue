@@ -13,7 +13,7 @@
                 <p class="text-2xl font-bold text-amber-300">{{ formatPoints(overview?.points ?? authStore.user?.points ?? 0) }}</p>
               </div>
               <div class="rounded-2xl bg-white/10 px-4 py-2 ring-1 ring-white/15 backdrop-blur-sm">
-                <span class="text-xs text-cyan-200">可用福利余额</span>
+                <span class="text-xs text-cyan-200">可兑换福利</span>
                 <p class="text-2xl font-bold text-emerald-300">¥{{ totalWelfareBalance.toFixed(2) }}</p>
               </div>
             </div>
@@ -65,8 +65,8 @@
               </span>
             </div>
             <p class="mt-2 text-xs text-slate-500 dark:text-slate-400">
-              当前可用福利总额: <strong class="text-emerald-600 dark:text-emerald-400">¥{{ totalWelfareBalance.toFixed(2) }}</strong>
-              (优先扣除签到、礼遇赠送余额，绝不扣付费余额)
+              可兑换福利: <strong class="text-emerald-600 dark:text-emerald-400">¥{{ totalWelfareBalance.toFixed(2) }}</strong>
+              （签到、礼遇和赠送余额合计为正时可兑换）
             </p>
 
             <div v-if="!overview?.exchange.balance_to_points_enabled" class="mt-3 rounded-xl bg-amber-50 p-2.5 text-xs text-amber-800 ring-1 ring-amber-200 dark:bg-amber-500/10 dark:text-amber-300 dark:ring-amber-500/20">
@@ -109,7 +109,7 @@
                   : exchangeLoadingDirection === 'balance_to_points'
                   ? '划转中...'
                   : totalWelfareBalance <= 0
-                  ? '福利余额不足 (请先签到或抽奖)'
+                  ? '福利净额需大于 0 才能兑换'
                   : '确认划转至游戏筹码'
               }}
             </button>
@@ -423,21 +423,9 @@ const estimatedWelfareFromPoints = computed(() => {
   return (Number(pointsAmount.value) || 0) * pointsToBalanceRate.value
 })
 
-const totalWelfareBalance = computed(() => {
-  if (overview.value?.welfare_balance != null) {
-    return Math.max(0, Number(overview.value.welfare_balance))
-  }
-  const u = authStore.user
-  if (!u) return 0
-  const positiveSum =
-    Math.max(0, Number(u.checkin_balance ?? 0)) +
-    Math.max(0, Number(u.liyu_balance ?? 0)) +
-    Math.max(0, Number(u.gift_balance ?? 0))
-  if (positiveSum > 0) {
-    return Number(positiveSum.toFixed(4))
-  }
-  return Math.max(0, Number((u.welfare_balance ?? 0).toFixed(4)))
-})
+const totalWelfareBalance = computed(() =>
+  Math.max(0, Number(overview.value?.welfare_balance ?? authStore.user?.welfare_balance ?? 0))
+)
 
 const canBalanceToPoints = computed(() => {
   if (!overview.value?.exchange.balance_to_points_enabled || balanceToPointsRate.value <= 0) return false

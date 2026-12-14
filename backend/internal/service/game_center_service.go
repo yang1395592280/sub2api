@@ -22,7 +22,7 @@ var (
 	ErrGameCenterExchangeBalanceToPointsClosed = infraerrors.Forbidden("GAME_CENTER_EXCHANGE_B2P_DISABLED", "balance to points exchange is disabled")
 	ErrGameCenterExchangePointsToBalanceClosed = infraerrors.Forbidden("GAME_CENTER_EXCHANGE_P2B_DISABLED", "points to balance exchange is disabled")
 	ErrGameCenterExchangeAmountTooSmall        = infraerrors.BadRequest("GAME_CENTER_EXCHANGE_AMOUNT_TOO_SMALL", "exchange amount is below the minimum")
-	ErrGameCenterInsufficientBalance           = infraerrors.BadRequest("GAME_CENTER_INSUFFICIENT_BALANCE", "可用福利余额不足（仅支持使用签到、礼遇抽奖和赠送的福利余额）")
+	ErrGameCenterInsufficientBalance           = infraerrors.BadRequest("GAME_CENTER_INSUFFICIENT_BALANCE", "可兑换福利净额不足（签到、礼遇抽奖和赠送余额合计）")
 	ErrGameCenterInsufficientPoints            = infraerrors.BadRequest("GAME_CENTER_INSUFFICIENT_POINTS", "insufficient points for exchange")
 	ErrGameCenterInvalidExchangeRate           = infraerrors.BadRequest("GAME_CENTER_INVALID_EXCHANGE_RATE", "exchange rate is invalid")
 )
@@ -34,7 +34,7 @@ const (
 
 type GameCenterAssets struct {
 	Balance        float64 `json:"balance"`         // 付费充值余额（仅展示，严禁用于换积分）
-	WelfareBalance float64 `json:"welfare_balance"` // 可用福利余额（Checkin + Liyu + Gift）
+	WelfareBalance float64 `json:"welfare_balance"` // 可兑换福利余额（福利净额最低为 0）
 	Points         int64   `json:"points"`          // 游戏中心筹码/积分
 }
 

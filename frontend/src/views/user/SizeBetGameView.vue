@@ -48,7 +48,7 @@
 
           <!-- 可用福利余额 -->
           <div class="rounded-full bg-emerald-50 px-4 py-1.5 text-sm font-semibold text-emerald-800 ring-1 ring-emerald-200 dark:bg-emerald-500/10 dark:text-emerald-200 dark:ring-emerald-500/20">
-            <span>🎁 福利:</span>
+            <span>🎁 可兑换福利:</span>
             <span class="text-base font-bold text-emerald-600 dark:text-emerald-400">¥{{ totalWelfareBalance.toFixed(2) }}</span>
           </div>
         </div>
@@ -67,6 +67,9 @@
         <div v-if="!balanceToPointsEnabled" class="mt-3 rounded-xl bg-amber-100/70 p-3 text-xs text-amber-800 dark:bg-amber-950/40 dark:text-amber-300">
           ⚠️ 管理员已暂停筹码兑换功能。
         </div>
+        <p v-else-if="totalWelfareBalance <= 0" class="mt-3 text-xs text-amber-700 dark:text-amber-300">
+          福利净额需大于 0 才能兑换。
+        </p>
 
         <div class="mt-4 flex flex-wrap items-center gap-3">
           <div class="flex-1 min-w-[200px]">
@@ -841,18 +844,9 @@ const isGameOpen = computed(() => {
   return gcEnabled && sbEnabled && currentView.value?.enabled !== false
 })
 
-const totalWelfareBalance = computed(() => {
-  if (gameCenterOverview.value?.welfare_balance != null) {
-    return Math.max(0, Number(gameCenterOverview.value.welfare_balance))
-  }
-  const u = authStore.user
-  if (!u) return 0
-  const total =
-    Math.max(0, Number(u.checkin_balance ?? 0)) +
-    Math.max(0, Number(u.liyu_balance ?? 0)) +
-    Math.max(0, Number(u.gift_balance ?? 0))
-  return Math.max(0, Number(total.toFixed(4)))
-})
+const totalWelfareBalance = computed(() =>
+  Math.max(0, Number(gameCenterOverview.value?.welfare_balance ?? authStore.user?.welfare_balance ?? 0))
+)
 
 const canQuickExchange = computed(() => {
   const amount = Number(quickExchangeAmount.value)
