@@ -467,6 +467,25 @@ func (r *usageLogRepository) GetUserDashboardStats(ctx context.Context, userID i
 	}
 	stats.TodayTokens = stats.TodayInputTokens + stats.TodayOutputTokens + stats.TodayCacheCreationTokens + stats.TodayCacheReadTokens
 
+	// 今日充值余额与福利余额分别消耗（直接按钱包账本已结算 usage 流水聚合）
+	todayWalletSplitQuery := `
+		SELECT
+			COALESCE(-SUM(paid_delta), 0) AS today_paid_cost,
+			COALESCE(-SUM(checkin_delta + liyu_delta + gift_delta), 0) AS today_welfare_cost
+		FROM wallet_transactions
+		WHERE user_id = $1 AND event_type = 'usage' AND created_at >= $2
+	`
+	if err := scanSingleRow(
+		ctx,
+		r.sql,
+		todayWalletSplitQuery,
+		[]any{userID, today},
+		&stats.TodayPaidCost,
+		&stats.TodayWelfareCost,
+	); err != nil {
+		return nil, err
+	}
+
 	// 性能指标：RPM 和 TPM（最近1分钟，仅统计该用户的请求）
 	rpm, tpm, err := r.getPerformanceStats(ctx, userID)
 	if err != nil {

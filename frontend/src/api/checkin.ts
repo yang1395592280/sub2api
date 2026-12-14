@@ -8,6 +8,50 @@ export interface CheckinRecord {
   base_reward_amount: number
   bonus_status: 'none' | 'win' | 'lose'
   bonus_delta_amount: number
+  game_mode?: string
+  win_probability?: number
+  tasks_completed?: number
+  game_outcome?: 'win' | 'crit' | 'consolation'
+  selected_slot?: number
+  crit_card_id?: number | null
+  crit_multiplier?: number
+}
+
+export interface CheckinGameTask {
+  key: string
+  title: string
+  description: string
+  boost_percent: number
+  completed: boolean
+  progress: number
+  target: number
+  unit: string
+}
+
+export interface CheckinCritCard {
+  id: number
+  user_id: number
+  source: string
+  prob_boost: number
+  reward_multiplier: number
+  status: string
+  expires_at: string
+  created_at: string
+  used_at?: string | null
+}
+
+export interface CheckinGameState {
+  enabled: boolean
+  slot_count: number
+  base_win_rate: number
+  task_step: number
+  consolation_reward: number
+  tasks_completed: number
+  tasks: CheckinGameTask[]
+  current_win_rate: number
+  available_crit_cards: number
+  next_crit_card?: CheckinCritCard | null
+  effective_win_rate_with_crit: number
 }
 
 export interface CheckinRisk {
@@ -29,6 +73,12 @@ export interface CheckinSettings {
   bonus_enabled: boolean
   bonus_success_rate: number
   distribution: Array<{ start_percent: number; end_percent: number; weight: number }> | null
+  game_enabled?: boolean
+  base_win_rate?: number
+  task_step?: number
+  consolation_reward?: number
+  task2_paid_threshold?: number
+  task3_paid_threshold?: number
 }
 
 export interface WalletUsagePolicy { paid_units: number; welfare_units: number }
@@ -37,6 +87,7 @@ export interface CheckinStatus extends Omit<CheckinSettings, 'distribution'> {
   bonus_available: boolean
   timezone: string
   today_record: CheckinRecord | null
+  game?: CheckinGameState | null
   risk?: { case_id: number; reason: string; cleared_amount: number; decided_at: string }
   stats: { total_reward: number; total_checkins: number; checked_in_today: boolean; records: CheckinRecord[] }
 }
@@ -46,6 +97,8 @@ export interface CheckinProof {
   turnstile_token?: string
   tencent_ticket?: string
   tencent_randstr?: string
+  selected_slot?: number
+  use_crit_card?: boolean
 }
 
 export const checkinAPI = {

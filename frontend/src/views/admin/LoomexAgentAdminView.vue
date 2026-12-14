@@ -177,17 +177,92 @@
                     : 'bg-gray-100 text-gray-500 dark:bg-dark-700 dark:text-gray-400'
                 "
               >
-                {{ inviteConfig.enabled ? `已开启 · 每次 $${Number((inviteConfig.reward_amount || 0).toFixed(2))}` : '已关闭' }}
+                {{
+                  inviteConfig.enabled
+                    ? inviteConfig.reward_mode === 'crit_card'
+                      ? `已开启 · 每次送 ${inviteConfig.crit_card_count} 张暴击卡（+${inviteConfig.crit_card_prob_boost}% / ${inviteConfig.crit_card_multiplier}×）`
+                      : `已开启 · 每次 $${Number((inviteConfig.reward_amount || 0).toFixed(2))}`
+                    : '已关闭'
+                }}
               </span>
             </div>
-            <span class="text-xs text-gray-500">好友首次下载并使用客户端后，发放至邀请人福利余额（gift_balance）</span>
+            <span class="text-xs text-gray-500">
+              {{
+                inviteConfig.reward_mode === 'crit_card'
+                  ? '好友首次下载并使用客户端后，向邀请人发放签到几率暴击卡（用于提升四格翻牌中奖率并触发暴击倍率）'
+                  : '好友首次下载并使用客户端后，发放至邀请人福利余额（gift_balance）'
+              }}
+            </span>
           </div>
-          <label class="flex items-center gap-2 text-sm">
-            <input v-model="inviteConfig.enabled" type="checkbox" />
-            开启邀请好友使用 Loomex Agent 送福利余额活动（关闭后客户端将自动隐藏邀请福利入口并停止发放）
-          </label>
-          <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <label class="flex items-center gap-2 text-sm">
+              <input v-model="inviteConfig.enabled" type="checkbox" />
+              开启邀请好友使用 Loomex Agent 奖励活动（关闭后客户端将自动隐藏邀请奖励入口并停止发放）
+            </label>
+            <div class="flex items-center gap-2 text-sm">
+              <span class="text-gray-500">奖励模式：</span>
+              <select v-model="inviteConfig.reward_mode" class="input !w-auto !py-1.5 text-sm">
+                <option value="crit_card">签到几率暴击卡（推荐）</option>
+                <option value="welfare">福利余额（旧版）</option>
+              </select>
+            </div>
+          </div>
+          <div v-if="inviteConfig.reward_mode === 'crit_card'" class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <label class="block text-sm">
+              每次发放暴击卡（张）
+              <input
+                v-model.number="inviteConfig.crit_card_count"
+                class="input mt-1"
+                type="number"
+                min="1"
+                max="10"
+                step="1"
+                required
+              />
+              <span class="mt-1 block text-xs text-gray-400">每次有效邀请发放张数（1 ~ 10）</span>
+            </label>
+            <label class="block text-sm">
+              暴击卡有效期（天）
+              <input
+                v-model.number="inviteConfig.crit_card_ttl_days"
+                class="input mt-1"
+                type="number"
+                min="1"
+                max="90"
+                step="1"
+                required
+              />
+              <span class="mt-1 block text-xs text-gray-400">超时自动过期，建议 7 ~ 14 天</span>
+            </label>
+            <label class="block text-sm">
+              单张概率加成（%）
+              <input
+                v-model.number="inviteConfig.crit_card_prob_boost"
+                class="input mt-1"
+                type="number"
+                min="5"
+                max="100"
+                step="5"
+                required
+              />
+              <span class="mt-1 block text-xs text-gray-400">签到勾选使用时叠加的中奖率（默认 +25%）</span>
+            </label>
+            <label class="block text-sm">
+              中奖暴击倍率（×）
+              <input
+                v-model.number="inviteConfig.crit_card_multiplier"
+                class="input mt-1"
+                type="number"
+                min="1"
+                max="5"
+                step="0.1"
+                required
+              />
+              <span class="mt-1 block text-xs text-gray-400">用卡翻中主奖时的额外倍率（默认 1.5×）</span>
+            </label>
+          </div>
+          <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <label v-if="inviteConfig.reward_mode === 'welfare'" class="block text-sm">
               单次邀请奖励额度（USD）
               <input
                 v-model.number="inviteConfig.reward_amount"
@@ -816,7 +891,12 @@ const settings = reactive<LoomexAgentSettings>({
 })
 const inviteConfig = reactive<LoomexAgentInviteConfig>({
   enabled: true,
-  reward_amount: 10,
+  reward_mode: 'crit_card',
+  reward_amount: 0,
+  crit_card_count: 1,
+  crit_card_ttl_days: 14,
+  crit_card_prob_boost: 25,
+  crit_card_multiplier: 1.5,
   daily_cap: 3,
   inviter_min_usage: 1,
   invitee_min_requests: 1
@@ -1117,13 +1197,18 @@ async function saveInviteConfig() {
   try {
     const saved = await loomexAgentAPI.saveInviteConfig({
       enabled: Boolean(inviteConfig.enabled),
-      reward_amount: Number(inviteConfig.reward_amount),
+      reward_mode: inviteConfig.reward_mode === 'welfare' ? 'welfare' : 'crit_card',
+      reward_amount: inviteConfig.reward_mode === 'welfare' ? Number(inviteConfig.reward_amount) : 0,
+      crit_card_count: Math.trunc(Number(inviteConfig.crit_card_count || 1)),
+      crit_card_ttl_days: Math.trunc(Number(inviteConfig.crit_card_ttl_days || 14)),
+      crit_card_prob_boost: Number(inviteConfig.crit_card_prob_boost || 25),
+      crit_card_multiplier: Number(inviteConfig.crit_card_multiplier || 1.5),
       daily_cap: Math.trunc(Number(inviteConfig.daily_cap)),
       inviter_min_usage: Number(inviteConfig.inviter_min_usage),
       invitee_min_requests: Math.trunc(Number(inviteConfig.invitee_min_requests))
     })
     Object.assign(inviteConfig, saved)
-    inviteSaveMessage.value = '邀请送福利配置已保存并立即生效'
+    inviteSaveMessage.value = '邀请奖励配置已保存并立即生效'
   } catch (err: any) {
     inviteSaveError.value = err?.response?.data?.message || err?.message || '保存邀请配置失败，请检查填写范围'
   } finally {

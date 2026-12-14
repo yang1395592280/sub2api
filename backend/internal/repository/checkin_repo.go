@@ -103,7 +103,9 @@ func (r *checkinRepository) CreateAndCredit(ctx context.Context, record *service
 func (r *checkinRepository) ListByUserAndDateRange(ctx context.Context, userID int64, startDate, endDate string) ([]service.CheckinRecord, error) {
 	rows, err := r.db.QueryContext(
 		ctx,
-		`SELECT id, user_id, checkin_date, reward_amount, base_reward_amount, bonus_status, bonus_delta_amount, user_timezone, created_at, bonus_played_at
+		`SELECT id, user_id, checkin_date, reward_amount, base_reward_amount, bonus_status, bonus_delta_amount, user_timezone, created_at, bonus_played_at,
+		        COALESCE(game_mode, 'classic'), COALESCE(win_probability, 100)::double precision, COALESCE(tasks_completed, 0),
+		        COALESCE(game_outcome, 'win'), COALESCE(selected_slot, 0), crit_card_id, COALESCE(crit_multiplier, 1.0)::double precision
 		 FROM checkin_records
 		 WHERE user_id = $1 AND checkin_date >= $2 AND checkin_date <= $3
 		 ORDER BY checkin_date DESC`,
@@ -133,7 +135,9 @@ func (r *checkinRepository) ListByUserAndDateRange(ctx context.Context, userID i
 func (r *checkinRepository) GetByUserAndDate(ctx context.Context, userID int64, date string) (*service.CheckinRecord, error) {
 	row := r.db.QueryRowContext(
 		ctx,
-		`SELECT id, user_id, checkin_date, reward_amount, base_reward_amount, bonus_status, bonus_delta_amount, user_timezone, created_at, bonus_played_at
+		`SELECT id, user_id, checkin_date, reward_amount, base_reward_amount, bonus_status, bonus_delta_amount, user_timezone, created_at, bonus_played_at,
+		        COALESCE(game_mode, 'classic'), COALESCE(win_probability, 100)::double precision, COALESCE(tasks_completed, 0),
+		        COALESCE(game_outcome, 'win'), COALESCE(selected_slot, 0), crit_card_id, COALESCE(crit_multiplier, 1.0)::double precision
 		 FROM checkin_records
 		 WHERE user_id = $1 AND checkin_date = $2
 		 LIMIT 1`,
@@ -191,7 +195,9 @@ func (r *checkinRepository) ApplyBonusOutcome(ctx context.Context, userID int64,
 		 WHERE user_id = $3
 		   AND checkin_date = $4
 		   AND bonus_status = $5
-		 RETURNING id, user_id, checkin_date, reward_amount, base_reward_amount, bonus_status, bonus_delta_amount, user_timezone, created_at, bonus_played_at`,
+		 RETURNING id, user_id, checkin_date, reward_amount, base_reward_amount, bonus_status, bonus_delta_amount, user_timezone, created_at, bonus_played_at,
+		           COALESCE(game_mode, 'classic'), COALESCE(win_probability, 100)::double precision, COALESCE(tasks_completed, 0),
+		           COALESCE(game_outcome, 'win'), COALESCE(selected_slot, 0), crit_card_id, COALESCE(crit_multiplier, 1.0)::double precision`,
 		delta,
 		outcome,
 		userID,
@@ -519,6 +525,7 @@ func scanCheckinRecord(scanner checkinScanner) (service.CheckinRecord, error) {
 	var baseReward string
 	var bonusDelta string
 	var bonusPlayedAt sql.NullTime
+	var critCardID sql.NullInt64
 	err := scanner.Scan(
 		&record.ID,
 		&record.UserID,
@@ -530,9 +537,20 @@ func scanCheckinRecord(scanner checkinScanner) (service.CheckinRecord, error) {
 		&record.UserTimezone,
 		&record.CreatedAt,
 		&bonusPlayedAt,
+		&record.GameMode,
+		&record.WinProbability,
+		&record.TasksCompleted,
+		&record.GameOutcome,
+		&record.SelectedSlot,
+		&critCardID,
+		&record.CritMultiplier,
 	)
 	if err != nil {
 		return service.CheckinRecord{}, err
+	}
+	if critCardID.Valid {
+		id := critCardID.Int64
+		record.CritCardID = &id
 	}
 	record.RewardAmount, err = strconv.ParseFloat(reward, 64)
 	if err != nil {

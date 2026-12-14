@@ -85,6 +85,122 @@
         </div>
       </div>
 
+      <div v-if="status?.game?.enabled && !status?.risk" data-testid="checkin-game-panel" class="space-y-4 rounded-2xl border border-emerald-200/80 bg-gradient-to-br from-emerald-50/70 via-white to-amber-50/50 p-4 sm:p-5 dark:border-emerald-800/40 dark:from-emerald-950/25 dark:via-dark-800 dark:to-amber-950/20">
+        <div class="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <div class="flex items-center gap-2">
+              <span class="text-base font-semibold text-gray-900 dark:text-white">{{ t('wallet.gameTitle') }}</span>
+              <span class="inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-bold" :class="useCritCard && (status.game.available_crit_cards || 0) > 0 ? 'bg-amber-500 text-white' : 'bg-emerald-600 text-white'">
+                {{ t('wallet.gameWinRate') }} {{ effectiveGameWinRate }}%
+              </span>
+            </div>
+            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+              {{
+                t('wallet.gameSubtitle', {
+                  base: status.game.base_win_rate,
+                  step: status.game.task_step,
+                  consolation: formatReward(status.game.consolation_reward)
+                })
+              }}
+            </p>
+          </div>
+          <div class="flex items-center gap-2 rounded-xl border border-amber-200/90 bg-amber-50/80 px-3 py-2 text-xs dark:border-amber-700/40 dark:bg-amber-950/30">
+            <label v-if="status.game.available_crit_cards > 0" class="flex cursor-pointer items-center gap-2 font-medium text-amber-900 dark:text-amber-200">
+              <input
+                v-model="useCritCard"
+                type="checkbox"
+                class="h-4 w-4 rounded border-amber-400 text-amber-600 focus:ring-amber-500"
+                :disabled="submitting || loading || status.stats.checked_in_today"
+              />
+              <span>
+                {{
+                  t('wallet.gameCritCardHint', {
+                    count: status.game.available_crit_cards,
+                    boost: status.game.next_crit_card?.prob_boost ?? 25,
+                    mult: status.game.next_crit_card?.reward_multiplier ?? 1.5
+                  })
+                }}
+              </span>
+            </label>
+            <span v-else class="text-amber-800/80 dark:text-amber-300/80">
+              {{ t('wallet.gameCritCardEmpty') }}
+            </span>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-2 gap-2.5 sm:grid-cols-4 sm:gap-3">
+          <button
+            v-for="slot in 4"
+            :key="slot - 1"
+            type="button"
+            class="group relative flex min-h-[104px] flex-col items-center justify-center rounded-2xl border p-3 text-center transition-all"
+            :class="gameCardClass(slot - 1)"
+            :disabled="submitting || loading || status.stats.checked_in_today"
+            @click="handleGameCardPick(slot - 1)"
+          >
+            <template v-if="status.stats.checked_in_today && status.today_record && (status.today_record.selected_slot ?? 0) === slot - 1">
+              <span
+                class="rounded-full px-2 py-0.5 text-[11px] font-bold"
+                :class="status.today_record.game_outcome === 'crit'
+                  ? 'bg-amber-500 text-white'
+                  : status.today_record.game_outcome === 'consolation'
+                    ? 'bg-gray-200 text-gray-700 dark:bg-dark-600 dark:text-gray-200'
+                    : 'bg-emerald-600 text-white'"
+              >
+                {{
+                  status.today_record.game_outcome === 'crit'
+                    ? t('wallet.gameOutcomeCrit', { mult: status.today_record.crit_multiplier || 1.5 })
+                    : status.today_record.game_outcome === 'consolation'
+                      ? t('wallet.gameOutcomeConsolation')
+                      : t('wallet.gameOutcomeWin')
+                }}
+              </span>
+              <span class="mt-2 font-mono text-lg font-bold text-gray-900 dark:text-white">
+                +{{ formatReward(status.today_record.base_reward_amount || status.today_record.reward_amount) }}
+              </span>
+            </template>
+            <template v-else>
+              <span class="text-xl">{{ slot <= litPrizeCardsCount ? (useCritCard && status.game.available_crit_cards > 0 ? '⚡' : '🎁') : '🎴' }}</span>
+              <span class="mt-1.5 text-xs font-semibold text-gray-800 dark:text-gray-100">
+                {{ t('wallet.gameCardLabel', { index: slot }) }}
+              </span>
+              <span class="mt-0.5 text-[11px] text-gray-400">
+                {{ status.stats.checked_in_today ? t('wallet.checked') : t('wallet.gamePickCardHint') }}
+              </span>
+            </template>
+          </button>
+        </div>
+
+        <div class="space-y-2">
+          <div class="text-xs font-semibold text-gray-600 dark:text-gray-300">
+            {{ t('wallet.gameTasksTitle', { step: status.game.task_step }) }}
+          </div>
+          <div class="grid gap-2 sm:grid-cols-3">
+            <div
+              v-for="task in status.game.tasks"
+              :key="task.key"
+              class="flex items-start justify-between gap-2 rounded-xl border px-3 py-2.5 text-xs"
+              :class="task.completed
+                ? 'border-emerald-300 bg-emerald-50/70 dark:border-emerald-700/50 dark:bg-emerald-950/30'
+                : 'border-gray-200 bg-white/80 dark:border-dark-600 dark:bg-dark-800/70'"
+            >
+              <div class="min-w-0">
+                <div class="font-semibold text-gray-900 dark:text-white">{{ task.title }}</div>
+                <div class="mt-0.5 text-[11px] text-gray-500 dark:text-gray-400">{{ task.description }}</div>
+              </div>
+              <span
+                class="shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold"
+                :class="task.completed
+                  ? 'bg-emerald-600 text-white'
+                  : 'bg-gray-100 text-gray-600 dark:bg-dark-700 dark:text-gray-300'"
+              >
+                {{ task.completed ? `${t('wallet.gameTaskDone')} +${task.boost_percent}%` : `+${task.boost_percent}%` }}
+              </span>
+            </div>
+          </div>
+        </div>
+      </div>
+
       <div
         v-if="status?.bonus_enabled"
         data-testid="lucky-bonus-panel"
@@ -283,6 +399,8 @@ const bonusPhase = ref<'drawing' | 'win' | 'lose' | null>(null)
 const revealedRecord = ref<CheckinRecord | null>(null)
 const currentMonth = ref(formatMonth(new Date()))
 const selectedDate = ref('')
+const selectedGameSlot = ref(0)
+const useCritCard = ref(false)
 let disposed = false
 let loadRequest = 0
 let bonusAnimationTimer: number | undefined
@@ -302,6 +420,35 @@ const weekdays = computed(() => [
 const monthLabel = computed(() => parseMonth(currentMonth.value).toLocaleDateString(locale?.value === 'zh' ? 'zh-CN' : 'en-US', { year: 'numeric', month: 'long' }))
 const monthlyReward = computed(() => (status.value?.stats.records || []).reduce((sum, record) => sum + (record.reward_amount || 0), 0))
 const bonusButtonDisabled = computed(() => loading.value || submitting.value || bonusSubmitting.value || !status.value?.bonus_enabled || !status.value?.bonus_available || !!status.value?.risk)
+const effectiveGameWinRate = computed(() => {
+  const g = status.value?.game
+  if (!g?.enabled) return 100
+  if (useCritCard.value && g.available_crit_cards > 0) return g.effective_win_rate_with_crit
+  return g.current_win_rate
+})
+const litPrizeCardsCount = computed(() => Math.min(4, Math.max(1, Math.round(effectiveGameWinRate.value / 25))))
+function gameCardClass(slotIndex: number) {
+  const checked = !!status.value?.stats.checked_in_today
+  const picked = checked && (status.value?.today_record?.selected_slot ?? 0) === slotIndex
+  if (picked) {
+    if (status.value?.today_record?.game_outcome === 'crit') {
+      return 'border-amber-400 bg-amber-50/90 shadow-md dark:border-amber-500/70 dark:bg-amber-950/40'
+    }
+    if (status.value?.today_record?.game_outcome === 'consolation') {
+      return 'border-gray-300 bg-gray-50 dark:border-dark-600 dark:bg-dark-700/60'
+    }
+    return 'border-emerald-400 bg-emerald-50/90 shadow-md dark:border-emerald-500/70 dark:bg-emerald-950/40'
+  }
+  if (checked) return 'border-gray-200/70 bg-white/40 opacity-60 dark:border-dark-700 dark:bg-dark-800/40'
+  if (useCritCard.value && (status.value?.game?.available_crit_cards || 0) > 0) {
+    return 'cursor-pointer border-amber-300/90 bg-white hover:-translate-y-0.5 hover:border-amber-400 hover:shadow-md dark:border-amber-700/50 dark:bg-dark-800'
+  }
+  return 'cursor-pointer border-emerald-200/90 bg-white hover:-translate-y-0.5 hover:border-emerald-400 hover:shadow-md dark:border-dark-600 dark:bg-dark-800'
+}
+function handleGameCardPick(slotIndex: number) {
+  selectedGameSlot.value = slotIndex
+  void claim(false)
+}
 const bonusResultRecord = computed(() => {
   if (bonusSubmitting.value) return null
   const record = status.value?.today_record
@@ -407,7 +554,14 @@ async function submitClaim(bonus: boolean) {
   }
   else submitting.value = true
   try {
-    const result = await checkinAPI.play(bonus, { ...proof.value, website: website.value })
+    const result = await checkinAPI.play(bonus, {
+      ...proof.value,
+      website: website.value,
+      ...(bonus ? {} : {
+        selected_slot: selectedGameSlot.value,
+        use_crit_card: useCritCard.value && (status.value?.game?.available_crit_cards || 0) > 0
+      })
+    })
     if (disposed) {
       await auth.refreshUser()
       return

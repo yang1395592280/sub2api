@@ -10,7 +10,12 @@ export interface LoomexAgentSettings {
 
 export interface LoomexAgentInviteConfig {
   enabled: boolean
+  reward_mode: 'crit_card' | 'welfare'
   reward_amount: number
+  crit_card_count: number
+  crit_card_ttl_days: number
+  crit_card_prob_boost: number
+  crit_card_multiplier: number
   daily_cap: number
   inviter_min_usage: number
   invitee_min_requests: number

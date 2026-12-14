@@ -271,8 +271,10 @@ type UserDashboardStats struct {
 	TodayCacheCreationTokens int64   `json:"today_cache_creation_tokens"`
 	TodayCacheReadTokens     int64   `json:"today_cache_read_tokens"`
 	TodayTokens              int64   `json:"today_tokens"`
-	TodayCost                float64 `json:"today_cost"`        // 今日标准计费
-	TodayActualCost          float64 `json:"today_actual_cost"` // 今日实际扣除
+	TodayCost                float64 `json:"today_cost"`         // 今日标准计费
+	TodayActualCost          float64 `json:"today_actual_cost"`  // 今日实际扣除
+	TodayPaidCost            float64 `json:"today_paid_cost"`    // 今日充值余额扣除
+	TodayWelfareCost         float64 `json:"today_welfare_cost"` // 今日福利余额抵扣
 
 	// 性能统计
 	AverageDurationMs float64 `json:"average_duration_ms"`

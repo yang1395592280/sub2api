@@ -259,10 +259,12 @@ func (r *zenxiangLiyuRepository) CountUserPlaysOnDate(ctx context.Context, userI
 func (r *zenxiangLiyuRepository) GetUserUsageAmountOnDate(ctx context.Context, userID int64, playDate time.Time) (float64, error) {
 	start, end := zenxiangLiyuUsageWindow(playDate)
 	var amount float64
+	// 甄选礼遇发券门槛仅统计真实充值余额扣款，避免福利余额抵扣叠加领券形成套利循环
 	err := r.db.QueryRowContext(ctx, `
-		SELECT COALESCE(SUM(actual_cost), 0)
-		FROM usage_logs
-		WHERE user_id = $1 AND created_at >= $2 AND created_at < $3`, userID, start, end,
+		SELECT COALESCE(-SUM(paid_delta), 0)
+		FROM wallet_transactions
+		WHERE user_id = $1 AND event_type = 'usage' AND paid_delta < 0
+		  AND created_at >= $2 AND created_at < $3`, userID, start, end,
 	).Scan(&amount)
 	return amount, err
 }
@@ -531,9 +533,10 @@ func (r *zenxiangLiyuRepository) ListUserStats(ctx context.Context, page, pageSi
 	start, end := zenxiangLiyuUsageWindow(playDate)
 	rows, err := r.db.QueryContext(ctx, `
 		WITH usage_amount AS (
-			SELECT user_id, COALESCE(SUM(actual_cost), 0) AS amount
-			FROM usage_logs
-			WHERE created_at >= $2 AND created_at < $3
+			SELECT user_id, COALESCE(-SUM(paid_delta), 0) AS amount
+			FROM wallet_transactions
+			WHERE event_type = 'usage' AND paid_delta < 0
+			  AND created_at >= $2 AND created_at < $3
 			GROUP BY user_id
 		)
 		SELECT r.user_id, u.email, u.balance, COALESCE(ua.amount, 0), COUNT(*),
@@ -609,8 +612,9 @@ func (r *zenxiangLiyuRepository) ListPeriodStats(ctx context.Context, period str
 		),
 		usage_rollup AS (
 			SELECT date_trunc($1, created_at AT TIME ZONE 'Asia/Shanghai')::date AS period_start,
-				COALESCE(SUM(actual_cost), 0) AS usage_amount
-			FROM usage_logs
+				COALESCE(-SUM(paid_delta), 0) AS usage_amount
+			FROM wallet_transactions
+			WHERE event_type = 'usage' AND paid_delta < 0
 			GROUP BY period_start
 		),
 		top_prize AS (
@@ -1244,9 +1248,10 @@ func getZenxiangLiyuUserUsageAmountForPlay(ctx context.Context, tx *sql.Tx, user
 	start, end := zenxiangLiyuUsageWindow(playDate)
 	var amount float64
 	err := tx.QueryRowContext(ctx, `
-		SELECT COALESCE(SUM(actual_cost), 0)
-		FROM usage_logs
-		WHERE user_id = $1 AND created_at >= $2 AND created_at < $3`, userID, start, end,
+		SELECT COALESCE(-SUM(paid_delta), 0)
+		FROM wallet_transactions
+		WHERE user_id = $1 AND event_type = 'usage' AND paid_delta < 0
+		  AND created_at >= $2 AND created_at < $3`, userID, start, end,
 	).Scan(&amount)
 	return amount, err
 }
@@ -1297,9 +1302,10 @@ func syncZenxiangLiyuTicketBalance(ctx context.Context, tx *sql.Tx, userID int64
 	creditRows, err := tx.QueryContext(ctx, `
 		WITH earned AS (
 			SELECT (created_at AT TIME ZONE 'Asia/Shanghai')::date AS usage_date,
-			       LEAST(FLOOR(SUM(actual_cost) / $3)::integer, $4) AS ticket_count
-			FROM usage_logs
-			WHERE user_id = $1 AND created_at < $2
+			       LEAST(FLOOR(COALESCE(-SUM(paid_delta), 0) / $3)::integer, $4) AS ticket_count
+			FROM wallet_transactions
+			WHERE user_id = $1 AND event_type = 'usage' AND paid_delta < 0
+			  AND created_at < $2
 			  AND created_at >= (
 				COALESCE(
 					(SELECT ticket_carryover_started_on FROM zenxiang_liyu_settings WHERE id = 1),
@@ -1341,9 +1347,10 @@ func syncZenxiangLiyuTicketBalance(ctx context.Context, tx *sql.Tx, userID int64
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO zenxiang_liyu_ticket_usage_credits (user_id, usage_date, ticket_count)
 		SELECT $1, (created_at AT TIME ZONE 'Asia/Shanghai')::date,
-		       LEAST(FLOOR(SUM(actual_cost) / $3)::integer, $4)
-		FROM usage_logs
-		WHERE user_id = $1 AND created_at < $2
+		       LEAST(FLOOR(COALESCE(-SUM(paid_delta), 0) / $3)::integer, $4)
+		FROM wallet_transactions
+		WHERE user_id = $1 AND event_type = 'usage' AND paid_delta < 0
+		  AND created_at < $2
 		  AND created_at >= (
 			COALESCE(
 				(SELECT ticket_carryover_started_on FROM zenxiang_liyu_settings WHERE id = 1),

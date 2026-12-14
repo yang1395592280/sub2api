@@ -111,7 +111,11 @@ func (r *loomexAgentRepository) GetInviteSummary(
 ) (*service.LoomexAgentInviteSummary, error) {
 	summary := &service.LoomexAgentInviteSummary{
 		Enabled:            cfg.Enabled,
+		RewardMode:         cfg.RewardMode,
 		RewardAmount:       cfg.RewardAmount,
+		CritCardCount:      cfg.CritCardCount,
+		CritCardProbBoost:  cfg.CritCardProbBoost,
+		CritCardMultiplier: cfg.CritCardMultiplier,
 		DailyCap:           cfg.DailyCap,
 		TodayRemaining:     cfg.DailyCap,
 		InviterMinUsage:    cfg.InviterMinUsage,
@@ -152,15 +156,22 @@ func (r *loomexAgentRepository) GetInviteSummary(
 		`SELECT
 			COALESCE(COUNT(*) FILTER (WHERE play_date = $2 AND status = 'granted'), 0),
 			COALESCE(COUNT(*) FILTER (WHERE status = 'granted'), 0),
-			COALESCE(SUM(reward_amount) FILTER (WHERE status = 'granted'), 0)::double precision
+			COALESCE(SUM(reward_amount) FILTER (WHERE status = 'granted'), 0)::double precision,
+			COALESCE(SUM(crit_card_count) FILTER (WHERE status = 'granted'), 0)
 		 FROM loomex_agent_invite_rewards
 		 WHERE inviter_id = $1`,
 		userID,
 		playDate.Format("2006-01-02"),
-	).Scan(&summary.TodayGrantedCount, &summary.TotalGrantedCount, &summary.TotalRewardAmount)
+	).Scan(&summary.TodayGrantedCount, &summary.TotalGrantedCount, &summary.TotalRewardAmount, &summary.TotalCritCards)
 	if err != nil {
 		return nil, err
 	}
+	_ = r.db.QueryRowContext(
+		ctx,
+		`SELECT COUNT(*) FROM checkin_crit_cards
+		 WHERE user_id = $1 AND status = 'available' AND expires_at > NOW()`,
+		userID,
+	).Scan(&summary.AvailableCritCards)
 	rem := cfg.DailyCap - summary.TodayGrantedCount
 	if rem < 0 {
 		rem = 0
@@ -184,7 +195,8 @@ func (r *loomexAgentRepository) GetInviteSummary(
 		`SELECT r.id, r.inviter_id, r.invitee_id, COALESCE(u.email, ''),
 		        TO_CHAR(r.play_date, 'YYYY-MM-DD'),
 		        r.os, r.arch, r.app_version, r.is_vm,
-		        r.reward_amount::double precision, r.status, r.risk_reason,
+		        COALESCE(r.reward_type, 'welfare'), r.reward_amount::double precision, COALESCE(r.crit_card_count, 0),
+		        r.status, r.risk_reason,
 		        r.granted_at, r.revoked_at, r.created_at
 		 FROM loomex_agent_invite_rewards r
 		 LEFT JOIN users u ON u.id = r.invitee_id
@@ -212,7 +224,9 @@ func (r *loomexAgentRepository) GetInviteSummary(
 			&rec.Arch,
 			&rec.AppVersion,
 			&rec.IsVM,
+			&rec.RewardType,
 			&rec.RewardAmount,
+			&rec.CritCardCount,
 			&rec.Status,
 			&rec.RiskReason,
 			&grantedAt,
@@ -256,29 +270,32 @@ func (r *loomexAgentRepository) ProcessInviteActivation(
 	playDateStr := in.PlayDate.Format("2006-01-02")
 
 	// 0. Check if this invitee already has a settled record (strict lifetime uniqueness per invitee)
-	var existingStatus, existingReason string
+	var existingStatus, existingReason, existingType string
 	var existingInviterID int64
 	var existingAmount float64
+	var existingCritCards int
 	scanErr := tx.QueryRowContext(
 		ctx,
-		`SELECT inviter_id, status, risk_reason, reward_amount::double precision
+		`SELECT inviter_id, status, risk_reason, COALESCE(reward_type, 'welfare'), reward_amount::double precision, COALESCE(crit_card_count, 0)
 		 FROM loomex_agent_invite_rewards
 		 WHERE invitee_id = $1
 		 FOR UPDATE`,
 		in.InviteeID,
-	).Scan(&existingInviterID, &existingStatus, &existingReason, &existingAmount)
+	).Scan(&existingInviterID, &existingStatus, &existingReason, &existingType, &existingAmount, &existingCritCards)
 	if scanErr == nil {
 		if err = tx.Commit(); err != nil {
 			return nil, err
 		}
 		if existingStatus == service.LoomexAgentInviteStatusGranted {
 			return &service.LoomexAgentInviteActivateResult{
-				Status:         "already_granted",
-				InviterID:      existingInviterID,
-				RewardAmount:   existingAmount,
-				DailyCap:       in.DailyCap,
-				AlreadySettled: true,
-				Message:        "该账号的首次使用邀请奖励已发放",
+				Status:           "already_granted",
+				RewardMode:       existingType,
+				InviterID:        existingInviterID,
+				RewardAmount:     existingAmount,
+				CritCardsGranted: existingCritCards,
+				DailyCap:         in.DailyCap,
+				AlreadySettled:   true,
+				Message:          "该账号的首次使用邀请奖励已发放",
 			}, nil
 		}
 		return &service.LoomexAgentInviteActivateResult{
@@ -470,7 +487,7 @@ func (r *loomexAgentRepository) ProcessInviteActivation(
 			Status:    "awaiting_first_use",
 			InviterID: inviterID.Int64,
 			DailyCap:  in.DailyCap,
-			Message:   "完成首次 Loomex Agent 对话后将自动为邀请人发放福利余额",
+			Message:   "完成首次 Loomex Agent 对话后将自动为邀请人发放签到几率暴击卡",
 		}, nil
 	}
 
@@ -524,18 +541,89 @@ func (r *loomexAgentRepository) ProcessInviteActivation(
 		}, nil
 	}
 
-	// 9. Grant welfare balance (gift_balance) atomically + write audit transaction
+	// 9. Grant invite reward atomically: crit_card (default) or legacy welfare balance
 	operationID := fmt.Sprintf("agent_invite:%d:%d", inviterID.Int64, in.InviteeID)
-	notes := fmt.Sprintf("Loomex Agent 邀请首次使用福利奖励（被邀请用户 #%d，设备 %s）", in.InviteeID, in.DeviceID)
+	rewardMode := strings.ToLower(strings.TrimSpace(in.RewardMode))
+	if rewardMode != service.LoomexAgentInviteRewardModeWelfare {
+		rewardMode = service.LoomexAgentInviteRewardModeCritCard
+	}
 
+	if rewardMode == service.LoomexAgentInviteRewardModeCritCard {
+		cardCount := in.CritCardCount
+		if cardCount < 1 {
+			cardCount = service.DefaultLoomexAgentInviteCritCards
+		}
+		ttlDays := in.CritCardTTLDays
+		if ttlDays < 1 {
+			ttlDays = service.DefaultLoomexAgentInviteCritTTLDays
+		}
+		probBoost := in.CritCardProbBoost
+		if probBoost <= 0 {
+			probBoost = service.DefaultLoomexAgentInviteCritProbBoost
+		}
+		critMult := in.CritCardMultiplier
+		if critMult < 1 {
+			critMult = service.DefaultLoomexAgentInviteCritMultiplier
+		}
+
+		_, err = tx.ExecContext(
+			ctx,
+			`INSERT INTO loomex_agent_invite_rewards (
+				inviter_id, invitee_id, play_date, hardware_hash, device_id,
+				inviter_ip, invitee_ip, inviter_subnet, invitee_subnet,
+				os, arch, app_version, is_vm, reward_type, reward_amount, crit_card_count, status, risk_reason,
+				operation_id, granted_at, created_at, updated_at
+			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'crit_card',0,$14,'granted','',$15,NOW(),NOW(),NOW())`,
+			inviterID.Int64, in.InviteeID, playDateStr, in.HardwareHash, in.DeviceID,
+			inviterIPNorm, inviteeIPNorm, inviterSubnet, inviteeSubnet,
+			in.OS, in.Arch, in.AppVersion, in.IsVM, cardCount, operationID,
+		)
+		if err != nil {
+			return nil, err
+		}
+
+		expiresAt := time.Now().AddDate(0, 0, ttlDays)
+		for i := 1; i <= cardCount; i++ {
+			sourceRef := fmt.Sprintf("%s:%d", operationID, i)
+			if _, err = tx.ExecContext(
+				ctx,
+				`INSERT INTO checkin_crit_cards (
+					user_id, source, source_ref, prob_boost, reward_multiplier, status, expires_at
+				) VALUES ($1, 'agent_invite', $2, $3, $4, 'available', $5)
+				ON CONFLICT (source, source_ref) WHERE source_ref <> '' DO NOTHING`,
+				inviterID.Int64, sourceRef, probBoost, critMult, expiresAt,
+			); err != nil {
+				return nil, err
+			}
+		}
+
+		if err = tx.Commit(); err != nil {
+			return nil, err
+		}
+
+		return &service.LoomexAgentInviteActivateResult{
+			Status:           service.LoomexAgentInviteStatusGranted,
+			RewardMode:       service.LoomexAgentInviteRewardModeCritCard,
+			InviterID:        inviterID.Int64,
+			RewardAmount:     0,
+			CritCardsGranted: cardCount,
+			TodayCount:       todayGranted + 1,
+			DailyCap:         in.DailyCap,
+			AlreadySettled:   true,
+			WelfareCredited:  false,
+			Message:          fmt.Sprintf("已为邀请人发放 %d 张签到几率暴击卡（+%.0f%% 中奖率 / %.1f× 暴击）", cardCount, probBoost, critMult),
+		}, nil
+	}
+
+	notes := fmt.Sprintf("Loomex Agent 邀请首次使用福利奖励（被邀请用户 #%d，设备 %s）", in.InviteeID, in.DeviceID)
 	_, err = tx.ExecContext(
 		ctx,
 		`INSERT INTO loomex_agent_invite_rewards (
 			inviter_id, invitee_id, play_date, hardware_hash, device_id,
 			inviter_ip, invitee_ip, inviter_subnet, invitee_subnet,
-			os, arch, app_version, is_vm, reward_amount, status, risk_reason,
+			os, arch, app_version, is_vm, reward_type, reward_amount, crit_card_count, status, risk_reason,
 			operation_id, granted_at, created_at, updated_at
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,'granted','',$15,NOW(),NOW(),NOW())`,
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'welfare',$14,0,'granted','',$15,NOW(),NOW(),NOW())`,
 		inviterID.Int64, in.InviteeID, playDateStr, in.HardwareHash, in.DeviceID,
 		inviterIPNorm, inviteeIPNorm, inviterSubnet, inviteeSubnet,
 		in.OS, in.Arch, in.AppVersion, in.IsVM, in.RewardAmount, operationID,
@@ -564,6 +652,7 @@ func (r *loomexAgentRepository) ProcessInviteActivation(
 
 	return &service.LoomexAgentInviteActivateResult{
 		Status:          service.LoomexAgentInviteStatusGranted,
+		RewardMode:      service.LoomexAgentInviteRewardModeWelfare,
 		InviterID:       inviterID.Int64,
 		RewardAmount:    in.RewardAmount,
 		TodayCount:      todayGranted + 1,
@@ -623,7 +712,8 @@ func (r *loomexAgentRepository) ListInviteRewardsAdmin(
 		       TO_CHAR(r.play_date, 'YYYY-MM-DD'),
 		       r.hardware_hash, r.device_id, r.inviter_ip, r.invitee_ip,
 		       r.os, r.arch, r.app_version, r.is_vm,
-		       r.reward_amount::double precision, r.status, r.risk_reason,
+		       COALESCE(r.reward_type, 'welfare'), r.reward_amount::double precision, COALESCE(r.crit_card_count, 0),
+		       r.status, r.risk_reason,
 		       r.granted_at, r.revoked_at, r.created_at
 		FROM loomex_agent_invite_rewards r
 		LEFT JOIN users iu ON iu.id = r.inviter_id
@@ -657,7 +747,9 @@ func (r *loomexAgentRepository) ListInviteRewardsAdmin(
 			&rec.Arch,
 			&rec.AppVersion,
 			&rec.IsVM,
+			&rec.RewardType,
 			&rec.RewardAmount,
+			&rec.CritCardCount,
 			&rec.Status,
 			&rec.RiskReason,
 			&grantedAt,
@@ -697,16 +789,16 @@ func (r *loomexAgentRepository) RevokeInviteReward(
 		}
 	}()
 
-	var status string
+	var status, rewardType, operationID string
 	var rewardAmount float64
 	err = tx.QueryRowContext(
 		ctx,
-		`SELECT inviter_id, status, reward_amount::double precision
+		`SELECT inviter_id, status, COALESCE(reward_type, 'welfare'), reward_amount::double precision, COALESCE(operation_id, '')
 		 FROM loomex_agent_invite_rewards
 		 WHERE id = $1
 		 FOR UPDATE`,
 		rewardID,
-	).Scan(&inviterID, &status, &rewardAmount)
+	).Scan(&inviterID, &status, &rewardType, &rewardAmount, &operationID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, service.ErrLoomexInviteRewardNotFound
 	}
@@ -720,42 +812,54 @@ func (r *loomexAgentRepository) RevokeInviteReward(
 		return inviterID, nil
 	}
 
-	wallet, err := lockWallet(ctx, tx, inviterID)
-	if err != nil {
-		return 0, err
+	var actorArg any
+	if actorID > 0 {
+		actorArg = actorID
 	}
-	deductGift := math.Min(wallet.Gift, rewardAmount)
-	if deductGift > 0 {
-		var actorPtr *int64
-		if actorID > 0 {
-			actorPtr = &actorID
-		}
-		notes := "管理员撤销 Loomex Agent 邀请违规福利奖励"
-		if reason != "" {
-			notes += "：" + reason
-		}
-		if _, err = applyWalletDelta(
+	if rewardType == service.LoomexAgentInviteRewardModeCritCard && operationID != "" {
+		if _, err = tx.ExecContext(
 			ctx,
-			tx,
-			inviterID,
-			service.WalletBalance{Gift: -deductGift},
-			"agent_invite_revoke",
-			fmt.Sprintf("agent_invite_revoke:%d", rewardID),
-			0,
-			actorPtr,
-			notes,
+			`UPDATE checkin_crit_cards
+			 SET status = 'revoked', revoked_at = NOW(), revoked_by = $2
+			 WHERE user_id = $1 AND source = 'agent_invite' AND source_ref LIKE $3 AND status = 'available'`,
+			inviterID, actorArg, operationID+":%",
 		); err != nil {
 			return 0, err
+		}
+	} else if rewardAmount > 0 {
+		wallet, err := lockWallet(ctx, tx, inviterID)
+		if err != nil {
+			return 0, err
+		}
+		deductGift := math.Min(wallet.Gift, rewardAmount)
+		if deductGift > 0 {
+			var actorPtr *int64
+			if actorID > 0 {
+				actorPtr = &actorID
+			}
+			notes := "管理员撤销 Loomex Agent 邀请违规福利奖励"
+			if reason != "" {
+				notes += "：" + reason
+			}
+			if _, err = applyWalletDelta(
+				ctx,
+				tx,
+				inviterID,
+				service.WalletBalance{Gift: -deductGift},
+				"agent_invite_revoke",
+				fmt.Sprintf("agent_invite_revoke:%d", rewardID),
+				0,
+				actorPtr,
+				notes,
+			); err != nil {
+				return 0, err
+			}
 		}
 	}
 
 	finalReason := reason
 	if finalReason == "" {
 		finalReason = "revoked_by_admin"
-	}
-	var actorArg any
-	if actorID > 0 {
-		actorArg = actorID
 	}
 	if _, err = tx.ExecContext(
 		ctx,

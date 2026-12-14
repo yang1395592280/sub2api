@@ -1,0 +1,233 @@
+package repository
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"math"
+	"strings"
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/service"
+)
+
+func (r *checkinRepository) GetUserGameActivity(
+	ctx context.Context,
+	userID int64,
+	dayStart, dayEnd, inviteSince time.Time,
+) (service.CheckinGameActivity, error) {
+	var act service.CheckinGameActivity
+	if r == nil || r.db == nil {
+		return act, nil
+	}
+
+	// 1. 今日是否通过 Loomex Agent 完成有效对话请求
+	if err := r.db.QueryRowContext(
+		ctx,
+		`SELECT COUNT(*)
+		 FROM usage_logs ul
+		 LEFT JOIN api_keys ak ON ak.id = ul.api_key_id
+		 WHERE ul.user_id = $1
+		   AND ul.created_at >= $2 AND ul.created_at < $3
+		   AND (ul.input_tokens + ul.output_tokens) > 0
+		   AND (
+		     LOWER(COALESCE(ul.user_agent, '')) LIKE '%loomex-agent%'
+		     OR LOWER(COALESCE(ak.name, '')) LIKE 'loomex agent%'
+		     OR LOWER(COALESCE(ak.name, '')) LIKE 'desktop agent%'
+		   )`,
+		userID, dayStart, dayEnd,
+	).Scan(&act.AgentRequests); err != nil {
+		return act, err
+	}
+
+	// 2. 今日真实充值余额扣款（仅统计 paid_delta < 0 的已结算消费）
+	if err := r.db.QueryRowContext(
+		ctx,
+		`SELECT COALESCE(-SUM(paid_delta), 0)::double precision
+		 FROM wallet_transactions
+		 WHERE user_id = $1
+		   AND event_type = 'usage'
+		   AND paid_delta < 0
+		   AND created_at >= $2 AND created_at < $3`,
+		userID, dayStart, dayEnd,
+	).Scan(&act.TodayPaidSpend); err != nil {
+		return act, err
+	}
+
+	// 3. 近 7 天成功邀请好友激活 Loomex Agent 次数
+	if err := r.db.QueryRowContext(
+		ctx,
+		`SELECT COUNT(*)
+		 FROM loomex_agent_invite_rewards
+		 WHERE inviter_id = $1
+		   AND status = 'granted'
+		   AND created_at >= $2`,
+		userID, inviteSince,
+	).Scan(&act.RecentInvites); err != nil {
+		return act, err
+	}
+
+	return act, nil
+}
+
+func (r *checkinRepository) ListAvailableCritCards(ctx context.Context, userID int64) ([]service.CheckinCritCard, error) {
+	if r == nil || r.db == nil {
+		return []service.CheckinCritCard{}, nil
+	}
+	rows, err := r.db.QueryContext(
+		ctx,
+		`SELECT id, user_id, source, prob_boost::double precision, reward_multiplier::double precision,
+		        status, expires_at, created_at, used_at
+		 FROM checkin_crit_cards
+		 WHERE user_id = $1
+		   AND status = 'available'
+		   AND expires_at > NOW()
+		 ORDER BY expires_at ASC, id ASC
+		 LIMIT 50`,
+		userID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	cards := make([]service.CheckinCritCard, 0)
+	for rows.Next() {
+		var c service.CheckinCritCard
+		var usedAt sql.NullTime
+		if err := rows.Scan(
+			&c.ID, &c.UserID, &c.Source, &c.ProbBoost, &c.RewardMultiplier,
+			&c.Status, &c.ExpiresAt, &c.CreatedAt, &usedAt,
+		); err != nil {
+			return nil, err
+		}
+		if usedAt.Valid {
+			t := usedAt.Time
+			c.UsedAt = &t
+		}
+		cards = append(cards, c)
+	}
+	return cards, rows.Err()
+}
+
+func (r *checkinRepository) CreateAndCreditGame(
+	ctx context.Context,
+	userID int64,
+	checkinDate string,
+	useCritCard bool,
+	buildRecord func(card *service.CheckinCritCard) (*service.CheckinRecord, error),
+) (*service.CheckinRecord, error) {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := lockWallet(ctx, tx, userID); err != nil {
+		return nil, err
+	}
+	if err := checkCheckinAllowed(ctx, tx, userID); err != nil {
+		return nil, err
+	}
+
+	var usedCard *service.CheckinCritCard
+	if useCritCard {
+		var c service.CheckinCritCard
+		err := tx.QueryRowContext(
+			ctx,
+			`SELECT id, user_id, source, prob_boost::double precision, reward_multiplier::double precision,
+			        status, expires_at, created_at
+			 FROM checkin_crit_cards
+			 WHERE user_id = $1
+			   AND status = 'available'
+			   AND expires_at > NOW()
+			 ORDER BY expires_at ASC, id ASC
+			 LIMIT 1
+			 FOR UPDATE`,
+			userID,
+		).Scan(&c.ID, &c.UserID, &c.Source, &c.ProbBoost, &c.RewardMultiplier, &c.Status, &c.ExpiresAt, &c.CreatedAt)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, service.ErrCheckinNoCritCardAvailable
+		}
+		if err != nil {
+			return nil, err
+		}
+		usedCard = &c
+	}
+
+	record, err := buildRecord(usedCard)
+	if err != nil {
+		return nil, err
+	}
+	if record == nil {
+		return nil, errors.New("checkin record is required")
+	}
+	if record.BaseRewardAmount <= 0 {
+		record.BaseRewardAmount = record.RewardAmount
+	}
+	if strings.TrimSpace(record.BonusStatus) == "" {
+		record.BonusStatus = service.CheckinBonusStatusNone
+	}
+	if record.RewardAmount < 0 || record.RewardAmount > 10000 || math.IsNaN(record.RewardAmount) || math.IsInf(record.RewardAmount, 0) || record.BonusStatus != service.CheckinBonusStatusNone || record.BonusDeltaAmount != 0 {
+		return nil, errors.New("invalid initial checkin reward")
+	}
+	record.RewardAmount = service.QuantizeUsageBillingAmount(record.RewardAmount)
+	record.BaseRewardAmount = record.RewardAmount
+
+	var critCardID any
+	if usedCard != nil {
+		critCardID = usedCard.ID
+		record.CritCardID = &usedCard.ID
+		if _, err := tx.ExecContext(
+			ctx,
+			`UPDATE checkin_crit_cards
+			 SET status = 'used', used_checkin_date = $1, used_at = NOW()
+			 WHERE id = $2 AND status = 'available'`,
+			checkinDate, usedCard.ID,
+		); err != nil {
+			return nil, err
+		}
+	}
+
+	var createdAt time.Time
+	err = tx.QueryRowContext(
+		ctx,
+		`INSERT INTO checkin_records (
+			user_id, checkin_date, reward_amount, base_reward_amount, bonus_status, bonus_delta_amount, user_timezone,
+			game_mode, win_probability, tasks_completed, game_outcome, selected_slot, crit_card_id, crit_multiplier
+		)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+		 RETURNING id, created_at`,
+		record.UserID,
+		record.CheckinDate,
+		record.RewardAmount,
+		record.BaseRewardAmount,
+		record.BonusStatus,
+		record.BonusDeltaAmount,
+		record.UserTimezone,
+		record.GameMode,
+		record.WinProbability,
+		record.TasksCompleted,
+		record.GameOutcome,
+		record.SelectedSlot,
+		critCardID,
+		record.CritMultiplier,
+	).Scan(&record.ID, &createdAt)
+	if err != nil {
+		if isCheckinUniqueViolation(err) {
+			return nil, service.ErrCheckinAlreadyToday
+		}
+		return nil, err
+	}
+	record.CreatedAt = createdAt
+
+	if _, err := applyWalletDelta(ctx, tx, record.UserID, service.WalletBalance{Checkin: record.RewardAmount}, "checkin", record.CheckinDate, 0, nil, ""); err != nil {
+		return nil, err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit tx: %w", err)
+	}
+	return record, nil
+}

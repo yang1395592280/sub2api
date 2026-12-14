@@ -53,7 +53,7 @@ func TestZenxiangLiyuRepositoryPlayAppliesAtomically(t *testing.T) {
 	mock.ExpectQuery(`SELECT id, email, role, status, liyu_balance FROM users WHERE id = \$1 AND deleted_at IS NULL FOR UPDATE`).
 		WithArgs(int64(42)).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "email", "role", "status", "balance"}).AddRow(42, "user@example.com", service.RoleUser, service.StatusActive, 12.0))
-	mock.ExpectQuery(`SELECT COALESCE\(SUM\(actual_cost\), 0\)`).
+	mock.ExpectQuery(`SELECT COALESCE\(-SUM\(paid_delta\), 0\)`).
 		WithArgs(int64(42), usageStart, usageEnd).
 		WillReturnRows(sqlmock.NewRows([]string{"amount"}).AddRow(5.01))
 	mock.ExpectQuery(`SELECT EXISTS\(`).
@@ -114,7 +114,7 @@ func TestZenxiangLiyuRepositoryPlayUsesFreePlayAfterDailyUsageThreshold(t *testi
 	mock.ExpectQuery(`SELECT id, email, role, status, liyu_balance FROM users WHERE id = \$1 AND deleted_at IS NULL FOR UPDATE`).
 		WithArgs(int64(42)).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "email", "role", "status", "balance"}).AddRow(42, "user@example.com", service.RoleUser, service.StatusActive, 1.0))
-	mock.ExpectQuery(`SELECT COALESCE\(SUM\(actual_cost\), 0\)`).
+	mock.ExpectQuery(`SELECT COALESCE\(-SUM\(paid_delta\), 0\)`).
 		WithArgs(int64(42), usageStart, usageEnd).
 		WillReturnRows(sqlmock.NewRows([]string{"amount"}).AddRow(5.01))
 	mock.ExpectQuery(`SELECT EXISTS\(`).
@@ -176,7 +176,7 @@ func TestZenxiangLiyuRepositoryPlayReturnsExistingRecordAfterUniqueConflict(t *t
 	mock.ExpectQuery(`SELECT id, email, role, status, liyu_balance FROM users WHERE id = \$1 AND deleted_at IS NULL FOR UPDATE`).
 		WithArgs(int64(42)).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "email", "role", "status", "balance"}).AddRow(42, "user@example.com", service.RoleUser, service.StatusActive, 12.0))
-	mock.ExpectQuery(`SELECT COALESCE\(SUM\(actual_cost\), 0\)`).
+	mock.ExpectQuery(`SELECT COALESCE\(-SUM\(paid_delta\), 0\)`).
 		WithArgs(int64(42), usageStart, usageEnd).
 		WillReturnRows(sqlmock.NewRows([]string{"amount"}).AddRow(5.01))
 	mock.ExpectQuery(`SELECT EXISTS\(`).

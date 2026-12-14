@@ -18,6 +18,18 @@
         <label class="flex items-center gap-2"><input v-model="settings.bonus_enabled" type="checkbox" />{{ t('wallet.bonusEnabled') }}</label>
         <label class="block">{{ t('wallet.successRate') }}<input v-model.number="settings.bonus_success_rate" class="input mt-1" type="number" min="0" max="100" step="0.01" required /></label>
         <label class="block">{{ t('wallet.distribution') }}<textarea v-model="distribution" class="input mt-1 font-mono" rows="3" placeholder='[{"start_percent":0,"end_percent":100,"weight":1}]' /></label>
+        <div class="space-y-3 rounded-xl border border-gray-200 p-4 dark:border-dark-600" data-testid="checkin-game-settings">
+          <h3 class="text-sm font-semibold">{{ t('wallet.gameAdminSection') }}</h3>
+          <label class="flex items-center gap-2 text-sm"><input v-model="settings.game_enabled" type="checkbox" />{{ t('wallet.gameEnabledLabel') }}</label>
+          <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            <label class="text-sm">{{ t('wallet.baseWinRate') }}<input v-model.number="settings.base_win_rate" class="input mt-1" type="number" min="0" max="100" step="1" /></label>
+            <label class="text-sm">{{ t('wallet.taskStep') }}<input v-model.number="settings.task_step" class="input mt-1" type="number" min="0" max="100" step="1" /></label>
+            <label class="text-sm">{{ t('wallet.consolationReward') }}<input v-model.number="settings.consolation_reward" class="input mt-1" type="number" min="0" max="100" step="0.01" /></label>
+            <label class="text-sm">{{ t('wallet.task2PaidThreshold') }}<input v-model.number="settings.task2_paid_threshold" class="input mt-1" type="number" min="0.01" max="10000" step="0.5" /></label>
+            <label class="text-sm">{{ t('wallet.task3PaidThreshold') }}<input v-model.number="settings.task3_paid_threshold" class="input mt-1" type="number" min="0.01" max="10000" step="0.5" /></label>
+          </div>
+          <p class="text-xs text-gray-500">{{ t('wallet.gameAdminHint') }}</p>
+        </div>
         <p class="text-xs text-gray-500">{{ t('wallet.bonusRule') }} {{ t('wallet.moneyUnit') }}</p>
         <button class="btn btn-primary" :disabled="busy">{{ t('common.save') }}</button>
       </form>
@@ -66,7 +78,19 @@ async function loadRecords() { await run(async () => { const data = await checki
 async function loadRisks() { await run(async () => { const data = await checkinAPI.risks(riskPage.value); risks.value = data.items; riskTotal.value = data.total }) }
 async function load() {
   await run(async () => { walletPolicy.value = await checkinAPI.walletPolicy() })
-  await run(async () => { settings.value = await checkinAPI.settings(); distribution.value = settings.value.distribution?.length ? JSON.stringify(settings.value.distribution, null, 2) : '' })
+  await run(async () => {
+    const loaded = await checkinAPI.settings()
+    settings.value = {
+      game_enabled: true,
+      base_win_rate: 25,
+      task_step: 25,
+      consolation_reward: 0.1,
+      task2_paid_threshold: 5,
+      task3_paid_threshold: 15,
+      ...loaded
+    }
+    distribution.value = settings.value.distribution?.length ? JSON.stringify(settings.value.distribution, null, 2) : ''
+  })
   await loadRecords(); await loadRisks()
 }
 async function saveWalletPolicy() {

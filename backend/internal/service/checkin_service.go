@@ -47,6 +47,13 @@ type CheckinRecord struct {
 	UserTimezone     string     `json:"user_timezone"`
 	CreatedAt        time.Time  `json:"created_at"`
 	BonusPlayedAt    *time.Time `json:"bonus_played_at"`
+	GameMode         string     `json:"game_mode,omitempty"`
+	WinProbability   float64    `json:"win_probability,omitempty"`
+	TasksCompleted   int        `json:"tasks_completed,omitempty"`
+	GameOutcome      string     `json:"game_outcome,omitempty"`
+	SelectedSlot     int        `json:"selected_slot,omitempty"`
+	CritCardID       *int64     `json:"crit_card_id,omitempty"`
+	CritMultiplier   float64    `json:"crit_multiplier,omitempty"`
 }
 
 type CheckinRecordSummary struct {
@@ -55,6 +62,11 @@ type CheckinRecordSummary struct {
 	BaseRewardAmount float64 `json:"base_reward_amount"`
 	BonusStatus      string  `json:"bonus_status"`
 	BonusDeltaAmount float64 `json:"bonus_delta_amount"`
+	GameMode         string  `json:"game_mode,omitempty"`
+	WinProbability   float64 `json:"win_probability,omitempty"`
+	TasksCompleted   int     `json:"tasks_completed,omitempty"`
+	GameOutcome      string  `json:"game_outcome,omitempty"`
+	CritMultiplier   float64 `json:"crit_multiplier,omitempty"`
 }
 
 type CheckinTodayRecord struct {
@@ -63,6 +75,13 @@ type CheckinTodayRecord struct {
 	BaseRewardAmount float64 `json:"base_reward_amount"`
 	BonusStatus      string  `json:"bonus_status"`
 	BonusDeltaAmount float64 `json:"bonus_delta_amount"`
+	GameMode         string  `json:"game_mode,omitempty"`
+	WinProbability   float64 `json:"win_probability,omitempty"`
+	TasksCompleted   int     `json:"tasks_completed,omitempty"`
+	GameOutcome      string  `json:"game_outcome,omitempty"`
+	SelectedSlot     int     `json:"selected_slot,omitempty"`
+	CritCardID       *int64  `json:"crit_card_id,omitempty"`
+	CritMultiplier   float64 `json:"crit_multiplier,omitempty"`
 }
 
 type CheckinStats struct {
@@ -83,6 +102,7 @@ type CheckinStatus struct {
 	BonusAvailable   bool                `json:"bonus_available"`
 	BonusSuccessRate float64             `json:"bonus_success_rate"`
 	TodayRecord      *CheckinTodayRecord `json:"today_record,omitempty"`
+	Game             *CheckinGameState   `json:"game,omitempty"`
 	Stats            CheckinStats        `json:"stats"`
 }
 
@@ -137,18 +157,76 @@ func NewCheckinService(
 }
 
 func (s *CheckinService) Checkin(ctx context.Context, userID int64, userTZ string) (*CheckinRecord, error) {
+	return s.CheckinWithOptions(ctx, userID, userTZ, CheckinClaimOptions{})
+}
+
+func (s *CheckinService) CheckinWithOptions(ctx context.Context, userID int64, userTZ string, opts CheckinClaimOptions) (*CheckinRecord, error) {
 	settings := s.loadSettings(ctx)
 	if !settings.Enabled {
 		return nil, ErrCheckinDisabled
 	}
 
-	today := timezoneutil.NowInUserLocation("Asia/Shanghai").Format("2006-01-02")
+	now := timezoneutil.NowInUserLocation("Asia/Shanghai")
+	today := now.Format("2006-01-02")
 	hasChecked, err := s.repo.HasCheckedInOnDate(ctx, userID, today)
 	if err != nil {
 		return nil, err
 	}
 	if hasChecked {
 		return nil, ErrCheckinAlreadyToday
+	}
+
+	gameRepo, hasGameRepo := s.repo.(CheckinGameRepository)
+	gs := s.loadGameSettings(ctx)
+	if hasGameRepo && gs.GameEnabled {
+		gameState, err := s.buildGameState(ctx, userID, now)
+		if err != nil {
+			return nil, err
+		}
+		slot := normalizeSelectedSlot(opts.SelectedSlot)
+		record, err := gameRepo.CreateAndCreditGame(ctx, userID, today, opts.UseCritCard, func(card *CheckinCritCard) (*CheckinRecord, error) {
+			finalRate := gameState.CurrentWinRate
+			critMult := 1.0
+			if card != nil {
+				finalRate = clampWinRate(finalRate + card.ProbBoost)
+				if card.RewardMultiplier > 1.0 {
+					critMult = card.RewardMultiplier
+				}
+			}
+			won := s.rollLuckyBonus(finalRate)
+			outcome := CheckinGameOutcomeConsolation
+			rewardAmount := roundTo8(gs.ConsolationReward)
+			if won {
+				baseMain := s.randomReward(settings.MinReward, settings.MaxReward, settings.Distribution)
+				if card != nil && critMult > 1.0 {
+					outcome = CheckinGameOutcomeCrit
+					rewardAmount = applyCritMultiplier(baseMain, critMult)
+				} else {
+					outcome = CheckinGameOutcomeWin
+					rewardAmount = baseMain
+				}
+			}
+			return &CheckinRecord{
+				UserID:           userID,
+				CheckinDate:      today,
+				RewardAmount:     rewardAmount,
+				BaseRewardAmount: rewardAmount,
+				BonusStatus:      CheckinBonusStatusNone,
+				UserTimezone:     userTZ,
+				GameMode:         CheckinGameModeCardFlip,
+				WinProbability:   finalRate,
+				TasksCompleted:   gameState.TasksCompleted,
+				GameOutcome:      outcome,
+				SelectedSlot:     slot,
+				CritMultiplier:   critMult,
+			}, nil
+		})
+		if err != nil {
+			return nil, err
+		}
+		record.BaseRewardAmount = record.RewardAmount
+		s.invalidateCaches(ctx, userID)
+		return record, nil
 	}
 
 	rewardAmount := s.randomReward(settings.MinReward, settings.MaxReward, settings.Distribution)
@@ -159,6 +237,10 @@ func (s *CheckinService) Checkin(ctx context.Context, userID int64, userTZ strin
 		BaseRewardAmount: rewardAmount,
 		BonusStatus:      CheckinBonusStatusNone,
 		UserTimezone:     userTZ,
+		GameMode:         CheckinGameModeClassic,
+		WinProbability:   100,
+		GameOutcome:      CheckinGameOutcomeWin,
+		CritMultiplier:   1.0,
 	})
 	if err != nil {
 		return nil, err
@@ -204,11 +286,18 @@ func (s *CheckinService) GetStatus(ctx context.Context, userID int64, month, use
 	if err != nil {
 		return nil, err
 	}
-	today := timezoneutil.NowInUserLocation("Asia/Shanghai").Format("2006-01-02")
+	now := timezoneutil.NowInUserLocation("Asia/Shanghai")
+	today := now.Format("2006-01-02")
 	checkedToday, err := s.repo.HasCheckedInOnDate(ctx, userID, today)
 	if err != nil {
 		return nil, err
 	}
+
+	gameState, err := s.buildGameState(ctx, userID, now)
+	if err != nil {
+		return nil, err
+	}
+	status.Game = gameState
 
 	summaries := make([]CheckinRecordSummary, 0, len(records))
 	for _, record := range records {
@@ -218,6 +307,11 @@ func (s *CheckinService) GetStatus(ctx context.Context, userID int64, month, use
 			BaseRewardAmount: normalizeBaseReward(record),
 			BonusStatus:      normalizeBonusStatus(record.BonusStatus),
 			BonusDeltaAmount: record.BonusDeltaAmount,
+			GameMode:         normalizeGameMode(record.GameMode),
+			WinProbability:   record.WinProbability,
+			TasksCompleted:   record.TasksCompleted,
+			GameOutcome:      normalizeGameOutcome(record.GameOutcome),
+			CritMultiplier:   record.CritMultiplier,
 		})
 	}
 
@@ -474,6 +568,13 @@ func toTodayRecord(record *CheckinRecord) *CheckinTodayRecord {
 		BaseRewardAmount: normalizeBaseReward(*record),
 		BonusStatus:      normalizeBonusStatus(record.BonusStatus),
 		BonusDeltaAmount: record.BonusDeltaAmount,
+		GameMode:         normalizeGameMode(record.GameMode),
+		WinProbability:   record.WinProbability,
+		TasksCompleted:   record.TasksCompleted,
+		GameOutcome:      normalizeGameOutcome(record.GameOutcome),
+		SelectedSlot:     record.SelectedSlot,
+		CritCardID:       record.CritCardID,
+		CritMultiplier:   record.CritMultiplier,
 	}
 }
 

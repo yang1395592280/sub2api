@@ -71,6 +71,8 @@ func (h *CheckinHandler) play(c *gin.Context, bonus bool) {
 		TurnstileToken string `json:"turnstile_token"`
 		TencentTicket  string `json:"tencent_ticket"`
 		TencentRandstr string `json:"tencent_randstr"`
+		SelectedSlot   int    `json:"selected_slot"`
+		UseCritCard    bool   `json:"use_crit_card"`
 	}
 	var rawBody []byte
 	if c.Request.Body != nil {
@@ -144,7 +146,10 @@ func (h *CheckinHandler) play(c *gin.Context, bonus bool) {
 	if bonus {
 		result, err = h.checkin.PlayLuckyBonus(ctx, subject.UserID, "Asia/Shanghai")
 	} else {
-		result, err = h.checkin.Checkin(ctx, subject.UserID, "Asia/Shanghai")
+		result, err = h.checkin.CheckinWithOptions(ctx, subject.UserID, "Asia/Shanghai", service.CheckinClaimOptions{
+			SelectedSlot: req.SelectedSlot,
+			UseCritCard:  req.UseCritCard,
+		})
 	}
 	if err != nil {
 		response.ErrorFrom(c, err)

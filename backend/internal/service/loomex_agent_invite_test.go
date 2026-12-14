@@ -123,7 +123,7 @@ func TestActivateInviteRewardValidatesSessionDeviceAndHash(t *testing.T) {
 	}, "198.51.100.77")
 	require.ErrorIs(t, err, ErrLoomexInviteInvalidInput)
 
-	// Valid request passes strict normalized inputs and defaults (10 reward, 3/day cap)
+	// Valid request passes strict normalized inputs and defaults (crit_card mode, 1 card, 3/day cap)
 	res, err := svc.ActivateInviteReward(ctx, 202, LoomexAgentInviteActivateRequest{
 		SessionToken: reg.SessionToken,
 		DeviceID:     "dev-invite-001",
@@ -132,9 +132,11 @@ func TestActivateInviteRewardValidatesSessionDeviceAndHash(t *testing.T) {
 	}, "198.51.100.77")
 	require.NoError(t, err)
 	require.Equal(t, LoomexAgentInviteStatusGranted, res.Status)
-	require.Equal(t, 10.0, res.RewardAmount)
+	require.Equal(t, 0.0, res.RewardAmount)
 	require.Equal(t, 3, res.DailyCap)
 	require.NotNil(t, repo.lastInput)
+	require.Equal(t, LoomexAgentInviteRewardModeCritCard, repo.lastInput.RewardMode)
+	require.Equal(t, DefaultLoomexAgentInviteCritCards, repo.lastInput.CritCardCount)
 	require.Equal(t, "198.51.100.0/24", repo.lastInput.ClientSubnet)
 	require.Equal(t, DefaultLoomexAgentInviteInviterMinUsage, repo.lastInput.InviterMinUsage)
 	require.Equal(t, DefaultLoomexAgentInviteInviteeMinRequests, repo.lastInput.InviteeMinRequests)
@@ -156,9 +158,10 @@ func TestUpdateInviteConfigControlsSwitchAndAmount(t *testing.T) {
 	}, "198.51.100.88")
 	require.NoError(t, err)
 
-	// Invalid reward amount rejected
+	// Invalid reward amount rejected in welfare mode
 	_, err = svc.UpdateInviteConfig(ctx, LoomexAgentInviteConfig{
 		Enabled:            true,
+		RewardMode:         LoomexAgentInviteRewardModeWelfare,
 		RewardAmount:       0,
 		DailyCap:           3,
 		InviterMinUsage:    1,
@@ -166,9 +169,10 @@ func TestUpdateInviteConfigControlsSwitchAndAmount(t *testing.T) {
 	})
 	require.ErrorIs(t, err, ErrLoomexInviteInvalidConfig)
 
-	// Update custom amount and disable campaign
+	// Update custom amount (welfare mode) and disable campaign
 	updated, err := svc.UpdateInviteConfig(ctx, LoomexAgentInviteConfig{
 		Enabled:            false,
+		RewardMode:         LoomexAgentInviteRewardModeWelfare,
 		RewardAmount:       5.5,
 		DailyCap:           5,
 		InviterMinUsage:    2.5,
@@ -197,6 +201,7 @@ func TestUpdateInviteConfigControlsSwitchAndAmount(t *testing.T) {
 	// Re-enable campaign and verify custom reward amount & thresholds take effect
 	_, err = svc.UpdateInviteConfig(ctx, LoomexAgentInviteConfig{
 		Enabled:            true,
+		RewardMode:         LoomexAgentInviteRewardModeWelfare,
 		RewardAmount:       5.5,
 		DailyCap:           5,
 		InviterMinUsage:    2.5,
