@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -22,7 +23,7 @@ func (r *checkinRepository) GetUserGameActivity(
 		return act, nil
 	}
 
-	// 1. 今日是否通过 Loomex Agent 完成有效对话请求
+	// 1. 今日是否通过 Loomex Agent 连接官方中转站完成有效对话请求
 	if err := r.db.QueryRowContext(
 		ctx,
 		`SELECT COUNT(*)
@@ -111,11 +112,81 @@ func (r *checkinRepository) ListAvailableCritCards(ctx context.Context, userID i
 	return cards, rows.Err()
 }
 
+func (r *checkinRepository) ListAvailableMakeupCards(ctx context.Context, userID int64) ([]service.CheckinMakeupCard, error) {
+	if r == nil || r.db == nil {
+		return []service.CheckinMakeupCard{}, nil
+	}
+	rows, err := r.db.QueryContext(
+		ctx,
+		`SELECT id, user_id, source, status, COALESCE(used_checkin_date, ''), expires_at, created_at, used_at
+		 FROM checkin_makeup_cards
+		 WHERE user_id = $1
+		   AND status = 'available'
+		   AND expires_at > NOW()
+		 ORDER BY expires_at ASC, id ASC
+		 LIMIT 50`,
+		userID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	cards := make([]service.CheckinMakeupCard, 0)
+	for rows.Next() {
+		var c service.CheckinMakeupCard
+		var usedAt sql.NullTime
+		if err := rows.Scan(
+			&c.ID, &c.UserID, &c.Source, &c.Status, &c.UsedCheckinDate,
+			&c.ExpiresAt, &c.CreatedAt, &usedAt,
+		); err != nil {
+			return nil, err
+		}
+		if usedAt.Valid {
+			t := usedAt.Time
+			c.UsedAt = &t
+		}
+		cards = append(cards, c)
+	}
+	return cards, rows.Err()
+}
+
+func (r *checkinRepository) ListUserCheckinDates(ctx context.Context, userID int64) ([]string, error) {
+	if r == nil || r.db == nil {
+		return []string{}, nil
+	}
+	rows, err := r.db.QueryContext(
+		ctx,
+		`SELECT checkin_date
+		 FROM checkin_records
+		 WHERE user_id = $1
+		 ORDER BY checkin_date DESC
+		 LIMIT 366`,
+		userID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	dates := make([]string, 0)
+	for rows.Next() {
+		var d string
+		if err := rows.Scan(&d); err != nil {
+			return nil, err
+		}
+		dates = append(dates, d)
+	}
+	return dates, rows.Err()
+}
+
 func (r *checkinRepository) CreateAndCreditGame(
 	ctx context.Context,
 	userID int64,
 	checkinDate string,
 	useCritCard bool,
+	grantMakeupCard bool,
+	makeupCardTTLDays int,
 	buildRecord func(card *service.CheckinCritCard) (*service.CheckinRecord, error),
 ) (*service.CheckinRecord, error) {
 	tx, err := r.db.BeginTx(ctx, nil)
@@ -190,14 +261,24 @@ func (r *checkinRepository) CreateAndCreditGame(
 		}
 	}
 
+	var revealedArg any
+	if len(record.RevealedCards) > 0 {
+		raw, mErr := json.Marshal(record.RevealedCards)
+		if mErr != nil {
+			return nil, mErr
+		}
+		revealedArg = string(raw)
+	}
+
 	var createdAt time.Time
 	err = tx.QueryRowContext(
 		ctx,
 		`INSERT INTO checkin_records (
 			user_id, checkin_date, reward_amount, base_reward_amount, bonus_status, bonus_delta_amount, user_timezone,
-			game_mode, win_probability, tasks_completed, game_outcome, selected_slot, crit_card_id, crit_multiplier
+			game_mode, win_probability, tasks_completed, game_outcome, selected_slot, crit_card_id, crit_multiplier,
+			revealed_cards, is_makeup, streak_days, streak_double_applied
 		)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::jsonb, FALSE, $16, $17)
 		 RETURNING id, created_at`,
 		record.UserID,
 		record.CheckinDate,
@@ -213,6 +294,9 @@ func (r *checkinRepository) CreateAndCreditGame(
 		record.SelectedSlot,
 		critCardID,
 		record.CritMultiplier,
+		revealedArg,
+		record.StreakDays,
+		record.StreakDoubleApplied,
 	).Scan(&record.ID, &createdAt)
 	if err != nil {
 		if isCheckinUniqueViolation(err) {
@@ -222,9 +306,117 @@ func (r *checkinRepository) CreateAndCreditGame(
 	}
 	record.CreatedAt = createdAt
 
+	if grantMakeupCard {
+		ttl := makeupCardTTLDays
+		if ttl <= 0 {
+			ttl = 30
+		}
+		sourceRef := fmt.Sprintf("streak:%d:%s", userID, checkinDate)
+		expiresAt := time.Now().AddDate(0, 0, ttl)
+		if _, err := tx.ExecContext(
+			ctx,
+			`INSERT INTO checkin_makeup_cards (user_id, source, source_ref, status, expires_at)
+			 VALUES ($1, 'streak_milestone', $2, 'available', $3)
+			 ON CONFLICT (source, source_ref) WHERE source_ref <> '' DO NOTHING`,
+			userID, sourceRef, expiresAt,
+		); err != nil {
+			return nil, err
+		}
+	}
+
 	if _, err := applyWalletDelta(ctx, tx, record.UserID, service.WalletBalance{Checkin: record.RewardAmount}, "checkin", record.CheckinDate, 0, nil, ""); err != nil {
 		return nil, err
 	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit tx: %w", err)
+	}
+	return record, nil
+}
+
+func (r *checkinRepository) CreateMakeupCheckin(
+	ctx context.Context,
+	userID int64,
+	targetDate, userTZ string,
+) (*service.CheckinRecord, error) {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := lockWallet(ctx, tx, userID); err != nil {
+		return nil, err
+	}
+	if err := checkCheckinAllowed(ctx, tx, userID); err != nil {
+		return nil, err
+	}
+
+	var cardID int64
+	err = tx.QueryRowContext(
+		ctx,
+		`SELECT id
+		 FROM checkin_makeup_cards
+		 WHERE user_id = $1
+		   AND status = 'available'
+		   AND expires_at > NOW()
+		 ORDER BY expires_at ASC, id ASC
+		 LIMIT 1
+		 FOR UPDATE`,
+		userID,
+	).Scan(&cardID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, service.ErrCheckinNoMakeupCardAvailable
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	if _, err := tx.ExecContext(
+		ctx,
+		`UPDATE checkin_makeup_cards
+		 SET status = 'used', used_checkin_date = $1, used_at = NOW()
+		 WHERE id = $2 AND status = 'available'`,
+		targetDate, cardID,
+	); err != nil {
+		return nil, err
+	}
+
+	record := &service.CheckinRecord{
+		UserID:           userID,
+		CheckinDate:      targetDate,
+		RewardAmount:     0,
+		BaseRewardAmount: 0,
+		BonusStatus:      service.CheckinBonusStatusNone,
+		BonusDeltaAmount: 0,
+		UserTimezone:     userTZ,
+		GameMode:         service.CheckinGameModeMakeup,
+		WinProbability:   0,
+		GameOutcome:      service.CheckinGameOutcomeMakeup,
+		CritMultiplier:   1.0,
+		IsMakeup:         true,
+		MakeupCardID:     &cardID,
+	}
+
+	var createdAt time.Time
+	err = tx.QueryRowContext(
+		ctx,
+		`INSERT INTO checkin_records (
+			user_id, checkin_date, reward_amount, base_reward_amount, bonus_status, bonus_delta_amount, user_timezone,
+			game_mode, win_probability, tasks_completed, game_outcome, selected_slot, crit_multiplier,
+			is_makeup, streak_days, streak_double_applied, makeup_card_id
+		)
+		 VALUES ($1, $2, 0, 0, 'none', 0, $3, 'makeup', 0, 0, 'makeup', 0, 1.0, TRUE, 0, FALSE, $4)
+		 RETURNING id, created_at`,
+		userID, targetDate, userTZ, cardID,
+	).Scan(&record.ID, &createdAt)
+	if err != nil {
+		if isCheckinUniqueViolation(err) {
+			return nil, service.ErrCheckinAlreadyOnDate
+		}
+		return nil, err
+	}
+	record.CreatedAt = createdAt
 
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("commit tx: %w", err)

@@ -19,6 +19,8 @@ const (
 	SettingKeyLoomexAgentInviteCritTTLDays        = "loomex_agent_invite_crit_ttl_days"
 	SettingKeyLoomexAgentInviteCritProbBoost      = "loomex_agent_invite_crit_prob_boost"
 	SettingKeyLoomexAgentInviteCritMultiplier     = "loomex_agent_invite_crit_multiplier"
+	SettingKeyLoomexAgentInviteMakeupCards        = "loomex_agent_invite_makeup_cards"
+	SettingKeyLoomexAgentInviteMakeupTTLDays      = "loomex_agent_invite_makeup_ttl_days"
 	SettingKeyLoomexAgentInviteDailyCap           = "loomex_agent_invite_reward_daily_cap"
 	SettingKeyLoomexAgentInviteInviterMinUsage    = "loomex_agent_invite_inviter_min_usage"
 	SettingKeyLoomexAgentInviteInviteeMinRequests = "loomex_agent_invite_invitee_min_requests"
@@ -33,6 +35,8 @@ const (
 	DefaultLoomexAgentInviteCritTTLDays        = 14
 	DefaultLoomexAgentInviteCritProbBoost      = 25.0
 	DefaultLoomexAgentInviteCritMultiplier     = 1.5
+	DefaultLoomexAgentInviteMakeupCards        = 1
+	DefaultLoomexAgentInviteMakeupTTLDays      = 30
 	DefaultLoomexAgentInviteDailyCap           = 3
 	DefaultLoomexAgentInviteInviterMinUsage    = 1.0
 	DefaultLoomexAgentInviteInviteeMinRequests = 1
@@ -56,6 +60,8 @@ type LoomexAgentInviteConfig struct {
 	CritCardTTLDays    int     `json:"crit_card_ttl_days"`
 	CritCardProbBoost  float64 `json:"crit_card_prob_boost"`
 	CritCardMultiplier float64 `json:"crit_card_multiplier"`
+	MakeupCardCount    int     `json:"makeup_card_count"`
+	MakeupCardTTLDays  int     `json:"makeup_card_ttl_days"`
 	DailyCap           int     `json:"daily_cap"`
 	InviterMinUsage    float64 `json:"inviter_min_usage"`
 	InviteeMinRequests int     `json:"invitee_min_requests"`
@@ -92,9 +98,10 @@ type LoomexAgentInviteActivateRequest struct {
 type LoomexAgentInviteActivateResult struct {
 	Status           string  `json:"status"`
 	RewardMode       string  `json:"reward_mode,omitempty"`
-	RewardAmount     float64 `json:"reward_amount"`
-	CritCardsGranted int     `json:"crit_cards_granted,omitempty"`
-	InviterID        int64   `json:"inviter_id,omitempty"`
+	RewardAmount       float64 `json:"reward_amount"`
+	CritCardsGranted   int     `json:"crit_cards_granted,omitempty"`
+	MakeupCardsGranted int     `json:"makeup_cards_granted,omitempty"`
+	InviterID          int64   `json:"inviter_id,omitempty"`
 	TodayCount       int     `json:"today_count"`
 	DailyCap         int     `json:"daily_cap"`
 	Reason           string  `json:"reason,omitempty"`
@@ -118,10 +125,11 @@ type LoomexAgentInviteRecord struct {
 	Arch          string     `json:"arch,omitempty"`
 	AppVersion    string     `json:"app_version,omitempty"`
 	IsVM          bool       `json:"is_vm"`
-	RewardType    string     `json:"reward_type,omitempty"`
-	RewardAmount  float64    `json:"reward_amount"`
-	CritCardCount int        `json:"crit_card_count,omitempty"`
-	Status        string     `json:"status"`
+	RewardType      string     `json:"reward_type,omitempty"`
+	RewardAmount    float64    `json:"reward_amount"`
+	CritCardCount   int        `json:"crit_card_count,omitempty"`
+	MakeupCardCount int        `json:"makeup_card_count,omitempty"`
+	Status          string     `json:"status"`
 	RiskReason    string     `json:"risk_reason,omitempty"`
 	GrantedAt     *time.Time `json:"granted_at,omitempty"`
 	RevokedAt     *time.Time `json:"revoked_at,omitempty"`
@@ -138,6 +146,9 @@ type LoomexAgentInviteSummary struct {
 	CritCardMultiplier    float64                   `json:"crit_card_multiplier"`
 	AvailableCritCards    int                       `json:"available_crit_cards"`
 	TotalCritCards        int                       `json:"total_crit_cards"`
+	MakeupCardCount       int                       `json:"makeup_card_count"`
+	AvailableMakeupCards  int                       `json:"available_makeup_cards"`
+	TotalMakeupCards      int                       `json:"total_makeup_cards"`
 	DailyCap              int                       `json:"daily_cap"`
 	TodayGrantedCount     int                       `json:"today_granted_count"`
 	TodayRemaining        int                       `json:"today_remaining"`
@@ -178,6 +189,8 @@ type LoomexAgentInviteActivationInput struct {
 	CritCardTTLDays    int
 	CritCardProbBoost  float64
 	CritCardMultiplier float64
+	MakeupCardCount    int
+	MakeupCardTTLDays  int
 	DailyCap           int
 	InviterMinUsage    float64
 	InviteeMinRequests int
@@ -202,6 +215,8 @@ func DefaultLoomexAgentInviteConfig() LoomexAgentInviteConfig {
 		CritCardTTLDays:    DefaultLoomexAgentInviteCritTTLDays,
 		CritCardProbBoost:  DefaultLoomexAgentInviteCritProbBoost,
 		CritCardMultiplier: DefaultLoomexAgentInviteCritMultiplier,
+		MakeupCardCount:    DefaultLoomexAgentInviteMakeupCards,
+		MakeupCardTTLDays:  DefaultLoomexAgentInviteMakeupTTLDays,
 		DailyCap:           DefaultLoomexAgentInviteDailyCap,
 		InviterMinUsage:    DefaultLoomexAgentInviteInviterMinUsage,
 		InviteeMinRequests: DefaultLoomexAgentInviteInviteeMinRequests,
@@ -239,6 +254,8 @@ func (s *LoomexAgentService) GetInviteConfig(ctx context.Context) LoomexAgentInv
 			SettingKeyLoomexAgentInviteCritTTLDays,
 			SettingKeyLoomexAgentInviteCritProbBoost,
 			SettingKeyLoomexAgentInviteCritMultiplier,
+			SettingKeyLoomexAgentInviteMakeupCards,
+			SettingKeyLoomexAgentInviteMakeupTTLDays,
 			SettingKeyLoomexAgentInviteDailyCap,
 			SettingKeyLoomexAgentInviteInviterMinUsage,
 			SettingKeyLoomexAgentInviteInviteeMinRequests,
@@ -273,6 +290,16 @@ func (s *LoomexAgentService) GetInviteConfig(ctx context.Context) LoomexAgentInv
 			if v := strings.TrimSpace(raw[SettingKeyLoomexAgentInviteCritMultiplier]); v != "" {
 				if parsed, err := strconv.ParseFloat(v, 64); err == nil && parsed >= 1 && parsed <= 5 {
 					cfg.CritCardMultiplier = parsed
+				}
+			}
+			if v := strings.TrimSpace(raw[SettingKeyLoomexAgentInviteMakeupCards]); v != "" {
+				if parsed, err := strconv.Atoi(v); err == nil && parsed >= 0 && parsed <= 10 {
+					cfg.MakeupCardCount = parsed
+				}
+			}
+			if v := strings.TrimSpace(raw[SettingKeyLoomexAgentInviteMakeupTTLDays]); v != "" {
+				if parsed, err := strconv.Atoi(v); err == nil && parsed >= 1 && parsed <= 180 {
+					cfg.MakeupCardTTLDays = parsed
 				}
 			}
 			if v := strings.TrimSpace(raw[SettingKeyLoomexAgentInviteDailyCap]); v != "" {
@@ -336,6 +363,15 @@ func (s *LoomexAgentService) UpdateInviteConfig(ctx context.Context, next Loomex
 	if math.IsNaN(next.CritCardMultiplier) || math.IsInf(next.CritCardMultiplier, 0) || next.CritCardMultiplier < 1 || next.CritCardMultiplier > 5 {
 		return LoomexAgentInviteConfig{}, fmt.Errorf("%w: crit_card_multiplier must be between 1 and 5", ErrLoomexInviteInvalidConfig)
 	}
+	if next.MakeupCardCount < 0 || next.MakeupCardCount > 10 {
+		return LoomexAgentInviteConfig{}, fmt.Errorf("%w: makeup_card_count must be between 0 and 10", ErrLoomexInviteInvalidConfig)
+	}
+	if next.MakeupCardTTLDays <= 0 {
+		next.MakeupCardTTLDays = DefaultLoomexAgentInviteMakeupTTLDays
+	}
+	if next.MakeupCardTTLDays > 180 {
+		return LoomexAgentInviteConfig{}, fmt.Errorf("%w: makeup_card_ttl_days must be between 1 and 180", ErrLoomexInviteInvalidConfig)
+	}
 	if next.DailyCap < 1 || next.DailyCap > 50 {
 		return LoomexAgentInviteConfig{}, fmt.Errorf("%w: daily_cap must be between 1 and 50", ErrLoomexInviteInvalidConfig)
 	}
@@ -359,6 +395,8 @@ func (s *LoomexAgentService) UpdateInviteConfig(ctx context.Context, next Loomex
 			SettingKeyLoomexAgentInviteCritTTLDays:        strconv.Itoa(next.CritCardTTLDays),
 			SettingKeyLoomexAgentInviteCritProbBoost:      strconv.FormatFloat(next.CritCardProbBoost, 'f', -1, 64),
 			SettingKeyLoomexAgentInviteCritMultiplier:     strconv.FormatFloat(next.CritCardMultiplier, 'f', -1, 64),
+			SettingKeyLoomexAgentInviteMakeupCards:        strconv.Itoa(next.MakeupCardCount),
+			SettingKeyLoomexAgentInviteMakeupTTLDays:      strconv.Itoa(next.MakeupCardTTLDays),
 			SettingKeyLoomexAgentInviteDailyCap:           strconv.Itoa(next.DailyCap),
 			SettingKeyLoomexAgentInviteInviterMinUsage:    strconv.FormatFloat(next.InviterMinUsage, 'f', -1, 64),
 			SettingKeyLoomexAgentInviteInviteeMinRequests: strconv.Itoa(next.InviteeMinRequests),
@@ -534,6 +572,8 @@ func (s *LoomexAgentService) ActivateInviteReward(
 		CritCardTTLDays:    cfg.CritCardTTLDays,
 		CritCardProbBoost:  cfg.CritCardProbBoost,
 		CritCardMultiplier: cfg.CritCardMultiplier,
+		MakeupCardCount:    cfg.MakeupCardCount,
+		MakeupCardTTLDays:  cfg.MakeupCardTTLDays,
 		DailyCap:           cfg.DailyCap,
 		InviterMinUsage:    cfg.InviterMinUsage,
 		InviteeMinRequests: cfg.InviteeMinRequests,

@@ -25,8 +25,13 @@
             <label class="text-sm">{{ t('wallet.baseWinRate') }}<input v-model.number="settings.base_win_rate" class="input mt-1" type="number" min="0" max="100" step="1" /></label>
             <label class="text-sm">{{ t('wallet.taskStep') }}<input v-model.number="settings.task_step" class="input mt-1" type="number" min="0" max="100" step="1" /></label>
             <label class="text-sm">{{ t('wallet.consolationReward') }}<input v-model.number="settings.consolation_reward" class="input mt-1" type="number" min="0" max="100" step="0.01" /></label>
-            <label class="text-sm">{{ t('wallet.task2PaidThreshold') }}<input v-model.number="settings.task2_paid_threshold" class="input mt-1" type="number" min="0.01" max="10000" step="0.5" /></label>
-            <label class="text-sm">{{ t('wallet.task3PaidThreshold') }}<input v-model.number="settings.task3_paid_threshold" class="input mt-1" type="number" min="0.01" max="10000" step="0.5" /></label>
+            <label class="text-sm">{{ t('wallet.task2PaidThreshold') }}<input v-model.number="settings.task2_paid_threshold" class="input mt-1" type="number" min="0.01" max="10000" step="0.01" /></label>
+            <label class="text-sm">{{ t('wallet.task3PaidThreshold') }}<input v-model.number="settings.task3_paid_threshold" class="input mt-1" type="number" min="0.01" max="10000" step="0.01" /></label>
+            <label class="text-sm">{{ t('wallet.streakCycleDays') }}<input v-model.number="settings.streak_cycle_days" class="input mt-1" type="number" min="2" max="31" step="1" /></label>
+            <label class="text-sm">{{ t('wallet.streakMakeupRewardDay') }}<input v-model.number="settings.streak_makeup_reward_day" class="input mt-1" type="number" min="0" max="31" step="1" /></label>
+            <label class="text-sm">{{ t('wallet.streakDoubleRewardDay') }}<input v-model.number="settings.streak_double_reward_day" class="input mt-1" type="number" min="0" max="31" step="1" /></label>
+            <label class="text-sm">{{ t('wallet.streakDoubleMultiplier') }}<input v-model.number="settings.streak_double_multiplier" class="input mt-1" type="number" min="1" max="5" step="0.1" /></label>
+            <label class="text-sm">{{ t('wallet.makeupCardTTLDays') }}<input v-model.number="settings.makeup_card_ttl_days" class="input mt-1" type="number" min="1" max="180" step="1" /></label>
           </div>
           <p class="text-xs text-gray-500">{{ t('wallet.gameAdminHint') }}</p>
         </div>
@@ -87,6 +92,11 @@ async function load() {
       consolation_reward: 0.1,
       task2_paid_threshold: 5,
       task3_paid_threshold: 15,
+      streak_cycle_days: 7,
+      streak_makeup_reward_day: 5,
+      streak_double_reward_day: 7,
+      streak_double_multiplier: 2,
+      makeup_card_ttl_days: 30,
       ...loaded
     }
     distribution.value = settings.value.distribution?.length ? JSON.stringify(settings.value.distribution, null, 2) : ''

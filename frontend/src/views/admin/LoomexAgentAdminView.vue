@@ -180,7 +180,7 @@
                 {{
                   inviteConfig.enabled
                     ? inviteConfig.reward_mode === 'crit_card'
-                      ? `已开启 · 每次送 ${inviteConfig.crit_card_count} 张暴击卡（+${inviteConfig.crit_card_prob_boost}% / ${inviteConfig.crit_card_multiplier}×）`
+                      ? `已开启 · 每次送 ${inviteConfig.crit_card_count} 张暴击卡${inviteConfig.makeup_card_count > 0 ? ` + ${inviteConfig.makeup_card_count} 张补签卡` : ''}`
                       : `已开启 · 每次 $${Number((inviteConfig.reward_amount || 0).toFixed(2))}`
                     : '已关闭'
                 }}
@@ -260,6 +260,32 @@
               />
               <span class="mt-1 block text-xs text-gray-400">用卡翻中主奖时的额外倍率（默认 1.5×）</span>
             </label>
+            <label class="block text-sm">
+              每次发放补签卡（张）
+              <input
+                v-model.number="inviteConfig.makeup_card_count"
+                class="input mt-1"
+                type="number"
+                min="0"
+                max="10"
+                step="1"
+                required
+              />
+              <span class="mt-1 block text-xs text-gray-400">每次有效邀请同步发放补签卡张数（0 ~ 10）</span>
+            </label>
+            <label class="block text-sm">
+              补签卡有效期（天）
+              <input
+                v-model.number="inviteConfig.makeup_card_ttl_days"
+                class="input mt-1"
+                type="number"
+                min="1"
+                max="180"
+                step="1"
+                required
+              />
+              <span class="mt-1 block text-xs text-gray-400">邀请所赠补签卡超时自动过期（默认 30 天）</span>
+            </label>
           </div>
           <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <label v-if="inviteConfig.reward_mode === 'welfare'" class="block text-sm">
@@ -270,7 +296,7 @@
                 type="number"
                 min="0.01"
                 max="500"
-                step="0.5"
+                step="0.01"
                 required
               />
               <span class="mt-1 block text-xs text-gray-400">支持小数，范围 0.01 ~ 500</span>
@@ -897,6 +923,8 @@ const inviteConfig = reactive<LoomexAgentInviteConfig>({
   crit_card_ttl_days: 14,
   crit_card_prob_boost: 25,
   crit_card_multiplier: 1.5,
+  makeup_card_count: 1,
+  makeup_card_ttl_days: 30,
   daily_cap: 3,
   inviter_min_usage: 1,
   invitee_min_requests: 1
@@ -1203,6 +1231,8 @@ async function saveInviteConfig() {
       crit_card_ttl_days: Math.trunc(Number(inviteConfig.crit_card_ttl_days || 14)),
       crit_card_prob_boost: Number(inviteConfig.crit_card_prob_boost || 25),
       crit_card_multiplier: Number(inviteConfig.crit_card_multiplier || 1.5),
+      makeup_card_count: Math.trunc(Number(inviteConfig.makeup_card_count ?? 1)),
+      makeup_card_ttl_days: Math.trunc(Number(inviteConfig.makeup_card_ttl_days || 30)),
       daily_cap: Math.trunc(Number(inviteConfig.daily_cap)),
       inviter_min_usage: Number(inviteConfig.inviter_min_usage),
       invitee_min_requests: Math.trunc(Number(inviteConfig.invitee_min_requests))

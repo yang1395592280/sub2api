@@ -16,6 +16,8 @@ export interface LoomexAgentInviteConfig {
   crit_card_ttl_days: number
   crit_card_prob_boost: number
   crit_card_multiplier: number
+  makeup_card_count: number
+  makeup_card_ttl_days: number
   daily_cap: number
   inviter_min_usage: number
   invitee_min_requests: number

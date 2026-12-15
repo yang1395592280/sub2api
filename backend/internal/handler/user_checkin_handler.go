@@ -157,3 +157,24 @@ func (h *CheckinHandler) play(c *gin.Context, bonus bool) {
 	}
 	response.Success(c, result)
 }
+
+func (h *CheckinHandler) Makeup(c *gin.Context) {
+	subject, ok := middleware.GetAuthSubjectFromContext(c)
+	if !ok {
+		response.Unauthorized(c, "User not authenticated")
+		return
+	}
+	var req struct {
+		Date string `json:"date"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.Date) == "" {
+		response.BadRequest(c, "请选择需要补签的日期")
+		return
+	}
+	result, err := h.checkin.MakeupCheckin(c.Request.Context(), subject.UserID, req.Date, "Asia/Shanghai")
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, result)
+}

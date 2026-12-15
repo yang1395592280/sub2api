@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -105,7 +106,8 @@ func (r *checkinRepository) ListByUserAndDateRange(ctx context.Context, userID i
 		ctx,
 		`SELECT id, user_id, checkin_date, reward_amount, base_reward_amount, bonus_status, bonus_delta_amount, user_timezone, created_at, bonus_played_at,
 		        COALESCE(game_mode, 'classic'), COALESCE(win_probability, 100)::double precision, COALESCE(tasks_completed, 0),
-		        COALESCE(game_outcome, 'win'), COALESCE(selected_slot, 0), crit_card_id, COALESCE(crit_multiplier, 1.0)::double precision
+		        COALESCE(game_outcome, 'win'), COALESCE(selected_slot, 0), crit_card_id, COALESCE(crit_multiplier, 1.0)::double precision,
+		        revealed_cards, COALESCE(is_makeup, FALSE), COALESCE(streak_days, 0), COALESCE(streak_double_applied, FALSE), makeup_card_id
 		 FROM checkin_records
 		 WHERE user_id = $1 AND checkin_date >= $2 AND checkin_date <= $3
 		 ORDER BY checkin_date DESC`,
@@ -137,7 +139,8 @@ func (r *checkinRepository) GetByUserAndDate(ctx context.Context, userID int64, 
 		ctx,
 		`SELECT id, user_id, checkin_date, reward_amount, base_reward_amount, bonus_status, bonus_delta_amount, user_timezone, created_at, bonus_played_at,
 		        COALESCE(game_mode, 'classic'), COALESCE(win_probability, 100)::double precision, COALESCE(tasks_completed, 0),
-		        COALESCE(game_outcome, 'win'), COALESCE(selected_slot, 0), crit_card_id, COALESCE(crit_multiplier, 1.0)::double precision
+		        COALESCE(game_outcome, 'win'), COALESCE(selected_slot, 0), crit_card_id, COALESCE(crit_multiplier, 1.0)::double precision,
+		        revealed_cards, COALESCE(is_makeup, FALSE), COALESCE(streak_days, 0), COALESCE(streak_double_applied, FALSE), makeup_card_id
 		 FROM checkin_records
 		 WHERE user_id = $1 AND checkin_date = $2
 		 LIMIT 1`,
@@ -197,7 +200,8 @@ func (r *checkinRepository) ApplyBonusOutcome(ctx context.Context, userID int64,
 		   AND bonus_status = $5
 		 RETURNING id, user_id, checkin_date, reward_amount, base_reward_amount, bonus_status, bonus_delta_amount, user_timezone, created_at, bonus_played_at,
 		           COALESCE(game_mode, 'classic'), COALESCE(win_probability, 100)::double precision, COALESCE(tasks_completed, 0),
-		           COALESCE(game_outcome, 'win'), COALESCE(selected_slot, 0), crit_card_id, COALESCE(crit_multiplier, 1.0)::double precision`,
+		           COALESCE(game_outcome, 'win'), COALESCE(selected_slot, 0), crit_card_id, COALESCE(crit_multiplier, 1.0)::double precision,
+		           revealed_cards, COALESCE(is_makeup, FALSE), COALESCE(streak_days, 0), COALESCE(streak_double_applied, FALSE), makeup_card_id`,
 		delta,
 		outcome,
 		userID,
@@ -526,6 +530,8 @@ func scanCheckinRecord(scanner checkinScanner) (service.CheckinRecord, error) {
 	var bonusDelta string
 	var bonusPlayedAt sql.NullTime
 	var critCardID sql.NullInt64
+	var revealedRaw []byte
+	var makeupCardID sql.NullInt64
 	err := scanner.Scan(
 		&record.ID,
 		&record.UserID,
@@ -544,6 +550,11 @@ func scanCheckinRecord(scanner checkinScanner) (service.CheckinRecord, error) {
 		&record.SelectedSlot,
 		&critCardID,
 		&record.CritMultiplier,
+		&revealedRaw,
+		&record.IsMakeup,
+		&record.StreakDays,
+		&record.StreakDoubleApplied,
+		&makeupCardID,
 	)
 	if err != nil {
 		return service.CheckinRecord{}, err
@@ -551,6 +562,16 @@ func scanCheckinRecord(scanner checkinScanner) (service.CheckinRecord, error) {
 	if critCardID.Valid {
 		id := critCardID.Int64
 		record.CritCardID = &id
+	}
+	if makeupCardID.Valid {
+		id := makeupCardID.Int64
+		record.MakeupCardID = &id
+	}
+	if len(revealedRaw) > 0 {
+		var cards []service.CheckinRevealedCard
+		if jsonErr := json.Unmarshal(revealedRaw, &cards); jsonErr == nil {
+			record.RevealedCards = cards
+		}
 	}
 	record.RewardAmount, err = strconv.ParseFloat(reward, 64)
 	if err != nil {

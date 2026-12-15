@@ -6,18 +6,31 @@ import (
 	"testing"
 	"time"
 
+	timezoneutil "github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 	"github.com/stretchr/testify/require"
 )
 
 type stubCheckinGameRepo struct {
-	activity  CheckinGameActivity
-	cards     []CheckinCritCard
-	checkedIn bool
-	saved     *CheckinRecord
+	activity          CheckinGameActivity
+	cards             []CheckinCritCard
+	makeupCards       []CheckinMakeupCard
+	dates             []string
+	checkedIn         bool
+	saved             *CheckinRecord
+	makeupGrantedCnt  int
+	makeupRecords     []*CheckinRecord
 }
 
-func (r *stubCheckinGameRepo) HasCheckedInOnDate(context.Context, int64, string) (bool, error) {
-	return r.checkedIn, nil
+func (r *stubCheckinGameRepo) HasCheckedInOnDate(_ context.Context, _ int64, date string) (bool, error) {
+	if r.checkedIn {
+		return true, nil
+	}
+	for _, d := range r.dates {
+		if d == date {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 func (r *stubCheckinGameRepo) CreateAndCredit(_ context.Context, rec *CheckinRecord) (*CheckinRecord, error) {
 	r.saved = rec
@@ -34,7 +47,7 @@ func (r *stubCheckinGameRepo) ApplyBonusOutcome(context.Context, int64, string, 
 	return r.saved, nil
 }
 func (r *stubCheckinGameRepo) GetUserTotals(context.Context, int64) (int64, float64, error) {
-	return 0, 0, nil
+	return int64(len(r.dates)), 0, nil
 }
 func (r *stubCheckinGameRepo) ListAdminRecords(context.Context, int, int, string, string, string, string, string) ([]AdminCheckinRecord, int64, error) {
 	return nil, 0, nil
@@ -58,11 +71,19 @@ func (r *stubCheckinGameRepo) GetUserGameActivity(context.Context, int64, time.T
 func (r *stubCheckinGameRepo) ListAvailableCritCards(context.Context, int64) ([]CheckinCritCard, error) {
 	return r.cards, nil
 }
+func (r *stubCheckinGameRepo) ListAvailableMakeupCards(context.Context, int64) ([]CheckinMakeupCard, error) {
+	return r.makeupCards, nil
+}
+func (r *stubCheckinGameRepo) ListUserCheckinDates(context.Context, int64) ([]string, error) {
+	return r.dates, nil
+}
 func (r *stubCheckinGameRepo) CreateAndCreditGame(
 	_ context.Context,
 	_ int64,
-	_ string,
+	checkinDate string,
 	useCritCard bool,
+	grantMakeupCard bool,
+	_ int,
 	buildRecord func(card *CheckinCritCard) (*CheckinRecord, error),
 ) (*CheckinRecord, error) {
 	var card *CheckinCritCard
@@ -81,8 +102,39 @@ func (r *stubCheckinGameRepo) CreateAndCreditGame(
 	if card != nil {
 		rec.CritCardID = &card.ID
 	}
+	if grantMakeupCard {
+		r.makeupGrantedCnt++
+		r.makeupCards = append(r.makeupCards, CheckinMakeupCard{
+			ID:        int64(100 + r.makeupGrantedCnt),
+			UserID:    1,
+			Source:    "streak_milestone",
+			Status:    "available",
+			ExpiresAt: time.Now().Add(30 * 24 * time.Hour),
+		})
+	}
 	r.saved = rec
 	r.checkedIn = true
+	r.dates = append(r.dates, checkinDate)
+	return rec, nil
+}
+func (r *stubCheckinGameRepo) CreateMakeupCheckin(_ context.Context, userID int64, targetDate, userTZ string) (*CheckinRecord, error) {
+	if len(r.makeupCards) == 0 {
+		return nil, ErrCheckinNoMakeupCardAvailable
+	}
+	card := r.makeupCards[0]
+	r.makeupCards = r.makeupCards[1:]
+	rec := &CheckinRecord{
+		UserID:       userID,
+		CheckinDate:  targetDate,
+		RewardAmount: 0,
+		UserTimezone: userTZ,
+		GameMode:     CheckinGameModeMakeup,
+		GameOutcome:  CheckinGameOutcomeMakeup,
+		IsMakeup:     true,
+		MakeupCardID: &card.ID,
+	}
+	r.dates = append(r.dates, targetDate)
+	r.makeupRecords = append(r.makeupRecords, rec)
 	return rec, nil
 }
 
@@ -123,12 +175,12 @@ func (s *stubGameSettingRepo) Delete(context.Context, string) error             
 
 func TestCheckinGameProbabilitiesAndCritCard(t *testing.T) {
 	settings := &stubGameSettingRepo{kv: map[string]string{
-		SettingKeyCheckinEnabled:              "true",
-		SettingKeyCheckinMinReward:            "1.0",
-		SettingKeyCheckinMaxReward:            "1.0",
-		SettingKeyCheckinGameEnabled:          "true",
-		SettingKeyCheckinGameBaseWinRate:      "25",
-		SettingKeyCheckinGameTaskStep:         "25",
+		SettingKeyCheckinEnabled:               "true",
+		SettingKeyCheckinMinReward:             "1.0",
+		SettingKeyCheckinMaxReward:             "1.0",
+		SettingKeyCheckinGameEnabled:           "true",
+		SettingKeyCheckinGameBaseWinRate:       "25",
+		SettingKeyCheckinGameTaskStep:          "25",
 		SettingKeyCheckinGameConsolationReward: "0.10",
 	}}
 	repo := &stubCheckinGameRepo{
@@ -157,7 +209,7 @@ func TestCheckinGameProbabilitiesAndCritCard(t *testing.T) {
 	require.InDelta(t, 75.0, st.Game.CurrentWinRate, 1e-6)
 	require.InDelta(t, 100.0, st.Game.EffectiveWinRateWithCrit, 1e-6)
 
-	// Claim with crit card -> 100% guaranteed crit win -> 1.0 * 1.5 = 1.5
+	// Claim with crit card -> 100% guaranteed crit win -> 1.0 * 1.5 = 1.5, all 4 cards revealed
 	rec, err := svc.CheckinWithOptions(context.Background(), 1, "Asia/Shanghai", CheckinClaimOptions{
 		SelectedSlot: 2,
 		UseCritCard:  true,
@@ -170,9 +222,13 @@ func TestCheckinGameProbabilitiesAndCritCard(t *testing.T) {
 	require.InDelta(t, 1.5, rec.RewardAmount, 1e-6)
 	require.NotNil(t, rec.CritCardID)
 	require.Equal(t, int64(77), *rec.CritCardID)
+	require.Len(t, rec.RevealedCards, 4)
+	require.True(t, rec.RevealedCards[2].Selected)
+	require.InDelta(t, 1.5, rec.RevealedCards[2].Amount, 1e-6)
 
 	// 3 tasks (without crit card) -> 100% normal win -> 1.0
 	repo.checkedIn = false
+	repo.dates = nil
 	repo.activity = CheckinGameActivity{AgentRequests: 1, TodayPaidSpend: 5.0, RecentInvites: 1}
 	rec2, err := svc.CheckinWithOptions(context.Background(), 1, "Asia/Shanghai", CheckinClaimOptions{
 		SelectedSlot: 3,
@@ -182,12 +238,106 @@ func TestCheckinGameProbabilitiesAndCritCard(t *testing.T) {
 	require.Equal(t, CheckinGameOutcomeWin, rec2.GameOutcome)
 	require.InDelta(t, 100.0, rec2.WinProbability, 1e-6)
 	require.InDelta(t, 1.0, rec2.RewardAmount, 1e-6)
+	require.Len(t, rec2.RevealedCards, 4)
 
 	// Requesting crit card when empty returns ErrCheckinNoCritCardAvailable
 	repo.checkedIn = false
+	repo.dates = nil
 	_, err = svc.CheckinWithOptions(context.Background(), 1, "Asia/Shanghai", CheckinClaimOptions{
 		SelectedSlot: 0,
 		UseCritCard:  true,
 	})
 	require.ErrorIs(t, err, ErrCheckinNoCritCardAvailable)
+}
+
+func TestCheckinStreakMilestonesAndMakeupCard(t *testing.T) {
+	settings := &stubGameSettingRepo{kv: map[string]string{
+		SettingKeyCheckinEnabled:                "true",
+		SettingKeyCheckinMinReward:              "1.0",
+		SettingKeyCheckinMaxReward:              "1.0",
+		SettingKeyCheckinGameEnabled:            "true",
+		SettingKeyCheckinGameBaseWinRate:        "25",
+		SettingKeyCheckinGameTaskStep:           "25",
+		SettingKeyCheckinGameConsolationReward:  "0.10",
+		SettingKeyCheckinStreakCycleDays:        "7",
+		SettingKeyCheckinStreakMakeupRewardDay:  "5",
+		SettingKeyCheckinStreakDoubleRewardDay:  "7",
+		SettingKeyCheckinStreakDoubleMultiplier: "2.0",
+	}}
+	now := timezoneutil.NowInUserLocation("Asia/Shanghai")
+	makePrevDays := func(n int) []string {
+		out := make([]string, 0, n)
+		for i := 1; i <= n; i++ {
+			out = append(out, now.AddDate(0, 0, -i).Format("2006-01-02"))
+		}
+		return out
+	}
+
+	// Day 5 streak milestone grants 1 makeup card
+	repo5 := &stubCheckinGameRepo{dates: makePrevDays(4)}
+	svc5 := NewCheckinService(repo5, settings, nil, nil)
+	svc5.randSource = rand.New(rand.NewSource(7))
+	rec5, err := svc5.CheckinWithOptions(context.Background(), 1, "Asia/Shanghai", CheckinClaimOptions{SelectedSlot: 1})
+	require.NoError(t, err)
+	require.Equal(t, 5, rec5.StreakDays)
+	require.True(t, rec5.MakeupCardGranted)
+	require.False(t, rec5.StreakDoubleApplied)
+	require.Equal(t, 1, repo5.makeupGrantedCnt)
+	require.Len(t, rec5.RevealedCards, 4)
+
+	// Day 7 streak milestone guarantees 100% win + 2x multiplier without consuming crit card
+	repo7 := &stubCheckinGameRepo{
+		dates: makePrevDays(6),
+		cards: []CheckinCritCard{
+			{ID: 88, UserID: 1, ProbBoost: 25, RewardMultiplier: 1.5, Status: "available", ExpiresAt: time.Now().Add(24 * time.Hour)},
+		},
+	}
+	svc7 := NewCheckinService(repo7, settings, nil, nil)
+	svc7.randSource = rand.New(rand.NewSource(9))
+	rec7, err := svc7.CheckinWithOptions(context.Background(), 1, "Asia/Shanghai", CheckinClaimOptions{
+		SelectedSlot: 0,
+		UseCritCard:  true, // should NOT waste crit card on guaranteed 100% 2x day
+	})
+	require.NoError(t, err)
+	require.Equal(t, 7, rec7.StreakDays)
+	require.True(t, rec7.StreakDoubleApplied)
+	require.Equal(t, CheckinGameOutcomeStreakDouble, rec7.GameOutcome)
+	require.InDelta(t, 100.0, rec7.WinProbability, 1e-6)
+	require.InDelta(t, 2.0, rec7.RewardAmount, 1e-6)
+	require.Nil(t, rec7.CritCardID)
+	require.Len(t, repo7.cards, 1) // crit card preserved!
+
+	// Makeup check-in validation & execution
+	repoM := &stubCheckinGameRepo{
+		makeupCards: []CheckinMakeupCard{
+			{ID: 501, UserID: 1, Source: "agent_invite", Status: "available", ExpiresAt: time.Now().Add(30 * 24 * time.Hour)},
+		},
+	}
+	svcM := NewCheckinService(repoM, settings, nil, nil)
+
+	// Today is rejected
+	_, err = svcM.MakeupCheckin(context.Background(), 1, now.Format("2006-01-02"), "Asia/Shanghai")
+	require.ErrorIs(t, err, ErrCheckinMakeupDateOutOfRange)
+
+	// Previous month is rejected
+	prevMonthDate := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, now.Location()).AddDate(0, 0, -1).Format("2006-01-02")
+	_, err = svcM.MakeupCheckin(context.Background(), 1, prevMonthDate, "Asia/Shanghai")
+	require.ErrorIs(t, err, ErrCheckinMakeupDateOutOfRange)
+
+	// Valid earlier day in current month (skip only if today is 1st of month)
+	if now.Day() > 1 {
+		validDate := time.Date(now.Year(), now.Month(), now.Day()-1, 0, 0, 0, 0, now.Location()).Format("2006-01-02")
+		mRec, mErr := svcM.MakeupCheckin(context.Background(), 1, validDate, "Asia/Shanghai")
+		require.NoError(t, mErr)
+		require.True(t, mRec.IsMakeup)
+		require.InDelta(t, 0.0, mRec.RewardAmount, 1e-9)
+		require.Empty(t, repoM.makeupCards)
+
+		// Repeating makeup when cards empty fails
+		if now.Day() > 2 {
+			validDate2 := time.Date(now.Year(), now.Month(), now.Day()-2, 0, 0, 0, 0, now.Location()).Format("2006-01-02")
+			_, err = svcM.MakeupCheckin(context.Background(), 1, validDate2, "Asia/Shanghai")
+			require.ErrorIs(t, err, ErrCheckinNoMakeupCardAvailable)
+		}
+	}
 }

@@ -26,12 +26,17 @@ type CheckinSettings struct {
 	BonusEnabled       bool                        `json:"bonus_enabled"`
 	BonusSuccessRate   float64                     `json:"bonus_success_rate"`
 	Distribution       []CheckinDistributionBucket `json:"distribution"`
-	GameEnabled        *bool                       `json:"game_enabled,omitempty"`
-	BaseWinRate        *float64                    `json:"base_win_rate,omitempty"`
-	TaskStep           *float64                    `json:"task_step,omitempty"`
-	ConsolationReward  *float64                    `json:"consolation_reward,omitempty"`
-	Task2PaidThreshold *float64                    `json:"task2_paid_threshold,omitempty"`
-	Task3PaidThreshold *float64                    `json:"task3_paid_threshold,omitempty"`
+	GameEnabled            *bool    `json:"game_enabled,omitempty"`
+	BaseWinRate            *float64 `json:"base_win_rate,omitempty"`
+	TaskStep               *float64 `json:"task_step,omitempty"`
+	ConsolationReward      *float64 `json:"consolation_reward,omitempty"`
+	Task2PaidThreshold     *float64 `json:"task2_paid_threshold,omitempty"`
+	Task3PaidThreshold     *float64 `json:"task3_paid_threshold,omitempty"`
+	StreakCycleDays        *int     `json:"streak_cycle_days,omitempty"`
+	StreakMakeupRewardDay  *int     `json:"streak_makeup_reward_day,omitempty"`
+	StreakDoubleRewardDay  *int     `json:"streak_double_reward_day,omitempty"`
+	StreakDoubleMultiplier *float64 `json:"streak_double_multiplier,omitempty"`
+	MakeupCardTTLDays      *int     `json:"makeup_card_ttl_days,omitempty"`
 }
 
 func (s *CheckinService) GetSettings(ctx context.Context) CheckinSettings {
@@ -43,19 +48,29 @@ func (s *CheckinService) GetSettings(ctx context.Context) CheckinSettings {
 	consolationReward := g.ConsolationReward
 	task2Threshold := g.Task2PaidThreshold
 	task3Threshold := g.Task3PaidThreshold
+	streakCycleDays := g.StreakCycleDays
+	streakMakeupDay := g.StreakMakeupRewardDay
+	streakDoubleDay := g.StreakDoubleRewardDay
+	streakDoubleMult := g.StreakDoubleMultiplier
+	makeupCardTTL := g.MakeupCardTTLDays
 	return CheckinSettings{
-		Enabled:            c.Enabled,
-		MinReward:          c.MinReward,
-		MaxReward:          c.MaxReward,
-		BonusEnabled:       c.LuckyBonusEnabled,
-		BonusSuccessRate:   c.LuckyBonusSuccessRate,
-		Distribution:       c.Distribution,
-		GameEnabled:        &gameEnabled,
-		BaseWinRate:        &baseWinRate,
-		TaskStep:           &taskStep,
-		ConsolationReward:  &consolationReward,
-		Task2PaidThreshold: &task2Threshold,
-		Task3PaidThreshold: &task3Threshold,
+		Enabled:                c.Enabled,
+		MinReward:              c.MinReward,
+		MaxReward:              c.MaxReward,
+		BonusEnabled:           c.LuckyBonusEnabled,
+		BonusSuccessRate:       c.LuckyBonusSuccessRate,
+		Distribution:           c.Distribution,
+		GameEnabled:            &gameEnabled,
+		BaseWinRate:            &baseWinRate,
+		TaskStep:               &taskStep,
+		ConsolationReward:      &consolationReward,
+		Task2PaidThreshold:     &task2Threshold,
+		Task3PaidThreshold:     &task3Threshold,
+		StreakCycleDays:        &streakCycleDays,
+		StreakMakeupRewardDay:  &streakMakeupDay,
+		StreakDoubleRewardDay:  &streakDoubleDay,
+		StreakDoubleMultiplier: &streakDoubleMult,
+		MakeupCardTTLDays:      &makeupCardTTL,
 	}
 }
 
@@ -118,6 +133,38 @@ func (s *CheckinService) UpdateSettings(ctx context.Context, c CheckinSettings) 
 			return infraerrors.BadRequest("CHECKIN_INVALID_SETTINGS", "invalid task3 paid threshold")
 		}
 		updates[SettingKeyCheckinGameTask3PaidThreshold] = strconv.FormatFloat(*c.Task3PaidThreshold, 'f', 2, 64)
+	}
+	cycleDays := s.loadGameSettings(ctx).StreakCycleDays
+	if c.StreakCycleDays != nil {
+		if *c.StreakCycleDays < 2 || *c.StreakCycleDays > 31 {
+			return infraerrors.BadRequest("CHECKIN_INVALID_SETTINGS", "invalid streak cycle days")
+		}
+		cycleDays = *c.StreakCycleDays
+		updates[SettingKeyCheckinStreakCycleDays] = strconv.Itoa(*c.StreakCycleDays)
+	}
+	if c.StreakMakeupRewardDay != nil {
+		if *c.StreakMakeupRewardDay < 0 || *c.StreakMakeupRewardDay > cycleDays {
+			return infraerrors.BadRequest("CHECKIN_INVALID_SETTINGS", "invalid streak makeup reward day")
+		}
+		updates[SettingKeyCheckinStreakMakeupRewardDay] = strconv.Itoa(*c.StreakMakeupRewardDay)
+	}
+	if c.StreakDoubleRewardDay != nil {
+		if *c.StreakDoubleRewardDay < 0 || *c.StreakDoubleRewardDay > cycleDays {
+			return infraerrors.BadRequest("CHECKIN_INVALID_SETTINGS", "invalid streak double reward day")
+		}
+		updates[SettingKeyCheckinStreakDoubleRewardDay] = strconv.Itoa(*c.StreakDoubleRewardDay)
+	}
+	if c.StreakDoubleMultiplier != nil {
+		if math.IsNaN(*c.StreakDoubleMultiplier) || math.IsInf(*c.StreakDoubleMultiplier, 0) || *c.StreakDoubleMultiplier < 1.0 || *c.StreakDoubleMultiplier > 5.0 {
+			return infraerrors.BadRequest("CHECKIN_INVALID_SETTINGS", "invalid streak double multiplier")
+		}
+		updates[SettingKeyCheckinStreakDoubleMultiplier] = strconv.FormatFloat(*c.StreakDoubleMultiplier, 'f', 2, 64)
+	}
+	if c.MakeupCardTTLDays != nil {
+		if *c.MakeupCardTTLDays < 1 || *c.MakeupCardTTLDays > 180 {
+			return infraerrors.BadRequest("CHECKIN_INVALID_SETTINGS", "invalid makeup card ttl days")
+		}
+		updates[SettingKeyCheckinMakeupCardTTLDays] = strconv.Itoa(*c.MakeupCardTTLDays)
 	}
 	return s.settingRepo.SetMultiple(ctx, updates)
 }

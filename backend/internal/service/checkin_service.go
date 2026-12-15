@@ -37,51 +37,65 @@ const (
 )
 
 type CheckinRecord struct {
-	ID               int64      `json:"id"`
-	UserID           int64      `json:"user_id"`
-	CheckinDate      string     `json:"checkin_date"`
-	RewardAmount     float64    `json:"reward_amount"`
-	BaseRewardAmount float64    `json:"base_reward_amount"`
-	BonusStatus      string     `json:"bonus_status"`
-	BonusDeltaAmount float64    `json:"bonus_delta_amount"`
-	UserTimezone     string     `json:"user_timezone"`
-	CreatedAt        time.Time  `json:"created_at"`
-	BonusPlayedAt    *time.Time `json:"bonus_played_at"`
-	GameMode         string     `json:"game_mode,omitempty"`
-	WinProbability   float64    `json:"win_probability,omitempty"`
-	TasksCompleted   int        `json:"tasks_completed,omitempty"`
-	GameOutcome      string     `json:"game_outcome,omitempty"`
-	SelectedSlot     int        `json:"selected_slot,omitempty"`
-	CritCardID       *int64     `json:"crit_card_id,omitempty"`
-	CritMultiplier   float64    `json:"crit_multiplier,omitempty"`
+	ID                  int64                 `json:"id"`
+	UserID              int64                 `json:"user_id"`
+	CheckinDate         string                `json:"checkin_date"`
+	RewardAmount        float64               `json:"reward_amount"`
+	BaseRewardAmount    float64               `json:"base_reward_amount"`
+	BonusStatus         string                `json:"bonus_status"`
+	BonusDeltaAmount    float64               `json:"bonus_delta_amount"`
+	UserTimezone        string                `json:"user_timezone"`
+	CreatedAt           time.Time             `json:"created_at"`
+	BonusPlayedAt       *time.Time            `json:"bonus_played_at"`
+	GameMode            string                `json:"game_mode,omitempty"`
+	WinProbability      float64               `json:"win_probability,omitempty"`
+	TasksCompleted      int                   `json:"tasks_completed,omitempty"`
+	GameOutcome         string                `json:"game_outcome,omitempty"`
+	SelectedSlot        int                   `json:"selected_slot,omitempty"`
+	CritCardID          *int64                `json:"crit_card_id,omitempty"`
+	CritMultiplier      float64               `json:"crit_multiplier,omitempty"`
+	RevealedCards       []CheckinRevealedCard `json:"revealed_cards,omitempty"`
+	IsMakeup            bool                  `json:"is_makeup,omitempty"`
+	StreakDays          int                   `json:"streak_days,omitempty"`
+	StreakDoubleApplied bool                  `json:"streak_double_applied,omitempty"`
+	MakeupCardID        *int64                `json:"makeup_card_id,omitempty"`
+	MakeupCardGranted   bool                  `json:"makeup_card_granted,omitempty"`
 }
 
 type CheckinRecordSummary struct {
-	CheckinDate      string  `json:"checkin_date"`
-	RewardAmount     float64 `json:"reward_amount"`
-	BaseRewardAmount float64 `json:"base_reward_amount"`
-	BonusStatus      string  `json:"bonus_status"`
-	BonusDeltaAmount float64 `json:"bonus_delta_amount"`
-	GameMode         string  `json:"game_mode,omitempty"`
-	WinProbability   float64 `json:"win_probability,omitempty"`
-	TasksCompleted   int     `json:"tasks_completed,omitempty"`
-	GameOutcome      string  `json:"game_outcome,omitempty"`
-	CritMultiplier   float64 `json:"crit_multiplier,omitempty"`
+	CheckinDate         string  `json:"checkin_date"`
+	RewardAmount        float64 `json:"reward_amount"`
+	BaseRewardAmount    float64 `json:"base_reward_amount"`
+	BonusStatus         string  `json:"bonus_status"`
+	BonusDeltaAmount    float64 `json:"bonus_delta_amount"`
+	GameMode            string  `json:"game_mode,omitempty"`
+	WinProbability      float64 `json:"win_probability,omitempty"`
+	TasksCompleted      int     `json:"tasks_completed,omitempty"`
+	GameOutcome         string  `json:"game_outcome,omitempty"`
+	CritMultiplier      float64 `json:"crit_multiplier,omitempty"`
+	IsMakeup            bool    `json:"is_makeup,omitempty"`
+	StreakDays          int     `json:"streak_days,omitempty"`
+	StreakDoubleApplied bool    `json:"streak_double_applied,omitempty"`
 }
 
 type CheckinTodayRecord struct {
-	CheckinDate      string  `json:"checkin_date"`
-	RewardAmount     float64 `json:"reward_amount"`
-	BaseRewardAmount float64 `json:"base_reward_amount"`
-	BonusStatus      string  `json:"bonus_status"`
-	BonusDeltaAmount float64 `json:"bonus_delta_amount"`
-	GameMode         string  `json:"game_mode,omitempty"`
-	WinProbability   float64 `json:"win_probability,omitempty"`
-	TasksCompleted   int     `json:"tasks_completed,omitempty"`
-	GameOutcome      string  `json:"game_outcome,omitempty"`
-	SelectedSlot     int     `json:"selected_slot,omitempty"`
-	CritCardID       *int64  `json:"crit_card_id,omitempty"`
-	CritMultiplier   float64 `json:"crit_multiplier,omitempty"`
+	CheckinDate         string                `json:"checkin_date"`
+	RewardAmount        float64               `json:"reward_amount"`
+	BaseRewardAmount    float64               `json:"base_reward_amount"`
+	BonusStatus         string                `json:"bonus_status"`
+	BonusDeltaAmount    float64               `json:"bonus_delta_amount"`
+	GameMode            string                `json:"game_mode,omitempty"`
+	WinProbability      float64               `json:"win_probability,omitempty"`
+	TasksCompleted      int                   `json:"tasks_completed,omitempty"`
+	GameOutcome         string                `json:"game_outcome,omitempty"`
+	SelectedSlot        int                   `json:"selected_slot,omitempty"`
+	CritCardID          *int64                `json:"crit_card_id,omitempty"`
+	CritMultiplier      float64               `json:"crit_multiplier,omitempty"`
+	RevealedCards       []CheckinRevealedCard `json:"revealed_cards,omitempty"`
+	IsMakeup            bool                  `json:"is_makeup,omitempty"`
+	StreakDays          int                   `json:"streak_days,omitempty"`
+	StreakDoubleApplied bool                  `json:"streak_double_applied,omitempty"`
+	MakeupCardGranted   bool                  `json:"makeup_card_granted,omitempty"`
 }
 
 type CheckinStats struct {
@@ -103,6 +117,7 @@ type CheckinStatus struct {
 	BonusSuccessRate float64             `json:"bonus_success_rate"`
 	TodayRecord      *CheckinTodayRecord `json:"today_record,omitempty"`
 	Game             *CheckinGameState   `json:"game,omitempty"`
+	Streak           *CheckinStreakState `json:"streak,omitempty"`
 	Stats            CheckinStats        `json:"stats"`
 }
 
@@ -179,52 +194,85 @@ func (s *CheckinService) CheckinWithOptions(ctx context.Context, userID int64, u
 	gameRepo, hasGameRepo := s.repo.(CheckinGameRepository)
 	gs := s.loadGameSettings(ctx)
 	if hasGameRepo && gs.GameEnabled {
-		gameState, err := s.buildGameState(ctx, userID, now)
+		streakState, streakBeforeToday, err := s.buildStreakState(ctx, userID, now)
 		if err != nil {
 			return nil, err
 		}
+		gameState, err := s.buildGameState(ctx, userID, now, streakState)
+		if err != nil {
+			return nil, err
+		}
+		achievedStreak := streakBeforeToday + 1
+		cycleDay := streakCycleDay(achievedStreak, gs.StreakCycleDays)
+		isDoubleDay := gs.StreakDoubleRewardDay > 0 && cycleDay == gs.StreakDoubleRewardDay
+		grantMakeupCard := gs.StreakMakeupRewardDay > 0 && cycleDay == gs.StreakMakeupRewardDay
+		// 连签满额翻倍日已自带 100% 必中 2×，不浪费用户的暴击卡
+		consumeCritCard := opts.UseCritCard && !isDoubleDay
 		slot := normalizeSelectedSlot(opts.SelectedSlot)
-		record, err := gameRepo.CreateAndCreditGame(ctx, userID, today, opts.UseCritCard, func(card *CheckinCritCard) (*CheckinRecord, error) {
-			finalRate := gameState.CurrentWinRate
-			critMult := 1.0
-			if card != nil {
-				finalRate = clampWinRate(finalRate + card.ProbBoost)
-				if card.RewardMultiplier > 1.0 {
-					critMult = card.RewardMultiplier
+
+		record, err := gameRepo.CreateAndCreditGame(
+			ctx,
+			userID,
+			today,
+			consumeCritCard,
+			grantMakeupCard,
+			gs.MakeupCardTTLDays,
+			func(card *CheckinCritCard) (*CheckinRecord, error) {
+				finalRate := gameState.CurrentWinRate
+				critMult := 1.0
+				streakDoubleApplied := false
+				if isDoubleDay {
+					finalRate = 100.0
+					critMult = gs.StreakDoubleMultiplier
+					streakDoubleApplied = true
+				} else if card != nil {
+					finalRate = clampWinRate(finalRate + card.ProbBoost)
+					if card.RewardMultiplier > 1.0 {
+						critMult = card.RewardMultiplier
+					}
 				}
-			}
-			won := s.rollLuckyBonus(finalRate)
-			outcome := CheckinGameOutcomeConsolation
-			rewardAmount := roundTo8(gs.ConsolationReward)
-			if won {
-				baseMain := s.randomReward(settings.MinReward, settings.MaxReward, settings.Distribution)
-				if card != nil && critMult > 1.0 {
-					outcome = CheckinGameOutcomeCrit
-					rewardAmount = applyCritMultiplier(baseMain, critMult)
-				} else {
-					outcome = CheckinGameOutcomeWin
-					rewardAmount = baseMain
+				won := isDoubleDay || s.rollLuckyBonus(finalRate)
+				outcome := CheckinGameOutcomeConsolation
+				rewardAmount := roundTo8(gs.ConsolationReward)
+				if won {
+					baseMain := s.randomReward(settings.MinReward, settings.MaxReward, settings.Distribution)
+					if isDoubleDay {
+						outcome = CheckinGameOutcomeStreakDouble
+						rewardAmount = applyCritMultiplier(baseMain, critMult)
+					} else if card != nil && critMult > 1.0 {
+						outcome = CheckinGameOutcomeCrit
+						rewardAmount = applyCritMultiplier(baseMain, critMult)
+					} else {
+						outcome = CheckinGameOutcomeWin
+						rewardAmount = baseMain
+					}
 				}
-			}
-			return &CheckinRecord{
-				UserID:           userID,
-				CheckinDate:      today,
-				RewardAmount:     rewardAmount,
-				BaseRewardAmount: rewardAmount,
-				BonusStatus:      CheckinBonusStatusNone,
-				UserTimezone:     userTZ,
-				GameMode:         CheckinGameModeCardFlip,
-				WinProbability:   finalRate,
-				TasksCompleted:   gameState.TasksCompleted,
-				GameOutcome:      outcome,
-				SelectedSlot:     slot,
-				CritMultiplier:   critMult,
-			}, nil
-		})
+				revealed := s.buildRevealedCards(slot, finalRate, outcome, rewardAmount, critMult, settings, gs)
+				return &CheckinRecord{
+					UserID:              userID,
+					CheckinDate:         today,
+					RewardAmount:        rewardAmount,
+					BaseRewardAmount:    rewardAmount,
+					BonusStatus:         CheckinBonusStatusNone,
+					UserTimezone:        userTZ,
+					GameMode:            CheckinGameModeCardFlip,
+					WinProbability:      finalRate,
+					TasksCompleted:      gameState.TasksCompleted,
+					GameOutcome:         outcome,
+					SelectedSlot:        slot,
+					CritMultiplier:      critMult,
+					RevealedCards:       revealed,
+					StreakDays:          achievedStreak,
+					StreakDoubleApplied: streakDoubleApplied,
+					MakeupCardGranted:   grantMakeupCard,
+				}, nil
+			},
+		)
 		if err != nil {
 			return nil, err
 		}
 		record.BaseRewardAmount = record.RewardAmount
+		record.MakeupCardGranted = grantMakeupCard
 		s.invalidateCaches(ctx, userID)
 		return record, nil
 	}
@@ -293,7 +341,13 @@ func (s *CheckinService) GetStatus(ctx context.Context, userID int64, month, use
 		return nil, err
 	}
 
-	gameState, err := s.buildGameState(ctx, userID, now)
+	streakState, _, err := s.buildStreakState(ctx, userID, now)
+	if err != nil {
+		return nil, err
+	}
+	status.Streak = streakState
+
+	gameState, err := s.buildGameState(ctx, userID, now, streakState)
 	if err != nil {
 		return nil, err
 	}
@@ -302,16 +356,19 @@ func (s *CheckinService) GetStatus(ctx context.Context, userID int64, month, use
 	summaries := make([]CheckinRecordSummary, 0, len(records))
 	for _, record := range records {
 		summaries = append(summaries, CheckinRecordSummary{
-			CheckinDate:      record.CheckinDate,
-			RewardAmount:     record.RewardAmount,
-			BaseRewardAmount: normalizeBaseReward(record),
-			BonusStatus:      normalizeBonusStatus(record.BonusStatus),
-			BonusDeltaAmount: record.BonusDeltaAmount,
-			GameMode:         normalizeGameMode(record.GameMode),
-			WinProbability:   record.WinProbability,
-			TasksCompleted:   record.TasksCompleted,
-			GameOutcome:      normalizeGameOutcome(record.GameOutcome),
-			CritMultiplier:   record.CritMultiplier,
+			CheckinDate:         record.CheckinDate,
+			RewardAmount:        record.RewardAmount,
+			BaseRewardAmount:    normalizeBaseReward(record),
+			BonusStatus:         normalizeBonusStatus(record.BonusStatus),
+			BonusDeltaAmount:    record.BonusDeltaAmount,
+			GameMode:            normalizeGameMode(record.GameMode),
+			WinProbability:      record.WinProbability,
+			TasksCompleted:      record.TasksCompleted,
+			GameOutcome:         normalizeGameOutcome(record.GameOutcome),
+			CritMultiplier:      record.CritMultiplier,
+			IsMakeup:            record.IsMakeup,
+			StreakDays:          record.StreakDays,
+			StreakDoubleApplied: record.StreakDoubleApplied,
 		})
 	}
 
@@ -563,18 +620,23 @@ func toTodayRecord(record *CheckinRecord) *CheckinTodayRecord {
 		return nil
 	}
 	return &CheckinTodayRecord{
-		CheckinDate:      record.CheckinDate,
-		RewardAmount:     record.RewardAmount,
-		BaseRewardAmount: normalizeBaseReward(*record),
-		BonusStatus:      normalizeBonusStatus(record.BonusStatus),
-		BonusDeltaAmount: record.BonusDeltaAmount,
-		GameMode:         normalizeGameMode(record.GameMode),
-		WinProbability:   record.WinProbability,
-		TasksCompleted:   record.TasksCompleted,
-		GameOutcome:      normalizeGameOutcome(record.GameOutcome),
-		SelectedSlot:     record.SelectedSlot,
-		CritCardID:       record.CritCardID,
-		CritMultiplier:   record.CritMultiplier,
+		CheckinDate:         record.CheckinDate,
+		RewardAmount:        record.RewardAmount,
+		BaseRewardAmount:    normalizeBaseReward(*record),
+		BonusStatus:         normalizeBonusStatus(record.BonusStatus),
+		BonusDeltaAmount:    record.BonusDeltaAmount,
+		GameMode:            normalizeGameMode(record.GameMode),
+		WinProbability:      record.WinProbability,
+		TasksCompleted:      record.TasksCompleted,
+		GameOutcome:         normalizeGameOutcome(record.GameOutcome),
+		SelectedSlot:        record.SelectedSlot,
+		CritCardID:          record.CritCardID,
+		CritMultiplier:      record.CritMultiplier,
+		RevealedCards:       record.RevealedCards,
+		IsMakeup:            record.IsMakeup,
+		StreakDays:          record.StreakDays,
+		StreakDoubleApplied: record.StreakDoubleApplied,
+		MakeupCardGranted:   record.MakeupCardGranted,
 	}
 }
 

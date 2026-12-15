@@ -55,6 +55,7 @@ func RegisterUserRoutes(
 				user.GET("/checkin/challenge", panelRateLimiter.Heavy(), h.Checkin.Challenge)
 				user.POST("/checkin", panelRateLimiter.Heavy(), h.Checkin.Claim)
 				user.POST("/checkin/lucky-bonus", panelRateLimiter.Heavy(), h.Checkin.Bonus)
+				user.POST("/checkin/makeup", panelRateLimiter.Heavy(), h.Checkin.Makeup)
 			}
 			if h.LoomexAgent != nil {
 				agent := authenticated.Group("/agent")

@@ -1,5 +1,12 @@
 import { apiClient } from './client'
 
+export interface CheckinRevealedCard {
+  slot: number
+  outcome: 'win' | 'crit' | 'streak_double' | 'consolation'
+  amount: number
+  selected: boolean
+}
+
 export interface CheckinRecord {
   id?: number
   user_id?: number
@@ -11,10 +18,15 @@ export interface CheckinRecord {
   game_mode?: string
   win_probability?: number
   tasks_completed?: number
-  game_outcome?: 'win' | 'crit' | 'consolation'
+  game_outcome?: 'win' | 'crit' | 'streak_double' | 'consolation' | 'makeup'
   selected_slot?: number
   crit_card_id?: number | null
   crit_multiplier?: number
+  revealed_cards?: CheckinRevealedCard[]
+  is_makeup?: boolean
+  streak_days?: number
+  streak_double_applied?: boolean
+  makeup_card_granted?: boolean
 }
 
 export interface CheckinGameTask {
@@ -54,6 +66,32 @@ export interface CheckinGameState {
   effective_win_rate_with_crit: number
 }
 
+export interface CheckinMakeupCard {
+  id: number
+  user_id: number
+  source: string
+  status: string
+  used_checkin_date?: string
+  expires_at: string
+  created_at: string
+  used_at?: string | null
+}
+
+export interface CheckinStreakState {
+  current_streak: number
+  longest_streak: number
+  cycle_days: number
+  cycle_day: number
+  next_streak_day: number
+  makeup_reward_day: number
+  double_reward_day: number
+  double_multiplier: number
+  today_is_double_day: boolean
+  today_grants_makeup_card: boolean
+  available_makeup_cards: number
+  next_makeup_card?: CheckinMakeupCard | null
+}
+
 export interface CheckinRisk {
   id: number
   user_id: number
@@ -79,6 +117,11 @@ export interface CheckinSettings {
   consolation_reward?: number
   task2_paid_threshold?: number
   task3_paid_threshold?: number
+  streak_cycle_days?: number
+  streak_makeup_reward_day?: number
+  streak_double_reward_day?: number
+  streak_double_multiplier?: number
+  makeup_card_ttl_days?: number
 }
 
 export interface WalletUsagePolicy { paid_units: number; welfare_units: number }
@@ -88,6 +131,7 @@ export interface CheckinStatus extends Omit<CheckinSettings, 'distribution'> {
   timezone: string
   today_record: CheckinRecord | null
   game?: CheckinGameState | null
+  streak?: CheckinStreakState | null
   risk?: { case_id: number; reason: string; cleared_amount: number; decided_at: string }
   stats: { total_reward: number; total_checkins: number; checked_in_today: boolean; records: CheckinRecord[] }
 }
@@ -110,6 +154,9 @@ export const checkinAPI = {
     return (await apiClient.post<CheckinRecord>(bonus ? '/user/checkin/lucky-bonus' : '/user/checkin', {
       ...proof, page_token: challenge.token
     })).data
+  },
+  async makeup(date: string) {
+    return (await apiClient.post<CheckinRecord>('/user/checkin/makeup', { date })).data
   },
   async settings() { return (await apiClient.get<CheckinSettings>('/admin/checkins/settings')).data },
   async walletPolicy() { return (await apiClient.get<WalletUsagePolicy>('/admin/checkins/wallet-policy')).data },
