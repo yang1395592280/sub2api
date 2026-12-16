@@ -284,7 +284,7 @@ func (s *CheckinService) CheckinWithOptions(ctx context.Context, userID int64, u
 			today,
 			dayStart,
 			dayEnd,
-			gs.WheelInviteDailyLimit,
+			wheelState.InviteDailyLimit,
 			opts.UseCritCard,
 			gs.MakeupCardTTLDays,
 			func(spinIndex int, card *CheckinCritCard) (*CheckinWheelSpin, error) {

@@ -155,7 +155,7 @@
                 {{ spinning ? '抽奖中' : wheel.remaining_spins > 0 ? '点击抽奖' : '已抽完' }}
               </span>
               <span v-if="wheel.remaining_spins > 0 && !spinning" class="mt-0.5 text-[10px] font-semibold text-emerald-50/90">
-                {{ wheel.next_spin_is_double_day ? '2× 金盘' : critPreviewActive ? '1.5× 暴击' : '100%中奖' }}
+                {{ wheel.next_spin_is_double_day ? `${streak?.double_multiplier ?? 2}× 金盘` : critPreviewActive ? `${wheel.next_crit_card?.reward_multiplier ?? 1.5}× 暴击` : '100%中奖' }}
               </span>
             </button>
           </div>
@@ -283,7 +283,7 @@
             </span>
           </div>
           <p class="text-[11px] leading-relaxed text-amber-900/80 dark:text-amber-100/80">
-            好友今日通过你的邀请注册并首次激活 Loomex Agent（通过风控），立即送 <strong>+1 次</strong>当天转盘抽奖，<strong>当日 23:59 前有效</strong>，可共享已升级金盘！
+            好友今日通过你的邀请注册并首次激活 Loomex Agent（通过风控），立即送 <strong>+1 次</strong>当天转盘抽奖（<strong>当日 23:59 前有效</strong>，共享已升级金盘），并同步发放暴击卡与补签卡！
           </p>
           <div class="flex flex-wrap items-center justify-between gap-2 pt-0.5">
             <span class="rounded-lg border border-amber-500/30 bg-white/70 px-2.5 py-1 font-mono text-[11px] font-semibold text-amber-900 dark:bg-dark-900/60 dark:text-amber-200">

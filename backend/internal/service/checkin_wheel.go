@@ -330,6 +330,21 @@ func (s *CheckinService) rollWheelSlot(slots []CheckinWheelSlot) CheckinWheelSlo
 	return slots[len(slots)-1]
 }
 
+// effectiveWheelInviteDailyLimit synchronizes the wheel's invite spin cap with the
+// Loomex Agent invite reward daily cap so the wheel UI never promises more daily invite
+// spins than the invite activation pipeline can actually grant.
+func (s *CheckinService) effectiveWheelInviteDailyLimit(ctx context.Context, gs CheckinGameSettings) int {
+	limit := gs.WheelInviteDailyLimit
+	if limit <= 0 {
+		return 0
+	}
+	inviteDailyCap := s.readIntSetting(ctx, SettingKeyLoomexAgentInviteDailyCap, DefaultLoomexAgentInviteDailyCap, 1, 50)
+	if inviteDailyCap < limit {
+		return inviteDailyCap
+	}
+	return limit
+}
+
 func (s *CheckinService) buildWheelState(
 	ctx context.Context,
 	userID int64,
@@ -396,10 +411,7 @@ func (s *CheckinService) buildWheelState(
 		baseUsed = 1
 	}
 
-	inviteLimit := gs.WheelInviteDailyLimit
-	if inviteLimit < 0 {
-		inviteLimit = 0
-	}
+	inviteLimit := s.effectiveWheelInviteDailyLimit(ctx, gs)
 	inviteEarned := todayInvited
 	if inviteEarned > inviteLimit {
 		inviteEarned = inviteLimit

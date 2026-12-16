@@ -180,7 +180,7 @@
                 {{
                   inviteConfig.enabled
                     ? inviteConfig.reward_mode === 'crit_card'
-                      ? `已开启 · 每次送 ${inviteConfig.crit_card_count} 张暴击卡${inviteConfig.makeup_card_count > 0 ? ` + ${inviteConfig.makeup_card_count} 张补签卡` : ''}`
+                      ? `已开启 · 每次送 +1 次当天抽奖 + ${inviteConfig.crit_card_count} 张暴击卡${inviteConfig.makeup_card_count > 0 ? ` + ${inviteConfig.makeup_card_count} 张补签卡` : ''}`
                       : `已开启 · 每次 $${Number((inviteConfig.reward_amount || 0).toFixed(2))}`
                     : '已关闭'
                 }}
@@ -189,7 +189,7 @@
             <span class="text-xs text-gray-500">
               {{
                 inviteConfig.reward_mode === 'crit_card'
-                  ? '好友首次下载并使用客户端后，向邀请人发放签到几率暴击卡（用于提升四格翻牌中奖率并触发暴击倍率）'
+                  ? '好友首次下载并完成对话激活客户端后，邀请人当日大转盘自动 +1 次抽奖机会（当日 23:59 前有效），并同步发放签到暴击卡（勾选使用触发盘面金额翻倍）与补签卡'
                   : '好友首次下载并使用客户端后，发放至邀请人福利余额（gift_balance）'
               }}
             </span>
@@ -202,7 +202,7 @@
             <div class="flex items-center gap-2 text-sm">
               <span class="text-gray-500">奖励模式：</span>
               <select v-model="inviteConfig.reward_mode" class="input !w-auto !py-1.5 text-sm">
-                <option value="crit_card">签到几率暴击卡（推荐）</option>
+                <option value="crit_card">大转盘抽奖 + 暴击卡/补签卡（推荐）</option>
                 <option value="welfare">福利余额（旧版）</option>
               </select>
             </div>
@@ -245,7 +245,7 @@
                 step="5"
                 required
               />
-              <span class="mt-1 block text-xs text-gray-400">签到勾选使用时叠加的中奖率（默认 +25%）</span>
+              <span class="mt-1 block text-xs text-gray-400">仅旧版四格翻牌生效（大转盘模式已 100% 中奖）</span>
             </label>
             <label class="block text-sm">
               中奖暴击倍率（×）
@@ -258,7 +258,7 @@
                 step="0.1"
                 required
               />
-              <span class="mt-1 block text-xs text-gray-400">用卡翻中主奖时的额外倍率（默认 1.5×）</span>
+              <span class="mt-1 block text-xs text-gray-400">大转盘勾选暴击卡时本次盘面金额翻倍倍率（默认 1.5×）</span>
             </label>
             <label class="block text-sm">
               每次发放补签卡（张）
@@ -312,7 +312,7 @@
                 step="1"
                 required
               />
-              <span class="mt-1 block text-xs text-gray-400">每个邀请人每日最多领取次数（1 ~ 50）</span>
+              <span class="mt-1 block text-xs text-gray-400">每个邀请人每日最多领取次数（默认 5，同时决定当日大转盘邀新加抽的实际生效上限）</span>
             </label>
             <label class="block text-sm">
               邀请人最低消费门槛（USD）
@@ -925,7 +925,7 @@ const inviteConfig = reactive<LoomexAgentInviteConfig>({
   crit_card_multiplier: 1.5,
   makeup_card_count: 1,
   makeup_card_ttl_days: 30,
-  daily_cap: 3,
+  daily_cap: 5,
   inviter_min_usage: 1,
   invitee_min_requests: 1
 })

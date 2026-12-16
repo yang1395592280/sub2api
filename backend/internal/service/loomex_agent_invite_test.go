@@ -123,7 +123,7 @@ func TestActivateInviteRewardValidatesSessionDeviceAndHash(t *testing.T) {
 	}, "198.51.100.77")
 	require.ErrorIs(t, err, ErrLoomexInviteInvalidInput)
 
-	// Valid request passes strict normalized inputs and defaults (crit_card mode, 1 card, 3/day cap)
+	// Valid request passes strict normalized inputs and defaults (crit_card mode, 1 card, 5/day cap)
 	res, err := svc.ActivateInviteReward(ctx, 202, LoomexAgentInviteActivateRequest{
 		SessionToken: reg.SessionToken,
 		DeviceID:     "dev-invite-001",
@@ -133,7 +133,7 @@ func TestActivateInviteRewardValidatesSessionDeviceAndHash(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, LoomexAgentInviteStatusGranted, res.Status)
 	require.Equal(t, 0.0, res.RewardAmount)
-	require.Equal(t, 3, res.DailyCap)
+	require.Equal(t, DefaultLoomexAgentInviteDailyCap, res.DailyCap)
 	require.NotNil(t, repo.lastInput)
 	require.Equal(t, LoomexAgentInviteRewardModeCritCard, repo.lastInput.RewardMode)
 	require.Equal(t, DefaultLoomexAgentInviteCritCards, repo.lastInput.CritCardCount)

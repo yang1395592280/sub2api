@@ -35,7 +35,7 @@ export default {
   gameTasksTitle: '提率任务（每项 +{step}%）',
   gameTaskDone: '已完成',
   gameTaskTodo: '未完成',
-  gameCritCardTitle: '签到几率暴击卡',
+  gameCritCardTitle: '签到暴击卡',
   gameCritCardHint: '可用 {count} 张 · 勾选使用：+{boost}% 中奖率，中奖触发 {mult}× 暴击',
   gameCritCardEmpty: '暂无暴击卡，邀请好友激活 Loomex Agent 即可获赠',
   gameUseCritCard: '使用 1 张暴击卡',
@@ -59,8 +59,8 @@ export default {
   makeupConfirm: '确认消耗 1 张补签卡补签 {date}？（仅续连签天数，不额外发奖励）',
   makeupSuccess: '已补签 {date}，连签天数已接续！',
   makeupGrantedToast: '连签达标！额外获赠 1 张补签卡',
-  gameAdminSection: '任务制四格翻牌签到配置',
-  gameEnabledLabel: '开启任务制四格翻牌签到（关闭则回退为经典直接签到）',
+  gameAdminSection: '幸运升级大转盘签到配置',
+  gameEnabledLabel: '开启幸运升级大转盘签到（关闭则回退为经典直接签到）',
   baseWinRate: '初始中奖概率（%）',
   taskStep: '每完成 1 项任务增加概率（%）',
   consolationReward: '未中奖保底安慰奖（USD）',
@@ -72,5 +72,5 @@ export default {
   streakDoubleMultiplier: '连签翻倍倍率（×）',
   makeupCardTTLDays: '补签卡有效期（天）',
   wheelInviteDailyLimit: '每日邀新送抽奖上限（次）',
-  gameAdminHint: '开启游戏化签到后将启用「幸运升级大转盘」：任务一为今日通过 Loomex Agent 连接官方中转站完成有效对话（升级 2 格金奖），任务二为今日充值消费达标（再升 2 格金奖）；好友当日激活 Agent 即送 +1 次当天抽奖（受每日上限控制）。'
+  gameAdminHint: '开启游戏化签到后将启用「幸运升级大转盘」：任务一为今日通过 Loomex Agent 连接官方中转站完成有效对话（升级 2 格金奖），任务二为今日充值消费达标（再升 2 格金奖）；好友当日激活 Agent 即送 +1 次当天抽奖，实际生效上限取本值与 Loomex Agent 邀新每日上限的较小值。'
 }

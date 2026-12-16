@@ -247,3 +247,21 @@ func TestCheckinWheel_StreakDay7DoubleDoesNotConsumeCritCard(t *testing.T) {
 	// Crit card must be preserved on Day 7 2x super wheel
 	require.Len(t, repo.cards, 1)
 }
+
+func TestCheckinWheel_InviteDailyLimitSyncedWithAgentInviteCap(t *testing.T) {
+	ctx := context.Background()
+	repo := &stubCheckinWheelRepo{
+		todayInvited: 5,
+	}
+	svc := newTestWheelCheckinService(repo, map[string]string{
+		SettingKeyCheckinWheelInviteDailyLimit: "5",
+		SettingKeyLoomexAgentInviteDailyCap:    "3",
+	})
+
+	st, err := svc.GetStatus(ctx, 1, "", "Asia/Shanghai")
+	require.NoError(t, err)
+	require.NotNil(t, st.Wheel)
+	require.Equal(t, 3, st.Wheel.InviteDailyLimit)
+	require.Equal(t, 3, st.Wheel.InviteSpinsEarned)
+	require.Equal(t, 4, st.Wheel.RemainingSpins)
+}

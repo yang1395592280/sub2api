@@ -37,7 +37,7 @@ const (
 	DefaultLoomexAgentInviteCritMultiplier     = 1.5
 	DefaultLoomexAgentInviteMakeupCards        = 1
 	DefaultLoomexAgentInviteMakeupTTLDays      = 30
-	DefaultLoomexAgentInviteDailyCap           = 3
+	DefaultLoomexAgentInviteDailyCap           = 5
 	DefaultLoomexAgentInviteInviterMinUsage    = 1.0
 	DefaultLoomexAgentInviteInviteeMinRequests = 1
 
@@ -93,7 +93,7 @@ type LoomexAgentInviteActivateRequest struct {
 //   - "no_inviter": user was not invited via an affiliate code
 //   - "awaiting_first_use": invitee has not yet completed required real Loomex Agent chat request(s)
 //   - "inviter_not_eligible": inviter does not meet active-user threshold yet
-//   - "daily_cap_reached": inviter already hit today's cap (3/day)
+//   - "daily_cap_reached": inviter already hit today's cap (default 5/day)
 //   - "disabled": campaign currently disabled
 type LoomexAgentInviteActivateResult struct {
 	Status           string  `json:"status"`
