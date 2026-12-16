@@ -27,6 +27,63 @@ export interface CheckinRecord {
   streak_days?: number
   streak_double_applied?: boolean
   makeup_card_granted?: boolean
+  spin?: CheckinWheelSpin | null
+  remaining_spins?: number
+  remaining_invite_spins?: number
+}
+
+export interface CheckinWheelSlot {
+  index: number
+  label: string
+  sub_label?: string
+  prize_type: 'amount' | 'double_crit' | 'makeup_card'
+  amount: number
+  base_amount: number
+  tier: 'normal' | 'gold' | 'jackpot' | 'crit' | 'makeup'
+  upgraded: boolean
+  upgrade_tier: number
+  weight: number
+}
+
+export interface CheckinWheelSpin {
+  id: number
+  spin_index: number
+  source: 'daily_base' | 'invite_bonus'
+  slot_index: number
+  slot_label: string
+  prize_type: 'amount' | 'double_crit' | 'makeup_card'
+  reward_amount: number
+  multiplier: number
+  upgrade_level: number
+  crit_card_id?: number | null
+  streak_double_applied: boolean
+  makeup_card_granted: boolean
+  created_at: string
+}
+
+export interface CheckinWheelState {
+  enabled: boolean
+  slots: CheckinWheelSlot[]
+  upgrade_level: number
+  upgraded_slot_count: number
+  task1_done: boolean
+  task2_done: boolean
+  task2_threshold: number
+  task2_progress: number
+  base_spins_total: number
+  base_spins_used: number
+  invite_daily_limit: number
+  today_invited_count: number
+  invite_spins_earned: number
+  invite_spins_used: number
+  remaining_spins: number
+  remaining_base_spins: number
+  remaining_invite_spins: number
+  today_total_reward: number
+  today_spins: CheckinWheelSpin[]
+  next_spin_is_double_day: boolean
+  available_crit_cards: number
+  next_crit_card?: CheckinCritCard | null
 }
 
 export interface CheckinGameTask {
@@ -122,6 +179,7 @@ export interface CheckinSettings {
   streak_double_reward_day?: number
   streak_double_multiplier?: number
   makeup_card_ttl_days?: number
+  wheel_invite_daily_limit?: number
 }
 
 export interface WalletUsagePolicy { paid_units: number; welfare_units: number }
@@ -131,6 +189,7 @@ export interface CheckinStatus extends Omit<CheckinSettings, 'distribution'> {
   timezone: string
   today_record: CheckinRecord | null
   game?: CheckinGameState | null
+  wheel?: CheckinWheelState | null
   streak?: CheckinStreakState | null
   risk?: { case_id: number; reason: string; cleared_amount: number; decided_at: string }
   stats: { total_reward: number; total_checkins: number; checked_in_today: boolean; records: CheckinRecord[] }

@@ -71,5 +71,6 @@ export default {
   streakDoubleRewardDay: '100% double reward day (0 to disable)',
   streakDoubleMultiplier: 'Streak double multiplier (×)',
   makeupCardTTLDays: 'Makeup card validity (days)',
-  gameAdminHint: 'Task 1 requires an active Loomex Agent request via the official relay today (excluding local gateways); Task 3 completes with either an Agent invite in the last 7 days or reaching the high paid-spend threshold.'
+  wheelInviteDailyLimit: 'Daily invite bonus spins limit',
+  gameAdminHint: 'When enabled, activates the Lucky Upgrade Prize Wheel: Task 1 (1 official Loomex Agent request today) upgrades 2 prize slots to gold, Task 2 (daily paid spend threshold) upgrades 2 more slots; each same-day Agent invite activation grants +1 extra spin up to the daily limit.'
 }

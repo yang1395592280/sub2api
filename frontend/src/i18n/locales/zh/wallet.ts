@@ -71,5 +71,6 @@ export default {
   streakDoubleRewardDay: '100%必中翻倍天数（0关闭）',
   streakDoubleMultiplier: '连签翻倍倍率（×）',
   makeupCardTTLDays: '补签卡有效期（天）',
-  gameAdminHint: '任务一为今日通过 Loomex Agent 连接官方中转站完成有效对话（不含本地网关）；任务三满足「近 7 天邀请好友激活 Agent」或达到深度消费门槛二选一即可。'
+  wheelInviteDailyLimit: '每日邀新送抽奖上限（次）',
+  gameAdminHint: '开启游戏化签到后将启用「幸运升级大转盘」：任务一为今日通过 Loomex Agent 连接官方中转站完成有效对话（升级 2 格金奖），任务二为今日充值消费达标（再升 2 格金奖）；好友当日激活 Agent 即送 +1 次当天抽奖（受每日上限控制）。'
 }

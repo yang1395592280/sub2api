@@ -56,10 +56,13 @@ type CheckinRecord struct {
 	CritMultiplier      float64               `json:"crit_multiplier,omitempty"`
 	RevealedCards       []CheckinRevealedCard `json:"revealed_cards,omitempty"`
 	IsMakeup            bool                  `json:"is_makeup,omitempty"`
-	StreakDays          int                   `json:"streak_days,omitempty"`
-	StreakDoubleApplied bool                  `json:"streak_double_applied,omitempty"`
-	MakeupCardID        *int64                `json:"makeup_card_id,omitempty"`
-	MakeupCardGranted   bool                  `json:"makeup_card_granted,omitempty"`
+	StreakDays           int                   `json:"streak_days,omitempty"`
+	StreakDoubleApplied  bool                  `json:"streak_double_applied,omitempty"`
+	MakeupCardID         *int64                `json:"makeup_card_id,omitempty"`
+	MakeupCardGranted    bool                  `json:"makeup_card_granted,omitempty"`
+	Spin                 *CheckinWheelSpin     `json:"spin,omitempty"`
+	RemainingSpins       int                   `json:"remaining_spins"`
+	RemainingInviteSpins int                   `json:"remaining_invite_spins"`
 }
 
 type CheckinRecordSummary struct {
@@ -117,6 +120,7 @@ type CheckinStatus struct {
 	BonusSuccessRate float64             `json:"bonus_success_rate"`
 	TodayRecord      *CheckinTodayRecord `json:"today_record,omitempty"`
 	Game             *CheckinGameState   `json:"game,omitempty"`
+	Wheel            *CheckinWheelState  `json:"wheel,omitempty"`
 	Streak           *CheckinStreakState `json:"streak,omitempty"`
 	Stats            CheckinStats        `json:"stats"`
 }
@@ -187,12 +191,139 @@ func (s *CheckinService) CheckinWithOptions(ctx context.Context, userID int64, u
 	if err != nil {
 		return nil, err
 	}
+
+	gameRepo, hasGameRepo := s.repo.(CheckinGameRepository)
+	wheelRepo, hasWheelRepo := s.repo.(CheckinWheelRepository)
+	gs := s.loadGameSettings(ctx)
+
+	// Lucky Upgrade Wheel mode (supports 1 daily base spin + up to N same-day invite bonus spins)
+	if hasGameRepo && hasWheelRepo && gs.GameEnabled {
+		streakState, streakBeforeToday, err := s.buildStreakState(ctx, userID, now)
+		if err != nil {
+			return nil, err
+		}
+		gameState, err := s.buildGameState(ctx, userID, now, streakState)
+		if err != nil {
+			return nil, err
+		}
+		wheelState, err := s.buildWheelState(ctx, userID, now, today, hasChecked, settings, gs, streakState, gameState)
+		if err != nil {
+			return nil, err
+		}
+
+		if !hasChecked {
+			achievedStreak := streakBeforeToday + 1
+			cycleDay := streakCycleDay(achievedStreak, gs.StreakCycleDays)
+			isDoubleDay := gs.StreakDoubleRewardDay > 0 && cycleDay == gs.StreakDoubleRewardDay
+			grantStreakMakeupCard := gs.StreakMakeupRewardDay > 0 && cycleDay == gs.StreakMakeupRewardDay
+			consumeCritCard := opts.UseCritCard && !isDoubleDay
+
+			record, spin, err := wheelRepo.CreateAndCreditWheelBaseSpin(
+				ctx,
+				userID,
+				today,
+				consumeCritCard,
+				grantStreakMakeupCard,
+				gs.MakeupCardTTLDays,
+				func(card *CheckinCritCard) (*CheckinRecord, *CheckinWheelSpin, error) {
+					slot, rewardAmount, mult, outcome, slotGrantsMakeup := s.executeWheelSpinReward(
+						settings, gs, wheelState.Task1Done, wheelState.Task2Done, isDoubleDay, card,
+					)
+					spinObj := &CheckinWheelSpin{
+						SpinIndex:           1,
+						Source:              CheckinWheelSourceDailyBase,
+						SlotIndex:           slot.Index,
+						SlotLabel:           slot.Label,
+						PrizeType:           slot.PrizeType,
+						RewardAmount:        rewardAmount,
+						Multiplier:          mult,
+						UpgradeLevel:        wheelState.UpgradeLevel,
+						StreakDoubleApplied: isDoubleDay,
+						MakeupCardGranted:   grantStreakMakeupCard || slotGrantsMakeup,
+					}
+					rec := &CheckinRecord{
+						UserID:              userID,
+						CheckinDate:         today,
+						RewardAmount:        rewardAmount,
+						BaseRewardAmount:    rewardAmount,
+						BonusStatus:         CheckinBonusStatusNone,
+						UserTimezone:        userTZ,
+						GameMode:            CheckinGameModeLuckyWheel,
+						WinProbability:      100,
+						TasksCompleted:      gameState.TasksCompleted,
+						GameOutcome:         outcome,
+						SelectedSlot:        slot.Index,
+						CritMultiplier:      mult,
+						StreakDays:          achievedStreak,
+						StreakDoubleApplied: isDoubleDay,
+						MakeupCardGranted:   grantStreakMakeupCard || slotGrantsMakeup,
+					}
+					return rec, spinObj, nil
+				},
+			)
+			if err != nil {
+				return nil, err
+			}
+			record.Spin = spin
+			record.MakeupCardGranted = spin.MakeupCardGranted
+			record.RemainingInviteSpins = wheelState.RemainingInviteSpins
+			record.RemainingSpins = wheelState.RemainingInviteSpins
+			s.invalidateCaches(ctx, userID)
+			return record, nil
+		}
+
+		// Already checked in today: consume a same-day invite bonus spin if available.
+		if wheelState.RemainingInviteSpins <= 0 {
+			return nil, ErrCheckinNoSpinsLeft
+		}
+		dayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+		dayEnd := dayStart.Add(24 * time.Hour)
+		record, spin, err := wheelRepo.CreateAndCreditWheelInviteSpin(
+			ctx,
+			userID,
+			today,
+			dayStart,
+			dayEnd,
+			gs.WheelInviteDailyLimit,
+			opts.UseCritCard,
+			gs.MakeupCardTTLDays,
+			func(spinIndex int, card *CheckinCritCard) (*CheckinWheelSpin, error) {
+				slot, rewardAmount, mult, _, slotGrantsMakeup := s.executeWheelSpinReward(
+					settings, gs, wheelState.Task1Done, wheelState.Task2Done, false, card,
+				)
+				return &CheckinWheelSpin{
+					SpinIndex:           spinIndex,
+					Source:              CheckinWheelSourceInviteBonus,
+					SlotIndex:           slot.Index,
+					SlotLabel:           slot.Label,
+					PrizeType:           slot.PrizeType,
+					RewardAmount:        rewardAmount,
+					Multiplier:          mult,
+					UpgradeLevel:        wheelState.UpgradeLevel,
+					StreakDoubleApplied: false,
+					MakeupCardGranted:   slotGrantsMakeup,
+				}, nil
+			},
+		)
+		if err != nil {
+			return nil, err
+		}
+		remInv := wheelState.RemainingInviteSpins - 1
+		if remInv < 0 {
+			remInv = 0
+		}
+		record.Spin = spin
+		record.MakeupCardGranted = spin.MakeupCardGranted
+		record.RemainingInviteSpins = remInv
+		record.RemainingSpins = remInv
+		s.invalidateCaches(ctx, userID)
+		return record, nil
+	}
+
 	if hasChecked {
 		return nil, ErrCheckinAlreadyToday
 	}
 
-	gameRepo, hasGameRepo := s.repo.(CheckinGameRepository)
-	gs := s.loadGameSettings(ctx)
 	if hasGameRepo && gs.GameEnabled {
 		streakState, streakBeforeToday, err := s.buildStreakState(ctx, userID, now)
 		if err != nil {
@@ -353,6 +484,13 @@ func (s *CheckinService) GetStatus(ctx context.Context, userID int64, month, use
 	}
 	status.Game = gameState
 
+	gs := s.loadGameSettings(ctx)
+	wheelState, err := s.buildWheelState(ctx, userID, now, today, checkedToday, settings, gs, streakState, gameState)
+	if err != nil {
+		return nil, err
+	}
+	status.Wheel = wheelState
+
 	summaries := make([]CheckinRecordSummary, 0, len(records))
 	for _, record := range records {
 		summaries = append(summaries, CheckinRecordSummary{
@@ -378,9 +516,14 @@ func (s *CheckinService) GetStatus(ctx context.Context, userID int64, month, use
 			return nil, err
 		}
 		status.TodayRecord = toTodayRecord(todayRecord)
-		if todayRecord != nil && normalizeBonusStatus(todayRecord.BonusStatus) == CheckinBonusStatusNone {
+		// Under the Lucky Upgrade Wheel mode, disable legacy negative-deduction lucky bonus to guarantee zero balance loss.
+		if status.Wheel == nil && todayRecord != nil && normalizeBonusStatus(todayRecord.BonusStatus) == CheckinBonusStatusNone {
 			status.BonusAvailable = settings.LuckyBonusEnabled && status.Enabled
 		}
+	}
+	if status.Wheel != nil && status.Wheel.Enabled {
+		status.BonusEnabled = false
+		status.BonusAvailable = false
 	}
 
 	status.Stats = CheckinStats{

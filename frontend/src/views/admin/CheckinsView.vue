@@ -32,6 +32,7 @@
             <label class="text-sm">{{ t('wallet.streakDoubleRewardDay') }}<input v-model.number="settings.streak_double_reward_day" class="input mt-1" type="number" min="0" max="31" step="1" /></label>
             <label class="text-sm">{{ t('wallet.streakDoubleMultiplier') }}<input v-model.number="settings.streak_double_multiplier" class="input mt-1" type="number" min="1" max="5" step="0.1" /></label>
             <label class="text-sm">{{ t('wallet.makeupCardTTLDays') }}<input v-model.number="settings.makeup_card_ttl_days" class="input mt-1" type="number" min="1" max="180" step="1" /></label>
+            <label class="text-sm">{{ t('wallet.wheelInviteDailyLimit') }}<input v-model.number="settings.wheel_invite_daily_limit" class="input mt-1" type="number" min="0" max="20" step="1" /></label>
           </div>
           <p class="text-xs text-gray-500">{{ t('wallet.gameAdminHint') }}</p>
         </div>
@@ -97,6 +98,7 @@ async function load() {
       streak_double_reward_day: 7,
       streak_double_multiplier: 2,
       makeup_card_ttl_days: 30,
+      wheel_invite_daily_limit: 5,
       ...loaded
     }
     distribution.value = settings.value.distribution?.length ? JSON.stringify(settings.value.distribution, null, 2) : ''

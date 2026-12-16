@@ -37,6 +37,7 @@ type CheckinSettings struct {
 	StreakDoubleRewardDay  *int     `json:"streak_double_reward_day,omitempty"`
 	StreakDoubleMultiplier *float64 `json:"streak_double_multiplier,omitempty"`
 	MakeupCardTTLDays      *int     `json:"makeup_card_ttl_days,omitempty"`
+	WheelInviteDailyLimit  *int     `json:"wheel_invite_daily_limit,omitempty"`
 }
 
 func (s *CheckinService) GetSettings(ctx context.Context) CheckinSettings {
@@ -53,6 +54,7 @@ func (s *CheckinService) GetSettings(ctx context.Context) CheckinSettings {
 	streakDoubleDay := g.StreakDoubleRewardDay
 	streakDoubleMult := g.StreakDoubleMultiplier
 	makeupCardTTL := g.MakeupCardTTLDays
+	wheelInviteLimit := g.WheelInviteDailyLimit
 	return CheckinSettings{
 		Enabled:                c.Enabled,
 		MinReward:              c.MinReward,
@@ -71,6 +73,7 @@ func (s *CheckinService) GetSettings(ctx context.Context) CheckinSettings {
 		StreakDoubleRewardDay:  &streakDoubleDay,
 		StreakDoubleMultiplier: &streakDoubleMult,
 		MakeupCardTTLDays:      &makeupCardTTL,
+		WheelInviteDailyLimit:  &wheelInviteLimit,
 	}
 }
 
@@ -165,6 +168,12 @@ func (s *CheckinService) UpdateSettings(ctx context.Context, c CheckinSettings) 
 			return infraerrors.BadRequest("CHECKIN_INVALID_SETTINGS", "invalid makeup card ttl days")
 		}
 		updates[SettingKeyCheckinMakeupCardTTLDays] = strconv.Itoa(*c.MakeupCardTTLDays)
+	}
+	if c.WheelInviteDailyLimit != nil {
+		if *c.WheelInviteDailyLimit < 0 || *c.WheelInviteDailyLimit > 20 {
+			return infraerrors.BadRequest("CHECKIN_INVALID_SETTINGS", "invalid wheel invite daily limit")
+		}
+		updates[SettingKeyCheckinWheelInviteDailyLimit] = strconv.Itoa(*c.WheelInviteDailyLimit)
 	}
 	return s.settingRepo.SetMultiple(ctx, updates)
 }

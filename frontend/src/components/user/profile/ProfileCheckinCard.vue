@@ -19,6 +19,7 @@
         </div>
         <div v-if="!status?.risk" class="flex shrink-0 flex-wrap items-center gap-2 sm:gap-2.5">
           <button
+            v-if="!status?.wheel?.enabled"
             type="button"
             class="btn btn-primary"
             :disabled="submitting || loading || status?.stats.checked_in_today"
@@ -38,7 +39,7 @@
             }}
           </button>
           <button
-            v-if="status?.bonus_enabled"
+            v-if="status?.bonus_enabled && !status?.wheel?.enabled"
             data-testid="checkin-bonus-button"
             type="button"
             class="lucky-bonus-btn whitespace-nowrap"
@@ -125,7 +126,19 @@
         </div>
       </div>
 
-      <div v-if="status?.game?.enabled && !status?.risk" data-testid="checkin-game-panel" class="space-y-4 rounded-2xl border border-emerald-200/80 bg-gradient-to-br from-emerald-50/70 via-white to-amber-50/50 p-4 sm:p-5 dark:border-emerald-800/40 dark:from-emerald-950/25 dark:via-dark-800 dark:to-amber-950/20">
+      <LuckyWheelStage
+        v-if="status?.wheel?.enabled && !status?.risk"
+        ref="wheelStage"
+        :wheel="status.wheel"
+        :streak="status.streak"
+        :busy="submitting || loading"
+        :use-crit-card="useCritCard"
+        @update:use-crit-card="useCritCard = $event"
+        @request-spin="handleCheckinClick"
+        @go-invite="handleGoInvite"
+      />
+
+      <div v-else-if="status?.game?.enabled && !status?.risk" data-testid="checkin-game-panel" class="space-y-4 rounded-2xl border border-emerald-200/80 bg-gradient-to-br from-emerald-50/70 via-white to-amber-50/50 p-4 sm:p-5 dark:border-emerald-800/40 dark:from-emerald-950/25 dark:via-dark-800 dark:to-amber-950/20">
         <div v-if="!status.stats.checked_in_today && status.streak?.today_is_double_day" class="rounded-xl border border-amber-300 bg-amber-50/90 px-3.5 py-2.5 text-xs font-semibold text-amber-900 dark:border-amber-600/50 dark:bg-amber-950/40 dark:text-amber-200">
           🎉 {{ t('wallet.gameDoubleDayBanner', { day: status.streak.double_reward_day, mult: status.streak.double_multiplier }) }}
         </div>
@@ -275,7 +288,7 @@
       </div>
 
       <div
-        v-if="status?.bonus_enabled"
+        v-if="status?.bonus_enabled && !status?.wheel?.enabled"
         data-testid="lucky-bonus-panel"
         class="lucky-bonus-panel"
         :class="{
@@ -465,6 +478,7 @@ import { useI18n } from 'vue-i18n'
 import CaptchaChallenge from '@/components/CaptchaChallenge.vue'
 import Icon from '@/components/icons/Icon.vue'
 import CheckinBonusReveal from './CheckinBonusReveal.vue'
+import LuckyWheelStage from './LuckyWheelStage.vue'
 import { getPublicSettings } from '@/api/auth'
 import { checkinAPI, type CheckinProof, type CheckinRecord, type CheckinRevealedCard, type CheckinStatus } from '@/api/checkin'
 import type { PublicSettings } from '@/types'
@@ -478,6 +492,7 @@ const auth = useAuthStore()
 const status = ref<CheckinStatus | null>(null)
 const settings = ref<PublicSettings | null>(null)
 const captcha = ref<InstanceType<typeof CaptchaChallenge> | null>(null)
+const wheelStage = ref<InstanceType<typeof LuckyWheelStage> | null>(null)
 const proof = ref<CheckinProof>({})
 const pendingAction = ref<boolean | null>(null)
 const website = ref('')
@@ -660,9 +675,16 @@ async function fetchStatus(silent = false) {
 
 function handleCheckinClick() { void claim(false) }
 function handleLuckyBonus() { void claim(true) }
+function handleGoInvite() {
+  void import('@/router').then((m) => m.default.push('/affiliate')).catch(() => {
+    window.location.assign('/affiliate')
+  })
+}
 
 async function claim(bonus: boolean) {
-  if (bonus ? bonusButtonDisabled.value : loading.value || submitting.value || !status.value?.enabled || status.value.stats.checked_in_today || !!status.value?.risk) return
+  const wheelCanSpin = Boolean(status.value?.wheel?.enabled && (status.value.wheel.remaining_spins ?? 0) > 0)
+  const canCheckin = wheelCanSpin || !status.value?.stats.checked_in_today
+  if (bonus ? bonusButtonDisabled.value : loading.value || submitting.value || !status.value?.enabled || !canCheckin || !!status.value?.risk) return
   pendingAction.value = bonus
   const actionCaptchaEnabled = settings.value?.tencent_captcha_enabled || settings.value?.aliyun_captcha_enabled
   if (actionCaptchaEnabled) {
@@ -732,6 +754,14 @@ async function submitClaim(bonus: boolean) {
       }, Math.max(0, 1200 - (Date.now() - startedAt)))
     }
     if (!bonus) {
+      if (result.spin && wheelStage.value) {
+        useCritCard.value = false
+        wheelStage.value.playSpinAnimation(result, () => {
+          void fetchStatus(true)
+          void auth.refreshUser().catch(error => app.showError(extractApiErrorMessage(error, t('common.error'))))
+        })
+        return
+      }
       app.showSuccess(
         result.makeup_card_granted
           ? `${t('wallet.checkinSuccess', { reward: formatReward(result.reward_amount) })} · ${t('wallet.makeupGrantedToast')}`

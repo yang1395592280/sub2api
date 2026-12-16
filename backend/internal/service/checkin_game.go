@@ -152,6 +152,7 @@ type CheckinGameSettings struct {
 	StreakDoubleRewardDay  int     `json:"streak_double_reward_day"`
 	StreakDoubleMultiplier float64 `json:"streak_double_multiplier"`
 	MakeupCardTTLDays      int     `json:"makeup_card_ttl_days"`
+	WheelInviteDailyLimit  int     `json:"wheel_invite_daily_limit"`
 }
 
 // CheckinGameRepository is an optional extension implemented by the SQL repository
@@ -204,6 +205,7 @@ func (s *CheckinService) loadGameSettings(ctx context.Context) CheckinGameSettin
 		StreakDoubleRewardDay:  doubleDay,
 		StreakDoubleMultiplier: s.readRangedFloatSetting(ctx, SettingKeyCheckinStreakDoubleMultiplier, defaultCheckinStreakDoubleMultiplier, 1.0, 5.0),
 		MakeupCardTTLDays:      s.readIntSetting(ctx, SettingKeyCheckinMakeupCardTTLDays, defaultCheckinMakeupCardTTLDays, 1, 180),
+		WheelInviteDailyLimit:  s.readIntSetting(ctx, SettingKeyCheckinWheelInviteDailyLimit, defaultCheckinWheelInviteDailyLimit, 0, 20),
 	}
 }
 
@@ -585,6 +587,8 @@ func applyCritMultiplier(base float64, mult float64) float64 {
 
 func normalizeGameMode(mode string) string {
 	switch strings.TrimSpace(mode) {
+	case CheckinGameModeLuckyWheel:
+		return CheckinGameModeLuckyWheel
 	case CheckinGameModeCardFlip:
 		return CheckinGameModeCardFlip
 	case CheckinGameModeMakeup:
