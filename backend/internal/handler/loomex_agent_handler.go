@@ -502,10 +502,18 @@ func (h *LoomexAgentHandler) SyncWebSocket(c *gin.Context) {
 	defer conn.Close()
 
 	client := h.agentService.RegisterWSClient(subject.UserID, role, deviceID)
-	defer h.agentService.UnregisterWSClient(client)
+	if role == "pc" && deviceID != "" {
+		h.agentService.BroadcastDevicePresence(subject.UserID, deviceID, true)
+	}
+	defer func() {
+		h.agentService.UnregisterWSClient(client)
+		if role == "pc" && deviceID != "" && !h.agentService.HasOnlineWSDevice(subject.UserID, "pc", deviceID) {
+			h.agentService.BroadcastDevicePresence(subject.UserID, deviceID, false)
+		}
+	}()
 
-	// Send initial devices snapshot right after mobile connects.
-	if role == "mobile" {
+	// Send initial devices snapshot right after mobile or pc connects.
+	if role == "mobile" || role == "pc" {
 		if devices, err := h.agentService.ListRemoteDevices(c.Request.Context(), subject.UserID); err == nil {
 			if raw, err := json.Marshal(map[string]any{
 				"type":    "initial_devices",
@@ -544,7 +552,7 @@ func (h *LoomexAgentHandler) SyncWebSocket(c *gin.Context) {
 		}
 	}()
 
-	conn.SetReadLimit(256 * 1024)
+	conn.SetReadLimit(1024 * 1024)
 	_ = conn.SetReadDeadline(time.Now().Add(90 * time.Second))
 	conn.SetPongHandler(func(string) error {
 		return conn.SetReadDeadline(time.Now().Add(90 * time.Second))

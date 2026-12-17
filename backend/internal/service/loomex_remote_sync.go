@@ -29,7 +29,7 @@ const (
 	remoteUILockTTL                 = 10 * time.Minute
 	remotePreviewAssetTTL           = 2 * time.Hour
 	remoteMaxPreviewAssetBytes      = 3 * 1024 * 1024
-	remoteMaxSignalPayloadBytes     = 256 * 1024
+	remoteMaxSignalPayloadBytes     = 512 * 1024
 	remoteMaxSessionsPerSnapshot    = 50
 	remoteMaxProjectsPerSnapshot    = 50
 	remoteMaxTasksPerSnapshot       = 80
@@ -431,6 +431,41 @@ func (s *LoomexAgentService) UpsertRemoteSnapshot(ctx context.Context, userID in
 		"snapshot": snap,
 	})
 	return nil
+}
+
+func (s *LoomexAgentService) HasOnlineWSDevice(userID int64, role, deviceID string) bool {
+	if userID <= 0 || strings.TrimSpace(deviceID) == "" {
+		return false
+	}
+	targetRole := strings.ToLower(strings.TrimSpace(role))
+	targetDev := strings.TrimSpace(deviceID)
+	hub := s.remote()
+	hub.mu.RLock()
+	defer hub.mu.RUnlock()
+	for _, c := range hub.clients[userID] {
+		if targetRole != "" && c.Role != targetRole {
+			continue
+		}
+		if c.DeviceID == targetDev {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *LoomexAgentService) BroadcastDevicePresence(userID int64, deviceID string, online bool) {
+	devID := strings.TrimSpace(deviceID)
+	if userID <= 0 || devID == "" {
+		return
+	}
+	payload := map[string]any{
+		"type":      "device_presence",
+		"device_id": devID,
+		"online":    online,
+		"ts":        time.Now().UnixMilli(),
+	}
+	s.broadcastWSEvent(userID, "mobile", "", payload)
+	s.broadcastWSEventExceptDevice(userID, "pc", devID, payload)
 }
 
 func (s *LoomexAgentService) broadcastWSEventExceptDevice(userID int64, targetRole, excludeDeviceID string, payload any) {
