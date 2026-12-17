@@ -118,7 +118,7 @@
                 <Icon :name="!revealed ? 'sparkles' : phase === 'win' ? 'trophy' : 'xCircle'" size="xl" />
               </div>
               <strong class="bonus-result-multiplier">
-                {{ !revealed ? '?' : phase === 'win' ? '×2' : '−0.5×' }}
+                {{ !revealed ? '?' : phase === 'win' ? '×2' : '−2×' }}
               </strong>
               <span v-if="revealed" class="bonus-result-stamp">
                 {{ t(phase === 'win' ? 'wallet.win' : 'wallet.lose') }}

@@ -28,6 +28,7 @@ var (
 	ErrCheckinLuckyBonusDisabled        = infraerrors.Forbidden("CHECKIN_LUCKY_BONUS_DISABLED", "check-in lucky bonus is disabled")
 	ErrCheckinLuckyBonusRequiresCheckin = infraerrors.Conflict("CHECKIN_LUCKY_BONUS_REQUIRES_CHECKIN", "check in today before using the lucky bonus")
 	ErrCheckinLuckyBonusAlreadyPlayed   = infraerrors.Conflict("CHECKIN_LUCKY_BONUS_ALREADY_PLAYED", "lucky bonus already played today")
+	ErrCheckinLuckyBonusZeroReward      = infraerrors.Conflict("CHECKIN_LUCKY_BONUS_ZERO_REWARD", "no cash check-in reward available to double today")
 )
 
 const (
@@ -516,14 +517,11 @@ func (s *CheckinService) GetStatus(ctx context.Context, userID int64, month, use
 			return nil, err
 		}
 		status.TodayRecord = toTodayRecord(todayRecord)
-		// Under the Lucky Upgrade Wheel mode, disable legacy negative-deduction lucky bonus to guarantee zero balance loss.
-		if status.Wheel == nil && todayRecord != nil && normalizeBonusStatus(todayRecord.BonusStatus) == CheckinBonusStatusNone {
+		if todayRecord != nil &&
+			normalizeBonusStatus(todayRecord.BonusStatus) == CheckinBonusStatusNone &&
+			normalizeBaseReward(*todayRecord) > 0 {
 			status.BonusAvailable = settings.LuckyBonusEnabled && status.Enabled
 		}
-	}
-	if status.Wheel != nil && status.Wheel.Enabled {
-		status.BonusEnabled = false
-		status.BonusAvailable = false
 	}
 
 	status.Stats = CheckinStats{
@@ -555,6 +553,9 @@ func (s *CheckinService) PlayLuckyBonus(ctx context.Context, userID int64, userT
 	}
 
 	baseReward := normalizeBaseReward(*record)
+	if baseReward <= 0 {
+		return nil, ErrCheckinLuckyBonusZeroReward
+	}
 	outcome := CheckinBonusStatusLose
 	if s.rollLuckyBonus(settings.LuckyBonusSuccessRate) {
 		outcome = CheckinBonusStatusWin
@@ -587,7 +588,8 @@ func CheckinBonusDelta(base, current float64, outcome string) (float64, error) {
 	factor := decimal.NewFromInt(2)
 	switch outcome {
 	case CheckinBonusStatusLose:
-		factor = decimal.NewFromFloat(-0.5)
+		// Win nets +2× (delta +1×); lose nets -2× (reclaims 1× reward + deducts extra 2×, delta -3×).
+		factor = decimal.NewFromInt(-2)
 	case CheckinBonusStatusWin:
 	default:
 		return 0, infraerrors.BadRequest("CHECKIN_INVALID_BONUS", "invalid check-in outcome")

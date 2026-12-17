@@ -105,7 +105,7 @@ func TestWalletIntegrationBonusTamperingAndTokenConcurrency(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, err := repo.ApplyBonusOutcome(ctx, id, "2026-11-10", "lose", -1.5)
+			_, err := repo.ApplyBonusOutcome(ctx, id, "2026-11-10", "lose", -3)
 			errs <- err
 		}()
 	}
@@ -120,7 +120,7 @@ func TestWalletIntegrationBonusTamperingAndTokenConcurrency(t *testing.T) {
 		}
 	}
 	require.Equal(t, 1, success)
-	require.Equal(t, service.WalletBalance{Paid: 10, Checkin: -1.5}, readTestWallet(t, id))
+	require.Equal(t, service.WalletBalance{Paid: 10, Checkin: -3}, readTestWallet(t, id))
 	require.NoError(t, repo.CreateCheckinPageToken(ctx, id, "concurrent-token"))
 	tokens := make(chan bool, 10)
 	tokenErrs := make(chan error, 10)
@@ -176,9 +176,9 @@ func TestWalletIntegrationSmallCheckinBonusPrecision(t *testing.T) {
 	require.NoError(t, err)
 	record, err := svc.PlayLuckyBonus(ctx, id, "Asia/Shanghai")
 	require.NoError(t, err)
-	require.Equal(t, -0.00000002, record.BonusDeltaAmount)
-	require.Equal(t, -0.00000001, record.RewardAmount)
-	require.Equal(t, service.WalletBalance{Paid: 10, Checkin: -0.00000001}, readTestWallet(t, id))
+	require.Equal(t, -0.00000003, record.BonusDeltaAmount)
+	require.Equal(t, -0.00000002, record.RewardAmount)
+	require.Equal(t, service.WalletBalance{Paid: 10, Checkin: -0.00000002}, readTestWallet(t, id))
 }
 
 func TestWalletIntegrationImageSnapshotOwnershipAndLegacyNotes(t *testing.T) {

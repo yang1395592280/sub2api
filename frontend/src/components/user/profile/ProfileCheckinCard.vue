@@ -39,7 +39,7 @@
             }}
           </button>
           <button
-            v-if="status?.bonus_enabled && !status?.wheel?.enabled"
+            v-if="status?.bonus_enabled"
             data-testid="checkin-bonus-button"
             type="button"
             class="lucky-bonus-btn whitespace-nowrap"
@@ -133,8 +133,13 @@
         :streak="status.streak"
         :busy="submitting || loading"
         :use-crit-card="useCritCard"
+        :bonus-enabled="Boolean(status.bonus_enabled)"
+        :bonus-available="Boolean(status.bonus_available)"
+        :bonus-success-rate="status.bonus_success_rate"
+        :bonus-submitting="bonusSubmitting"
         @update:use-crit-card="useCritCard = $event"
         @request-spin="handleCheckinClick"
+        @request-bonus="handleLuckyBonus"
         @go-invite="handleGoInvite"
       />
 
@@ -288,7 +293,7 @@
       </div>
 
       <div
-        v-if="status?.bonus_enabled && !status?.wheel?.enabled"
+        v-if="status?.bonus_enabled && !status?.risk"
         data-testid="lucky-bonus-panel"
         class="lucky-bonus-panel"
         :class="{
@@ -306,7 +311,7 @@
                 size="sm"
               />
               <span v-if="bonusResultRecord && !bonusSubmitting" class="text-sm font-extrabold leading-none">
-                {{ bonusResultRecord.bonus_status === 'win' ? '×2' : '−0.5×' }}
+                {{ bonusResultRecord.bonus_status === 'win' ? '×2' : '−2×' }}
               </span>
             </div>
             <div>
@@ -337,45 +342,73 @@
                       : status?.bonus_available
                         ? t('wallet.bonus')
                         : status?.stats.checked_in_today
-                          ? t('wallet.bonusAlreadyPlayed')
+                          ? (status?.today_record?.base_reward_amount || 0) <= 0
+                            ? t('wallet.bonusNoCashReward')
+                            : t('wallet.bonusAlreadyPlayed')
                           : t('wallet.bonusCheckinFirst')
                 }}
               </div>
+              <div class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                <template v-if="status?.bonus_available && (status?.today_record?.base_reward_amount || 0) > 0">
+                  胜率 {{ status.bonus_success_rate }}% · 赢了净赚
+                  <strong class="font-mono text-emerald-600 dark:text-emerald-400">+{{ formatReward((status.today_record?.base_reward_amount || 0) * 2) }}</strong>
+                  · 输了倒扣至
+                  <strong class="font-mono text-rose-600 dark:text-rose-400">-{{ formatReward((status.today_record?.base_reward_amount || 0) * 2) }}</strong>
+                </template>
+                <template v-else>
+                  {{ t('wallet.bonusRule') }}
+                </template>
+              </div>
             </div>
           </div>
-          <div class="grid min-w-[240px] grid-cols-3 gap-3 text-sm">
-            <div class="rounded-2xl bg-white/80 px-3 py-3 dark:bg-dark-900/40">
-              <div class="text-xs text-gray-500 dark:text-gray-400">{{ t('wallet.baseReward') }}</div>
-              <div class="mt-1 font-semibold text-gray-900 dark:text-white">
-                {{ formatReward(status?.today_record?.base_reward_amount || 0) }}
+          <div class="flex flex-wrap items-center gap-3">
+            <div class="grid min-w-[240px] flex-1 grid-cols-3 gap-3 text-sm">
+              <div class="rounded-2xl bg-white/80 px-3 py-3 dark:bg-dark-900/40">
+                <div class="text-xs text-gray-500 dark:text-gray-400">{{ t('wallet.baseReward') }}</div>
+                <div class="mt-1 font-semibold text-gray-900 dark:text-white">
+                  {{ formatReward(status?.today_record?.base_reward_amount || 0) }}
+                </div>
+              </div>
+              <div class="rounded-2xl bg-white/80 px-3 py-3 dark:bg-dark-900/40">
+                <div class="text-xs text-gray-500 dark:text-gray-400">{{ t('wallet.reward') }}</div>
+                <div
+                  class="mt-1 font-semibold"
+                  :class="bonusSubmitting
+                    ? 'text-gray-400 dark:text-gray-500'
+                    : (status?.today_record?.reward_amount || 0) < 0
+                      ? 'text-rose-600 dark:text-rose-300'
+                      : 'text-gray-900 dark:text-white'"
+                >
+                  {{ bonusSubmitting ? '…' : formatReward(status?.today_record?.reward_amount || 0) }}
+                </div>
+              </div>
+              <div class="rounded-2xl bg-white/80 px-3 py-3 dark:bg-dark-900/40">
+                <div class="text-xs text-gray-500 dark:text-gray-400">{{ t('wallet.bonusDelta') }}</div>
+                <div
+                  class="mt-1 font-semibold"
+                  :class="bonusSubmitting
+                    ? 'text-gray-400 dark:text-gray-500'
+                    : (status?.today_record?.bonus_delta_amount || 0) >= 0
+                      ? 'text-emerald-600 dark:text-emerald-300'
+                      : 'text-rose-600 dark:text-rose-300'"
+                >
+                  {{ bonusSubmitting ? '…' : formatSignedReward(status?.today_record?.bonus_delta_amount || 0) }}
+                </div>
               </div>
             </div>
-            <div class="rounded-2xl bg-white/80 px-3 py-3 dark:bg-dark-900/40">
-              <div class="text-xs text-gray-500 dark:text-gray-400">{{ t('wallet.reward') }}</div>
-              <div
-                class="mt-1 font-semibold"
-                :class="bonusSubmitting
-                  ? 'text-gray-400 dark:text-gray-500'
-                  : (status?.today_record?.reward_amount || 0) < 0
-                    ? 'text-rose-600 dark:text-rose-300'
-                    : 'text-gray-900 dark:text-white'"
-              >
-                {{ bonusSubmitting ? '…' : formatReward(status?.today_record?.reward_amount || 0) }}
-              </div>
-            </div>
-            <div class="rounded-2xl bg-white/80 px-3 py-3 dark:bg-dark-900/40">
-              <div class="text-xs text-gray-500 dark:text-gray-400">{{ t('wallet.bonusDelta') }}</div>
-              <div
-                class="mt-1 font-semibold"
-                :class="bonusSubmitting
-                  ? 'text-gray-400 dark:text-gray-500'
-                  : (status?.today_record?.bonus_delta_amount || 0) >= 0
-                    ? 'text-emerald-600 dark:text-emerald-300'
-                    : 'text-rose-600 dark:text-rose-300'"
-              >
-                {{ bonusSubmitting ? '…' : formatSignedReward(status?.today_record?.bonus_delta_amount || 0) }}
-              </div>
-            </div>
+            <button
+              v-if="status?.bonus_available"
+              type="button"
+              class="lucky-bonus-btn shrink-0 whitespace-nowrap"
+              :disabled="bonusButtonDisabled"
+              @click="handleLuckyBonus"
+            >
+              <span class="lucky-bonus-btn__shine"></span>
+              <span class="relative z-10 flex items-center gap-1.5">
+                <Icon name="sparkles" size="sm" />
+                <span>{{ bonusSubmitting ? t('wallet.bonusPending') : '立即挑战 2× 翻倍' }}</span>
+              </span>
+            </button>
           </div>
         </div>
       </div>
@@ -790,7 +823,12 @@ function applyResult(result: CheckinRecord) {
   if (!status.value) return
   const previous = status.value.today_record
   status.value.today_record = result
-  status.value.bonus_available = false
+  const hasCashBase = (result.base_reward_amount || result.reward_amount || 0) > 0
+  status.value.bonus_available = Boolean(
+    status.value.bonus_enabled &&
+    (!result.bonus_status || result.bonus_status === 'none') &&
+    hasCashBase
+  )
   status.value.stats.checked_in_today = true
   status.value.stats.total_reward += result.reward_amount - (previous?.reward_amount || 0)
   if (!previous) status.value.stats.total_checkins += 1

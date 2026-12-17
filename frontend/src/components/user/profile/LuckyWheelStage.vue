@@ -175,7 +175,7 @@
             </span>
           </div>
           <span class="text-[11px] text-gray-500 dark:text-gray-400">
-            100% 中奖 · 绝不倒扣余额 · 盘面升级当日全次数共享
+            转盘 100% 中奖 · 盘面升级当日全次数共享{{ bonusEnabled ? ' · 抽完可自选 2× 翻倍挑战' : '' }}
           </span>
         </div>
       </div>
@@ -328,7 +328,9 @@
     <div class="rounded-xl border border-gray-200/80 bg-gray-50/70 px-4 py-3 dark:border-dark-700 dark:bg-dark-900/40">
       <div class="mb-1.5 text-[11px] font-bold text-gray-700 dark:text-gray-300">玩法规则一览</div>
       <div class="grid grid-cols-1 gap-2 text-[11px] leading-relaxed text-gray-500 sm:grid-cols-3 dark:text-gray-400">
-        <div>① 每日 00:00 重置 1 次基础抽奖，8 格 100% 中奖且绝不倒扣余额</div>
+        <div>
+          ① 每日 00:00 重置 1 次基础抽奖，转盘 8 格 100% 中奖{{ bonusEnabled ? '；抽中现金后可自选 1 次「幸运翻倍」（赢 +2× / 输 -2×）' : '' }}
+        </div>
         <div>② 先完成对话/消费任务升级金盘，金盘对当日全部抽奖次数共享</div>
         <div>③ 邀新送的次数仅限当日 23:59 前有效（最多 +{{ wheel.invite_daily_limit }} 次/天），连签第 7 天必享 2× 金盘</div>
       </div>
@@ -372,7 +374,12 @@
           </div>
           <div>
             <div class="text-gray-400">今日累计收益</div>
-            <div class="mt-0.5 font-mono font-bold text-emerald-600 dark:text-emerald-400">+${{ formatMoney(winResult.reward_amount) }}</div>
+            <div
+              class="mt-0.5 font-mono font-bold"
+              :class="winResult.reward_amount < 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'"
+            >
+              {{ winResult.reward_amount < 0 ? `-$${formatMoney(Math.abs(winResult.reward_amount))}` : `+$${formatMoney(winResult.reward_amount)}` }}
+            </div>
           </div>
         </div>
 
@@ -383,7 +390,34 @@
           🎁 你还有 {{ winResult.remaining_invite_spins ?? wheel.remaining_invite_spins }} 次「邀请好友赠送」抽奖机会（当日有效）
         </div>
 
+        <div
+          v-if="canChallengeBonusFromWin"
+          class="rounded-xl border border-amber-400/50 bg-gradient-to-r from-amber-500/12 via-orange-500/8 to-rose-500/10 px-3 py-2.5 text-left text-xs"
+        >
+          <div class="flex items-center justify-between gap-2 font-bold text-amber-800 dark:text-amber-200">
+            <span>🔥 幸运翻倍挑战（今日 1 次）</span>
+            <span class="rounded-full bg-amber-500/20 px-2 py-0.5 font-mono text-[10px]">胜率 {{ bonusSuccessRate ?? 50 }}%</span>
+          </div>
+          <div class="mt-1 flex flex-wrap items-center justify-between gap-1 text-[11px] text-gray-600 dark:text-gray-300">
+            <span>
+              赢了净赚 <strong class="font-mono text-emerald-600 dark:text-emerald-400">+${{ formatMoney(winBonusBaseAmount * 2) }}</strong>
+            </span>
+            <span>
+              输了净亏 <strong class="font-mono text-rose-600 dark:text-rose-400">-${{ formatMoney(winBonusBaseAmount * 2) }}</strong>（共扣 ${{ formatMoney(winBonusBaseAmount * 3) }}）
+            </span>
+          </div>
+        </div>
+
         <div class="flex flex-wrap items-center justify-center gap-2 pt-1">
+          <button
+            v-if="canChallengeBonusFromWin"
+            type="button"
+            :disabled="bonusSubmitting"
+            class="rounded-xl bg-gradient-to-r from-amber-500 via-orange-500 to-rose-500 px-4 py-2.5 text-xs font-extrabold text-white shadow-md transition hover:brightness-105 disabled:opacity-50"
+            @click="handleChallengeBonusFromWin"
+          >
+            🔥 挑战翻倍（赢 2× / 输 -2×）
+          </button>
           <button
             v-if="(winResult.remaining_spins ?? wheel.remaining_spins) > 0"
             type="button"
@@ -397,7 +431,7 @@
             class="btn btn-secondary text-xs"
             @click="winResult = null"
           >
-            收下奖励
+            见好就收
           </button>
         </div>
       </div>
@@ -416,11 +450,16 @@ const props = defineProps<{
   streak?: CheckinStreakState | null
   busy: boolean
   useCritCard: boolean
+  bonusEnabled?: boolean
+  bonusAvailable?: boolean
+  bonusSuccessRate?: number
+  bonusSubmitting?: boolean
 }>()
 
 const emit = defineEmits<{
   'update:useCritCard': [value: boolean]
   'request-spin': []
+  'request-bonus': []
   'go-invite': []
 }>()
 
@@ -513,6 +552,23 @@ function handleSpinPress() {
 function confirmDirectSpin() {
   showUpgradeNudge.value = false
   emit('request-spin')
+}
+
+const winBonusBaseAmount = computed(() => {
+  if (!winResult.value) return 0
+  return winResult.value.base_reward_amount || winResult.value.reward_amount || 0
+})
+
+const canChallengeBonusFromWin = computed(() => {
+  if (!props.bonusEnabled || !winResult.value) return false
+  const status = winResult.value.bonus_status
+  if (status && status !== 'none') return false
+  return winBonusBaseAmount.value > 0
+})
+
+function handleChallengeBonusFromWin() {
+  winResult.value = null
+  emit('request-bonus')
 }
 
 function handleSpinAgain() {

@@ -158,8 +158,8 @@ func TestCheckinWheel_UpgradeLevelsAndStatus(t *testing.T) {
 	require.Equal(t, 7, st.Wheel.TodayInvitedCount)
 	require.Equal(t, 5, st.Wheel.InviteSpinsEarned)
 	require.Equal(t, 6, st.Wheel.RemainingSpins)
-	// Legacy negative-deduction lucky bonus must be disabled in wheel mode
-	require.False(t, st.BonusEnabled)
+	// Lucky bonus stays enabled in wheel mode when admin enables it; available only after winning cash today.
+	require.True(t, st.BonusEnabled)
 	require.False(t, st.BonusAvailable)
 
 	// Lv.1: Agent request done -> 2 gold slots upgraded

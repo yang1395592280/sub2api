@@ -45,7 +45,7 @@ describe('check-in wallet interactions', () => {
   })
   it.each(['win', 'lose'] as const)('flips to the server %s result and blocks duplicate requests while revealing', async (outcome) => {
     vi.useFakeTimers()
-    mocks.play.mockResolvedValue({ checkin_date: '2026-11-13', reward_amount: outcome === 'win' ? 2 : -.5, base_reward_amount: 1, bonus_status: outcome, bonus_delta_amount: outcome === 'win' ? 1 : -1.5 })
+    mocks.play.mockResolvedValue({ checkin_date: '2026-11-13', reward_amount: outcome === 'win' ? 2 : -2, base_reward_amount: 1, bonus_status: outcome, bonus_delta_amount: outcome === 'win' ? 1 : -3 })
     const w = mountCard(); await flushPromises()
     await w.get('[data-testid="checkin-bonus-button"]').trigger('click'); await flushPromises()
     expect(w.findComponent({ name: 'CheckinBonusReveal' }).props('phase')).toBe('drawing')
@@ -58,7 +58,7 @@ describe('check-in wallet interactions', () => {
   })
   it.each(['win', 'lose'] as const)('conceals inline %s outcome while flipping and reveals matching badge afterward', async (outcome) => {
     vi.useFakeTimers()
-    const record = { checkin_date: '2026-11-13', reward_amount: outcome === 'win' ? 2 : -0.5, base_reward_amount: 1, bonus_status: outcome, bonus_delta_amount: outcome === 'win' ? 1 : -1.5 }
+    const record = { checkin_date: '2026-11-13', reward_amount: outcome === 'win' ? 2 : -2, base_reward_amount: 1, bonus_status: outcome, bonus_delta_amount: outcome === 'win' ? 1 : -3 }
     mocks.play.mockResolvedValue(record)
     mocks.status
       .mockResolvedValueOnce(status())

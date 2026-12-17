@@ -14,12 +14,11 @@ func TestCheckinBonusDeltaPrecision(t *testing.T) {
 		base, want    float64
 	}{
 		{"normal win", CheckinBonusStatusWin, 1, 1},
-		{"normal loss", CheckinBonusStatusLose, 1, -1.5},
+		{"normal loss", CheckinBonusStatusLose, 1, -3},
 		{"smallest win", CheckinBonusStatusWin, 0.00000001, 0.00000001},
-		{"half unit loss", CheckinBonusStatusLose, 0.00000001, -0.00000002},
-		{"odd units loss", CheckinBonusStatusLose, 0.00000003, -0.00000005},
-		{"fractional loss", CheckinBonusStatusLose, 1.00000001, -1.50000002},
-		{"zero loss", CheckinBonusStatusLose, 0, 0},
+		{"smallest loss", CheckinBonusStatusLose, 0.00000001, -0.00000003},
+		{"odd units loss", CheckinBonusStatusLose, 0.00000003, -0.00000009},
+		{"fractional loss", CheckinBonusStatusLose, 1.00000001, -3.00000003},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			delta, err := CheckinBonusDelta(tc.base, tc.base, tc.outcome)
