@@ -391,7 +391,7 @@ func TestCheckinServicePlayLuckyBonusWinsAndCreditsExtraReward(t *testing.T) {
 	require.Equal(t, 10.0, record.BonusDeltaAmount)
 }
 
-func TestCheckinServicePlayLuckyBonusLosesAndDeductsDoubleNet(t *testing.T) {
+func TestCheckinServicePlayLuckyBonusLosesAndDeductsHalfOfOriginalReward(t *testing.T) {
 	t.Parallel()
 
 	today := timezone.NowInUserLocation("Asia/Shanghai").Format("2006-01-02")
@@ -406,10 +406,10 @@ func TestCheckinServicePlayLuckyBonusLosesAndDeductsDoubleNet(t *testing.T) {
 		applyBonusResult: &CheckinRecord{
 			UserID:           42,
 			CheckinDate:      today,
-			RewardAmount:     -20,
+			RewardAmount:     -5,
 			BaseRewardAmount: 10,
 			BonusStatus:      CheckinBonusStatusLose,
-			BonusDeltaAmount: -30,
+			BonusDeltaAmount: -15,
 		},
 	}
 	svc := NewCheckinService(repo, newCheckinSettingsWithBonus(true, "10", "10", true, "0"), nil, nil)
@@ -419,9 +419,9 @@ func TestCheckinServicePlayLuckyBonusLosesAndDeductsDoubleNet(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, record)
 	require.Equal(t, CheckinBonusStatusLose, repo.lastApplyBonusOutcome)
-	require.Equal(t, -30.0, repo.lastApplyBonusDelta)
-	require.Equal(t, -20.0, record.RewardAmount)
-	require.Equal(t, -30.0, record.BonusDeltaAmount)
+	require.Equal(t, -15.0, repo.lastApplyBonusDelta)
+	require.Equal(t, -5.0, record.RewardAmount)
+	require.Equal(t, -15.0, record.BonusDeltaAmount)
 }
 
 func TestCheckinServicePlayLuckyBonusRejectsZeroCashReward(t *testing.T) {

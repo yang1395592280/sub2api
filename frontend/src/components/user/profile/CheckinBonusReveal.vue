@@ -118,7 +118,7 @@
                 <Icon :name="!revealed ? 'sparkles' : phase === 'win' ? 'trophy' : 'xCircle'" size="xl" />
               </div>
               <strong class="bonus-result-multiplier">
-                {{ !revealed ? '?' : phase === 'win' ? '×2' : '−2×' }}
+                {{ !revealed ? '?' : phase === 'win' ? '×2' : '−0.5×' }}
               </strong>
               <span v-if="revealed" class="bonus-result-stamp">
                 {{ t(phase === 'win' ? 'wallet.win' : 'wallet.lose') }}
@@ -140,8 +140,8 @@
 
         <template v-if="revealed && record">
           <div class="bonus-delta-hero" data-testid="bonus-delta-hero">
-            <span class="bonus-delta-label">{{ t('wallet.bonusDelta') }}</span>
-            <strong class="bonus-delta-value">{{ deltaLabel }}</strong>
+            <span class="bonus-delta-label">{{ t('wallet.reward') }}</span>
+            <strong class="bonus-delta-value">{{ signedRewardLabel }}</strong>
           </div>
 
           <div class="bonus-breakdown">
@@ -152,7 +152,7 @@
             <Icon name="arrowRight" size="sm" class="bonus-breakdown-arrow" />
             <div class="bonus-breakdown-item bonus-breakdown-item--final">
               <span class="bonus-breakdown-label">{{ t('wallet.reward') }}</span>
-              <strong class="bonus-breakdown-value">{{ rewardLabel }}</strong>
+              <strong class="bonus-breakdown-value">{{ signedRewardLabel }}</strong>
             </div>
           </div>
         </template>
@@ -213,8 +213,7 @@ function formatSignedMoney(value?: number | null): string {
 }
 
 const baseRewardLabel = computed(() => formatMoney(props.record?.base_reward_amount))
-const rewardLabel = computed(() => formatMoney(props.record?.reward_amount))
-const deltaLabel = computed(() => formatSignedMoney(props.record?.bonus_delta_amount))
+const signedRewardLabel = computed(() => formatSignedMoney(props.record?.reward_amount))
 
 const CONFETTI_COLORS = ['#10b981', '#f59e0b', '#34d399', '#fbbf24', '#38bdf8', '#f97316']
 

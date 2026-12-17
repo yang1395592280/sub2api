@@ -329,7 +329,7 @@
       <div class="mb-1.5 text-[11px] font-bold text-gray-700 dark:text-gray-300">玩法规则一览</div>
       <div class="grid grid-cols-1 gap-2 text-[11px] leading-relaxed text-gray-500 sm:grid-cols-3 dark:text-gray-400">
         <div>
-          ① 每日 00:00 重置 1 次基础抽奖，转盘 8 格 100% 中奖{{ bonusEnabled ? '；抽中现金后可自选 1 次「幸运翻倍」（赢 +2× / 输 -2×）' : '' }}
+          ① 每日 00:00 重置 1 次基础抽奖，转盘 8 格 100% 中奖{{ bonusEnabled ? '；抽中现金后可自选 1 次「幸运翻倍」（赢 +2× / 输 −0.5×）' : '' }}
         </div>
         <div>② 先完成对话/消费任务升级金盘，金盘对当日全部抽奖次数共享</div>
         <div>③ 邀新送的次数仅限当日 23:59 前有效（最多 +{{ wheel.invite_daily_limit }} 次/天），连签第 7 天必享 2× 金盘</div>
@@ -403,7 +403,7 @@
               赢了净赚 <strong class="font-mono text-emerald-600 dark:text-emerald-400">+${{ formatMoney(winBonusBaseAmount * 2) }}</strong>
             </span>
             <span>
-              输了净亏 <strong class="font-mono text-rose-600 dark:text-rose-400">-${{ formatMoney(winBonusBaseAmount * 2) }}</strong>（共扣 ${{ formatMoney(winBonusBaseAmount * 3) }}）
+              输了净亏 <strong class="font-mono text-rose-600 dark:text-rose-400">-${{ formatMoney(winBonusBaseAmount * 0.5) }}</strong>
             </span>
           </div>
         </div>
@@ -416,7 +416,7 @@
             class="rounded-xl bg-gradient-to-r from-amber-500 via-orange-500 to-rose-500 px-4 py-2.5 text-xs font-extrabold text-white shadow-md transition hover:brightness-105 disabled:opacity-50"
             @click="handleChallengeBonusFromWin"
           >
-            🔥 挑战翻倍（赢 2× / 输 -2×）
+            🔥 挑战翻倍（赢 2× / 输 −0.5×）
           </button>
           <button
             v-if="(winResult.remaining_spins ?? wheel.remaining_spins) > 0"

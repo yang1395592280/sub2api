@@ -588,8 +588,8 @@ func CheckinBonusDelta(base, current float64, outcome string) (float64, error) {
 	factor := decimal.NewFromInt(2)
 	switch outcome {
 	case CheckinBonusStatusLose:
-		// Win nets +2× (delta +1×); lose nets -2× (reclaims 1× reward + deducts extra 2×, delta -3×).
-		factor = decimal.NewFromInt(-2)
+		// Win nets +2× (delta +1×); lose nets -0.5× (reclaims 1× reward + deducts extra 0.5×, delta -1.5×).
+		factor = decimal.NewFromFloat(-0.5)
 	case CheckinBonusStatusWin:
 	default:
 		return 0, infraerrors.BadRequest("CHECKIN_INVALID_BONUS", "invalid check-in outcome")

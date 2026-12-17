@@ -16,9 +16,9 @@ const winRecord: CheckinRecord = {
 const loseRecord: CheckinRecord = {
   checkin_date: '2026-11-21',
   base_reward_amount: 1.72,
-  reward_amount: -3.44,
+  reward_amount: -0.86,
   bonus_status: 'lose',
-  bonus_delta_amount: -5.16
+  bonus_delta_amount: -2.58
 }
 
 const mountReveal = (phase: 'drawing' | 'win' | 'lose' | null, record: CheckinRecord | null = null) =>
@@ -59,9 +59,9 @@ describe('CheckinBonusReveal', () => {
     expect(w.find('[data-testid="bonus-win-effects"]').exists()).toBe(true)
     expect(w.find('[data-testid="bonus-lose-effects"]').exists()).toBe(false)
     expect(w.text()).toContain('×2')
-    expect(w.get('[data-testid="bonus-delta-hero"]').text()).toContain('+$1.72')
+    expect(w.get('[data-testid="bonus-delta-hero"]').text()).toContain('+$3.44')
     expect(w.text()).toContain('$1.72')
-    expect(w.text()).toContain('$3.44')
+    expect(w.text()).toContain('+$3.44')
 
     await w.get('.bonus-close-btn').trigger('click')
     expect(w.emitted('close')).toHaveLength(1)
@@ -77,10 +77,10 @@ describe('CheckinBonusReveal', () => {
     expect(w.find('[data-testid="bonus-lose-effects"]').exists()).toBe(true)
     expect(w.find('[data-testid="bonus-win-effects"]').exists()).toBe(false)
     expect(w.find('.bonus-card-crack').exists()).toBe(true)
-    expect(w.text()).toContain('−2×')
-    expect(w.get('[data-testid="bonus-delta-hero"]').text()).toContain('-$5.16')
+    expect(w.text()).toContain('−0.5×')
+    expect(w.get('[data-testid="bonus-delta-hero"]').text()).toContain('-$0.86')
     expect(w.text()).toContain('$1.72')
-    expect(w.text()).toContain('-$3.44')
+    expect(w.text()).toContain('-$0.86')
 
     await w.get('.bonus-close-btn').trigger('click')
     expect(w.emitted('close')).toHaveLength(1)

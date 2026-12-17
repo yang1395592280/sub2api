@@ -311,7 +311,7 @@
                 size="sm"
               />
               <span v-if="bonusResultRecord && !bonusSubmitting" class="text-sm font-extrabold leading-none">
-                {{ bonusResultRecord.bonus_status === 'win' ? '×2' : '−2×' }}
+                {{ bonusResultRecord.bonus_status === 'win' ? '×2' : '−0.5×' }}
               </span>
             </div>
             <div>
@@ -350,10 +350,10 @@
               </div>
               <div class="mt-1 text-xs text-gray-500 dark:text-gray-400">
                 <template v-if="status?.bonus_available && (status?.today_record?.base_reward_amount || 0) > 0">
-                  胜率 {{ status.bonus_success_rate }}% · 赢了净赚
+                  胜率 {{ status.bonus_success_rate }}% · 赢了最终净赚
                   <strong class="font-mono text-emerald-600 dark:text-emerald-400">+{{ formatReward((status.today_record?.base_reward_amount || 0) * 2) }}</strong>
-                  · 输了倒扣至
-                  <strong class="font-mono text-rose-600 dark:text-rose-400">-{{ formatReward((status.today_record?.base_reward_amount || 0) * 2) }}</strong>
+                  · 输了最终净亏
+                  <strong class="font-mono text-rose-600 dark:text-rose-400">-{{ formatReward((status.today_record?.base_reward_amount || 0) * 0.5) }}</strong>
                 </template>
                 <template v-else>
                   {{ t('wallet.bonusRule') }}
@@ -362,7 +362,7 @@
             </div>
           </div>
           <div class="flex flex-wrap items-center gap-3">
-            <div class="grid min-w-[240px] flex-1 grid-cols-3 gap-3 text-sm">
+            <div class="grid min-w-[200px] flex-1 grid-cols-2 gap-3 text-sm">
               <div class="rounded-2xl bg-white/80 px-3 py-3 dark:bg-dark-900/40">
                 <div class="text-xs text-gray-500 dark:text-gray-400">{{ t('wallet.baseReward') }}</div>
                 <div class="mt-1 font-semibold text-gray-900 dark:text-white">
@@ -377,22 +377,11 @@
                     ? 'text-gray-400 dark:text-gray-500'
                     : (status?.today_record?.reward_amount || 0) < 0
                       ? 'text-rose-600 dark:text-rose-300'
-                      : 'text-gray-900 dark:text-white'"
+                      : (status?.today_record?.reward_amount || 0) > 0
+                        ? 'text-emerald-600 dark:text-emerald-300'
+                        : 'text-gray-900 dark:text-white'"
                 >
-                  {{ bonusSubmitting ? '…' : formatReward(status?.today_record?.reward_amount || 0) }}
-                </div>
-              </div>
-              <div class="rounded-2xl bg-white/80 px-3 py-3 dark:bg-dark-900/40">
-                <div class="text-xs text-gray-500 dark:text-gray-400">{{ t('wallet.bonusDelta') }}</div>
-                <div
-                  class="mt-1 font-semibold"
-                  :class="bonusSubmitting
-                    ? 'text-gray-400 dark:text-gray-500'
-                    : (status?.today_record?.bonus_delta_amount || 0) >= 0
-                      ? 'text-emerald-600 dark:text-emerald-300'
-                      : 'text-rose-600 dark:text-rose-300'"
-                >
-                  {{ bonusSubmitting ? '…' : formatSignedReward(status?.today_record?.bonus_delta_amount || 0) }}
+                  {{ bonusSubmitting ? '…' : formatSignedReward(status?.today_record?.reward_amount || 0) }}
                 </div>
               </div>
             </div>
