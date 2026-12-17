@@ -29,6 +29,8 @@ vi.mock('vue-i18n', async () => {
           'zenxiangLiyu.insufficientBalance': `积分需大于 ${params?.amount} 积分才可参与`,
           'zenxiangLiyu.latestBalance': `最新积分：${params?.amount} 积分`,
           'zenxiangLiyu.nextTicketMissing': `距离下一张抽奖券还差 ${params?.amount} 积分`,
+          'zenxiangLiyu.nextTicketProgress': `今日充值消费 ${params?.used} / ${params?.target}，距离下一张还差 ${params?.amount} 积分`,
+          'zenxiangLiyu.ticketEarnHint': `充值余额每消耗 ${params?.threshold} 可得 1 张，每日最多 ${params?.limit} 张`,
           'zenxiangLiyu.ticketRetentionHint': `抽奖券有效期 ${params?.days} 天，最多累计 ${params?.limit} 张`,
           'zenxiangLiyu.finalRewardAmount': `最终奖励：${params?.amount}`,
           'zenxiangLiyu.finalRewardShort': `最终 ${params?.amount}`,
@@ -153,6 +155,28 @@ describe('ZenxiangLiyuView', () => {
 
     expect(wrapper.text()).toContain('4')
     expect(wrapper.text()).toContain('抽奖券有效期 2 天，最多累计 5 张')
+  })
+
+  it('shows today paid usage against next ticket threshold alongside earn rule', async () => {
+    getZenxiangLiyuStatus.mockResolvedValue({
+      ...makePlayableStatus(),
+      today_usage_amount: 9.13,
+      ticket_usage_threshold: 15,
+      daily_ticket_limit: 3,
+      tickets_available: 0,
+      today_tickets_earned: 0,
+      today_tickets_from_usage: 0,
+      today_tickets_used: 0,
+      today_tickets_available: 0,
+      next_ticket_usage_target: 15,
+      next_ticket_usage_missing: 5.87,
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('今日充值消费 9.13 / 15.00，距离下一张还差 5.87 积分')
+    expect(wrapper.text()).toContain('充值余额每消耗 15.00 可得 1 张，每日最多 3 张')
   })
 
   it('shows insufficient balance reason and disables play', async () => {

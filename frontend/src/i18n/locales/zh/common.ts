@@ -240,6 +240,7 @@ export default {
     affiliateTicketHint: '其中邀请活动券 {count} 张（独立计算）',
     affiliateTicketEmpty: '邀请活动券 0 张（独立计算）',
     nextTicketMissing: '距离下一张抽奖券还差 {amount} 积分',
+    nextTicketProgress: '今日充值消费 {used} / {target}，距离下一张还差 {amount} 积分',
     dailyTicketLimitReached: '今日抽奖券已达上限',
     ticketPlayHint: '本次抽奖将消耗 1 张抽奖券，当前可用 {count} 张。',
     noTicketHint: '每日充值余额消耗每满 {threshold} 可获得 1 张抽奖券。',

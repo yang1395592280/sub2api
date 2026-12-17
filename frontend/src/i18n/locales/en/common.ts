@@ -240,6 +240,7 @@ export default {
     affiliateTicketHint: 'Includes {count} invite campaign tickets (tracked separately)',
     affiliateTicketEmpty: 'Invite campaign tickets: 0 (tracked separately)',
     nextTicketMissing: '{amount} more points spent for the next ticket',
+    nextTicketProgress: 'Paid spend today {used} / {target}, {amount} more for the next ticket',
     dailyTicketLimitReached: 'Today\'s ticket limit reached',
     ticketPlayHint: 'This draw uses 1 ticket. You have {count} available.',
     noTicketHint: 'Earn 1 draw ticket for every {threshold} spent from paid balance each day.',

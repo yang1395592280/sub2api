@@ -56,7 +56,11 @@
           <div class="rounded-lg border border-gray-200 bg-white px-4 py-3 dark:border-gray-700 dark:bg-gray-800">
             <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('zenxiangLiyu.ticketProgress') }}</p>
             <p class="mt-1 text-lg font-semibold text-gray-900 dark:text-white">{{ status.today_tickets_used }} / {{ status.today_tickets_earned }}</p>
-            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ nextTicketHint || t('zenxiangLiyu.ticketEarnHint', { threshold: formatNumber(status.ticket_usage_threshold), limit: status.daily_ticket_limit }) }}</p>
+            <p v-if="nextTicketHint" class="mt-1 text-xs text-gray-600 dark:text-gray-300">{{ nextTicketHint }}</p>
+            <div v-if="nextTicketProgressPercent !== null" class="mt-1.5 h-1.5 overflow-hidden rounded-full bg-gray-100 dark:bg-gray-700">
+              <div class="h-full rounded-full bg-primary-500 transition-all" :style="{ width: `${nextTicketProgressPercent}%` }" />
+            </div>
+            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ t('zenxiangLiyu.ticketEarnHint', { threshold: formatNumber(status.ticket_usage_threshold), limit: status.daily_ticket_limit }) }}</p>
           </div>
         </section>
 
@@ -403,14 +407,41 @@ const guessSizeResultText = computed(() => {
 const nextTicketHint = computed(() => {
   const current = status.value
   if (!current) return ''
-  if (current.daily_ticket_limit > 0 && current.today_tickets_earned >= current.daily_ticket_limit) {
+  const earnedFromUsage = current.today_tickets_from_usage ?? current.today_tickets_earned
+  if (current.daily_ticket_limit > 0 && earnedFromUsage >= current.daily_ticket_limit) {
     return t('zenxiangLiyu.dailyTicketLimitReached')
   }
   const missing = Number(current.next_ticket_usage_missing || 0)
   if (missing > 0) {
+    const target = Number(current.next_ticket_usage_target || 0)
+    if (target > 0) {
+      return t('zenxiangLiyu.nextTicketProgress', {
+        used: formatNumber(current.today_usage_amount),
+        target: formatNumber(target),
+        amount: formatNumber(missing),
+      })
+    }
     return t('zenxiangLiyu.nextTicketMissing', { amount: formatNumber(missing) })
   }
   return ''
+})
+const nextTicketProgressPercent = computed<number | null>(() => {
+  const current = status.value
+  if (!current) return null
+  const earnedFromUsage = current.today_tickets_from_usage ?? current.today_tickets_earned
+  if (current.daily_ticket_limit > 0 && earnedFromUsage >= current.daily_ticket_limit) {
+    return 100
+  }
+  const target = Number(current.next_ticket_usage_target || 0)
+  const missing = Number(current.next_ticket_usage_missing || 0)
+  if (target <= 0 || missing <= 0) return null
+  const threshold = Number(current.ticket_usage_threshold || 0)
+  if (threshold > 0) {
+    const currentStepSpent = Math.max(0, threshold - missing)
+    return Math.max(0, Math.min(100, (currentStepSpent / threshold) * 100))
+  }
+  const used = Number(current.today_usage_amount || 0)
+  return Math.max(0, Math.min(100, (used / target) * 100))
 })
 const wheelBackground = computed(() => {
   const prizes = status.value?.prizes ?? []
