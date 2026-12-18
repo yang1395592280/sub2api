@@ -783,13 +783,13 @@ func TestSelectAccountWithLoadAwareness_UsesSourceMembershipAndEffectivePriceGua
 	ctx := withOpenAIEffectiveGroup(context.Background(), effective)
 	ctx = withOpenAIAccountSourceGroup(ctx, &poolID)
 
-	selection, err := svc.selectAccountWithLoadAwareness(ctx, &effectiveID, PlatformOpenAI, "", "gpt-5.6-sol", nil, false, "", false)
+	selection, err := svc.selectAccountWithLoadAwareness(ctx, &effectiveID, PlatformOpenAI, "", "gpt-5.6-sol", nil, false, "", false, OpenAIUpstreamTransportAny)
 
 	require.ErrorIs(t, err, ErrNoAvailableAccounts)
 	require.Nil(t, selection)
 
 	effective.UpstreamPriceMaxMultiplier = 0.25
-	selection, err = svc.selectAccountWithLoadAwareness(ctx, &effectiveID, PlatformOpenAI, "", "gpt-5.6-sol", nil, false, "", false)
+	selection, err = svc.selectAccountWithLoadAwareness(ctx, &effectiveID, PlatformOpenAI, "", "gpt-5.6-sol", nil, false, "", false, OpenAIUpstreamTransportAny)
 	require.NoError(t, err)
 	require.NotNil(t, selection)
 	require.Equal(t, poolAccount.ID, selection.Account.ID)

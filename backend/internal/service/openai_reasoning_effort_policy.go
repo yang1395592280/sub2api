@@ -627,14 +627,14 @@ func applyReasoningEffortPolicy(body []byte, modelOverride, maxEffort string, ma
 		changed = true
 	}
 
-	// Historical updates remain intact so policy rewrites preserve the prompt-cache prefix.
-	if lastIndex, lastEffort := latestRecognizedResponsesInputEffort(result, requestModel); lastIndex >= 0 {
+	// Inspect only the active turn. Earlier updates belong to the prompt-cache prefix.
+	if lastIdx, lastEffort := latestResponsesInputEffort(result, recognizedResponsesEffort(requestModel)); lastIdx >= 0 {
 		effective, mutated, err := evaluateEffort(lastEffort)
 		if err != nil {
 			return body, false, err
 		}
 		if mutated {
-			updated, err := sjson.SetBytes(result, fmt.Sprintf("input.%d.reasoning.effort", lastIndex), effective)
+			updated, err := sjson.SetBytes(result, fmt.Sprintf("input.%d.reasoning.effort", lastIdx), effective)
 			if err == nil {
 				result = updated
 				changed = true
