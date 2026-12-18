@@ -8,17 +8,22 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
 const (
-	LoomexAgentReleaseRepo        = "yang1395592280/loomex-agent-releases"
-	loomexAgentLatestManifestURL  = "https://github.com/" + LoomexAgentReleaseRepo + "/releases/latest/download/latest.json"
-	loomexAgentLatestGitHubAPIURL = "https://api.github.com/repos/" + LoomexAgentReleaseRepo + "/releases/latest"
-	loomexAgentReleasesPageURL    = "https://github.com/" + LoomexAgentReleaseRepo + "/releases/latest"
-	loomexAgentReleaseCacheTTL    = 5 * time.Minute
-	loomexAgentRefreshMinInterval = 15 * time.Second
-	loomexAgentManifestMaxBytes   = 2 * 1024 * 1024
+	LoomexAgentReleaseRepo              = "yang1395592280/loomex-agent-releases"
+	LoomexAgentMobileReleaseRepo        = "yang1395592280/loomex-agent-mobile-releases"
+	loomexAgentLatestManifestURL        = "https://github.com/" + LoomexAgentReleaseRepo + "/releases/latest/download/latest.json"
+	loomexAgentLatestGitHubAPIURL       = "https://api.github.com/repos/" + LoomexAgentReleaseRepo + "/releases/latest"
+	loomexAgentReleasesPageURL          = "https://github.com/" + LoomexAgentReleaseRepo + "/releases/latest"
+	loomexAgentMobileLatestManifestURL  = "https://github.com/" + LoomexAgentMobileReleaseRepo + "/releases/latest/download/latest.json"
+	loomexAgentMobileLatestGitHubAPIURL = "https://api.github.com/repos/" + LoomexAgentMobileReleaseRepo + "/releases/latest"
+	loomexAgentMobileReleasesPageURL    = "https://github.com/" + LoomexAgentMobileReleaseRepo + "/releases/latest"
+	loomexAgentReleaseCacheTTL          = 5 * time.Minute
+	loomexAgentRefreshMinInterval       = 15 * time.Second
+	loomexAgentManifestMaxBytes         = 2 * 1024 * 1024
 )
 
 type LoomexAgentReleaseAsset struct {
@@ -39,6 +44,7 @@ type LoomexAgentLatestRelease struct {
 	PublishedAt  string                    `json:"published_at"`
 	ChecksumsURL string                    `json:"checksums_url,omitempty"`
 	Assets       []LoomexAgentReleaseAsset `json:"assets"`
+	Mobile       *LoomexAgentLatestRelease `json:"mobile,omitempty"`
 }
 
 type githubReleasePayload struct {
@@ -54,12 +60,28 @@ type githubReleasePayload struct {
 	} `json:"assets"`
 }
 
+func cloneLoomexAgentRelease(src *LoomexAgentLatestRelease) *LoomexAgentLatestRelease {
+	if src == nil {
+		return nil
+	}
+	cp := *src
+	cp.Assets = append([]LoomexAgentReleaseAsset(nil), src.Assets...)
+	if src.Mobile != nil {
+		cp.Mobile = cloneLoomexAgentRelease(src.Mobile)
+	}
+	return &cp
+}
+
 func classifyLoomexAgentReleaseAsset(name string) (platform string, format string) {
 	lower := strings.ToLower(strings.TrimSpace(name))
 	ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(lower)), ".")
 	format = ext
 
 	switch {
+	case ext == "apk" || ext == "aab" || strings.Contains(lower, "android"):
+		return "android", format
+	case ext == "ipa" || strings.Contains(lower, "-ios") || strings.Contains(lower, "_ios") || strings.HasPrefix(lower, "ios-"):
+		return "ios", format
 	case strings.Contains(lower, "macos") || strings.Contains(lower, "darwin") || ext == "dmg":
 		if strings.Contains(lower, "arm64") || strings.Contains(lower, "aarch64") || strings.Contains(lower, "apple-silicon") {
 			return "macos-arm64", format
@@ -84,6 +106,10 @@ func classifyLoomexAgentReleaseAsset(name string) (platform string, format strin
 }
 
 func parseLoomexAgentReleasePayload(raw []byte) (*LoomexAgentLatestRelease, error) {
+	return parseLoomexAgentReleasePayloadForRepo(raw, LoomexAgentReleaseRepo, "Loomex Agent")
+}
+
+func parseLoomexAgentReleasePayloadForRepo(raw []byte, repo string, defaultTitlePrefix string) (*LoomexAgentLatestRelease, error) {
 	var payload githubReleasePayload
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		return nil, err
@@ -93,18 +119,18 @@ func parseLoomexAgentReleasePayload(raw []byte) (*LoomexAgentLatestRelease, erro
 	htmlURL := strings.TrimSpace(payload.HTMLURL)
 	if htmlURL == "" {
 		if tag != "" {
-			htmlURL = fmt.Sprintf("https://github.com/%s/releases/tag/%s", LoomexAgentReleaseRepo, tag)
+			htmlURL = fmt.Sprintf("https://github.com/%s/releases/tag/%s", repo, tag)
 		} else {
-			htmlURL = loomexAgentReleasesPageURL
+			htmlURL = fmt.Sprintf("https://github.com/%s/releases/latest", repo)
 		}
 	}
 	name := strings.TrimSpace(payload.Name)
 	if name == "" && tag != "" {
-		name = "Loomex Agent " + tag
+		name = defaultTitlePrefix + " " + tag
 	}
 
 	out := &LoomexAgentLatestRelease{
-		Repo:        LoomexAgentReleaseRepo,
+		Repo:        repo,
 		TagName:     tag,
 		Version:     version,
 		Name:        name,
@@ -143,7 +169,13 @@ func parseLoomexAgentReleasePayload(raw []byte) (*LoomexAgentLatestRelease, erro
 	return out, nil
 }
 
-func fetchLoomexAgentReleaseFromURL(ctx context.Context, client *http.Client, targetURL string) (*LoomexAgentLatestRelease, error) {
+func fetchLoomexAgentReleaseFromURL(
+	ctx context.Context,
+	client *http.Client,
+	targetURL string,
+	repo string,
+	defaultTitlePrefix string,
+) (*LoomexAgentLatestRelease, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
 	if err != nil {
 		return nil, err
@@ -164,12 +196,10 @@ func fetchLoomexAgentReleaseFromURL(ctx context.Context, client *http.Client, ta
 	if err != nil {
 		return nil, err
 	}
-	return parseLoomexAgentReleasePayload(body)
+	return parseLoomexAgentReleasePayloadForRepo(body, repo, defaultTitlePrefix)
 }
 
-// GetLatestRelease fetches and caches the latest public Loomex Agent release manifest from GitHub.
-// Direct download URLs still point to GitHub Releases so users download directly from GitHub.
-func (s *LoomexAgentService) GetLatestRelease(ctx context.Context, forceRefresh bool) (*LoomexAgentLatestRelease, error) {
+func (s *LoomexAgentService) getLatestDesktopRelease(ctx context.Context, forceRefresh bool) (*LoomexAgentLatestRelease, error) {
 	if s != nil {
 		s.releaseCacheMu.RLock()
 		cached := s.cachedRelease
@@ -179,9 +209,7 @@ func (s *LoomexAgentService) GetLatestRelease(ctx context.Context, forceRefresh 
 		if cached != nil {
 			age := time.Since(cachedAt)
 			if (!forceRefresh && age < loomexAgentReleaseCacheTTL) || (forceRefresh && age < loomexAgentRefreshMinInterval) {
-				cp := *cached
-				cp.Assets = append([]LoomexAgentReleaseAsset(nil), cached.Assets...)
-				return &cp, nil
+				return cloneLoomexAgentRelease(cached), nil
 			}
 		}
 	}
@@ -191,9 +219,21 @@ func (s *LoomexAgentService) GetLatestRelease(ctx context.Context, forceRefresh 
 	client := &http.Client{Timeout: 10 * time.Second}
 
 	// Prefer static latest.json to avoid api.github.com unauthenticated 60 req/hr rate limits.
-	rel, err := fetchLoomexAgentReleaseFromURL(fetchCtx, client, loomexAgentLatestManifestURL)
+	rel, err := fetchLoomexAgentReleaseFromURL(
+		fetchCtx,
+		client,
+		loomexAgentLatestManifestURL,
+		LoomexAgentReleaseRepo,
+		"Loomex Agent",
+	)
 	if err != nil || rel == nil || len(rel.Assets) == 0 {
-		if fallback, fallbackErr := fetchLoomexAgentReleaseFromURL(fetchCtx, client, loomexAgentLatestGitHubAPIURL); fallbackErr == nil && fallback != nil {
+		if fallback, fallbackErr := fetchLoomexAgentReleaseFromURL(
+			fetchCtx,
+			client,
+			loomexAgentLatestGitHubAPIURL,
+			LoomexAgentReleaseRepo,
+			"Loomex Agent",
+		); fallbackErr == nil && fallback != nil {
 			rel = fallback
 			err = nil
 		}
@@ -205,9 +245,7 @@ func (s *LoomexAgentService) GetLatestRelease(ctx context.Context, forceRefresh 
 			stale := s.cachedRelease
 			s.releaseCacheMu.RUnlock()
 			if stale != nil {
-				cp := *stale
-				cp.Assets = append([]LoomexAgentReleaseAsset(nil), stale.Assets...)
-				return &cp, nil
+				return cloneLoomexAgentRelease(stale), nil
 			}
 		}
 		if err != nil {
@@ -218,12 +256,106 @@ func (s *LoomexAgentService) GetLatestRelease(ctx context.Context, forceRefresh 
 
 	if s != nil {
 		s.releaseCacheMu.Lock()
-		cp := *rel
-		cp.Assets = append([]LoomexAgentReleaseAsset(nil), rel.Assets...)
-		s.cachedRelease = &cp
+		s.cachedRelease = cloneLoomexAgentRelease(rel)
 		s.cachedReleaseAt = time.Now()
 		s.releaseCacheMu.Unlock()
 	}
 
 	return rel, nil
+}
+
+// GetLatestMobileRelease fetches and caches the latest public Loomex Agent Mobile release manifest (Android / iOS).
+func (s *LoomexAgentService) GetLatestMobileRelease(ctx context.Context, forceRefresh bool) (*LoomexAgentLatestRelease, error) {
+	if s != nil {
+		s.mobileReleaseCacheMu.RLock()
+		cached := s.cachedMobileRelease
+		cachedAt := s.cachedMobileReleaseAt
+		s.mobileReleaseCacheMu.RUnlock()
+
+		if cached != nil {
+			age := time.Since(cachedAt)
+			if (!forceRefresh && age < loomexAgentReleaseCacheTTL) || (forceRefresh && age < loomexAgentRefreshMinInterval) {
+				return cloneLoomexAgentRelease(cached), nil
+			}
+		}
+	}
+
+	fetchCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	client := &http.Client{Timeout: 8 * time.Second}
+
+	rel, err := fetchLoomexAgentReleaseFromURL(
+		fetchCtx,
+		client,
+		loomexAgentMobileLatestManifestURL,
+		LoomexAgentMobileReleaseRepo,
+		"Loomex Agent Mobile",
+	)
+	if err != nil || rel == nil || len(rel.Assets) == 0 {
+		if fallback, fallbackErr := fetchLoomexAgentReleaseFromURL(
+			fetchCtx,
+			client,
+			loomexAgentMobileLatestGitHubAPIURL,
+			LoomexAgentMobileReleaseRepo,
+			"Loomex Agent Mobile",
+		); fallbackErr == nil && fallback != nil {
+			rel = fallback
+			err = nil
+		}
+	}
+
+	if err != nil || rel == nil {
+		if s != nil {
+			s.mobileReleaseCacheMu.RLock()
+			stale := s.cachedMobileRelease
+			s.mobileReleaseCacheMu.RUnlock()
+			if stale != nil {
+				return cloneLoomexAgentRelease(stale), nil
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("failed to fetch latest loomex agent mobile release")
+	}
+
+	if s != nil {
+		s.mobileReleaseCacheMu.Lock()
+		s.cachedMobileRelease = cloneLoomexAgentRelease(rel)
+		s.cachedMobileReleaseAt = time.Now()
+		s.mobileReleaseCacheMu.Unlock()
+	}
+
+	return rel, nil
+}
+
+// GetLatestRelease fetches and caches the latest public Loomex Agent desktop & mobile release manifests from GitHub.
+// Direct download URLs still point to GitHub Releases so users download directly from GitHub.
+func (s *LoomexAgentService) GetLatestRelease(ctx context.Context, forceRefresh bool) (*LoomexAgentLatestRelease, error) {
+	var (
+		desktopRel *LoomexAgentLatestRelease
+		desktopErr error
+		mobileRel  *LoomexAgentLatestRelease
+		wg         sync.WaitGroup
+	)
+
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		desktopRel, desktopErr = s.getLatestDesktopRelease(ctx, forceRefresh)
+	}()
+	go func() {
+		defer wg.Done()
+		if m, err := s.GetLatestMobileRelease(ctx, forceRefresh); err == nil && m != nil {
+			mobileRel = m
+		}
+	}()
+	wg.Wait()
+
+	if desktopErr != nil || desktopRel == nil {
+		return nil, desktopErr
+	}
+	out := cloneLoomexAgentRelease(desktopRel)
+	out.Mobile = cloneLoomexAgentRelease(mobileRel)
+	return out, nil
 }

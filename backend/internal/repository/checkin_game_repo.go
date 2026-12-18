@@ -250,14 +250,22 @@ func (r *checkinRepository) CreateAndCreditGame(
 	if usedCard != nil {
 		critCardID = usedCard.ID
 		record.CritCardID = &usedCard.ID
-		if _, err := tx.ExecContext(
+		res, err := tx.ExecContext(
 			ctx,
 			`UPDATE checkin_crit_cards
 			 SET status = 'used', used_checkin_date = $1, used_at = NOW()
 			 WHERE id = $2 AND status = 'available'`,
 			checkinDate, usedCard.ID,
-		); err != nil {
+		)
+		if err != nil {
 			return nil, err
+		}
+		affected, err := res.RowsAffected()
+		if err != nil {
+			return nil, err
+		}
+		if affected != 1 {
+			return nil, service.ErrCheckinNoCritCardAvailable
 		}
 	}
 
@@ -334,10 +342,73 @@ func (r *checkinRepository) CreateAndCreditGame(
 	return record, nil
 }
 
+func (r *checkinRepository) CountUserMakeupCheckinsInRange(
+	ctx context.Context,
+	userID int64,
+	startDate, endDate string,
+) (int, error) {
+	if r == nil || r.db == nil {
+		return 0, nil
+	}
+	var count int
+	err := r.db.QueryRowContext(
+		ctx,
+		`SELECT COUNT(*)
+		 FROM checkin_records
+		 WHERE user_id = $1
+		   AND is_makeup = TRUE
+		   AND checkin_date >= $2
+		   AND checkin_date <= $3`,
+		userID, startDate, endDate,
+	).Scan(&count)
+	return count, err
+}
+
+func (r *checkinRepository) HasRecentStreakMilestone(
+	ctx context.Context,
+	userID int64,
+	startDate, endDate string,
+) (hasMakeupGrant bool, hasDoubleApplied bool, err error) {
+	if r == nil || r.db == nil || startDate == "" || endDate == "" || startDate > endDate {
+		return false, false, nil
+	}
+	// source_ref for streak_milestone is strictly formatted as "streak:<user_id>:<YYYY-MM-DD>".
+	if err = r.db.QueryRowContext(
+		ctx,
+		`SELECT EXISTS (
+			SELECT 1
+			FROM checkin_makeup_cards
+			WHERE user_id = $1
+			  AND source = 'streak_milestone'
+			  AND SPLIT_PART(source_ref, ':', 3) >= $2
+			  AND SPLIT_PART(source_ref, ':', 3) <= $3
+		)`,
+		userID, startDate, endDate,
+	).Scan(&hasMakeupGrant); err != nil {
+		return false, false, err
+	}
+	if err = r.db.QueryRowContext(
+		ctx,
+		`SELECT EXISTS (
+			SELECT 1
+			FROM checkin_records
+			WHERE user_id = $1
+			  AND streak_double_applied = TRUE
+			  AND checkin_date >= $2
+			  AND checkin_date <= $3
+		)`,
+		userID, startDate, endDate,
+	).Scan(&hasDoubleApplied); err != nil {
+		return false, false, err
+	}
+	return hasMakeupGrant, hasDoubleApplied, nil
+}
+
 func (r *checkinRepository) CreateMakeupCheckin(
 	ctx context.Context,
 	userID int64,
-	targetDate, userTZ string,
+	targetDate, userTZ, monthStart, monthEnd string,
+	monthlyLimit int,
 ) (*service.CheckinRecord, error) {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -350,6 +421,26 @@ func (r *checkinRepository) CreateMakeupCheckin(
 	}
 	if err := checkCheckinAllowed(ctx, tx, userID); err != nil {
 		return nil, err
+	}
+
+	// Enforce per-month makeup quota atomically under the user row lock.
+	if monthlyLimit > 0 && monthStart != "" && monthEnd != "" {
+		var monthlyUsed int
+		if err := tx.QueryRowContext(
+			ctx,
+			`SELECT COUNT(*)
+			 FROM checkin_records
+			 WHERE user_id = $1
+			   AND is_makeup = TRUE
+			   AND checkin_date >= $2
+			   AND checkin_date <= $3`,
+			userID, monthStart, monthEnd,
+		).Scan(&monthlyUsed); err != nil {
+			return nil, err
+		}
+		if monthlyUsed >= monthlyLimit {
+			return nil, service.ErrCheckinMakeupMonthlyLimitReached
+		}
 	}
 
 	var cardID int64
@@ -372,14 +463,22 @@ func (r *checkinRepository) CreateMakeupCheckin(
 		return nil, err
 	}
 
-	if _, err := tx.ExecContext(
+	res, err := tx.ExecContext(
 		ctx,
 		`UPDATE checkin_makeup_cards
 		 SET status = 'used', used_checkin_date = $1, used_at = NOW()
 		 WHERE id = $2 AND status = 'available'`,
 		targetDate, cardID,
-	); err != nil {
+	)
+	if err != nil {
 		return nil, err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return nil, err
+	}
+	if affected != 1 {
+		return nil, service.ErrCheckinNoMakeupCardAvailable
 	}
 
 	record := &service.CheckinRecord{
@@ -412,6 +511,9 @@ func (r *checkinRepository) CreateMakeupCheckin(
 	).Scan(&record.ID, &createdAt)
 	if err != nil {
 		if isCheckinUniqueViolation(err) {
+			if isMakeupCardUniqueViolation(err) {
+				return nil, service.ErrCheckinNoMakeupCardAvailable
+			}
 			return nil, service.ErrCheckinAlreadyOnDate
 		}
 		return nil, err

@@ -41,6 +41,7 @@ export interface LoomexAgentLatestRelease {
   published_at: string
   checksums_url?: string
   assets: LoomexAgentReleaseAsset[]
+  mobile?: LoomexAgentLatestRelease | null
 }
 
 export interface LoomexAgentOnlineDevice {

@@ -214,9 +214,8 @@ func (s *CheckinService) CheckinWithOptions(ctx context.Context, userID int64, u
 
 		if !hasChecked {
 			achievedStreak := streakBeforeToday + 1
-			cycleDay := streakCycleDay(achievedStreak, gs.StreakCycleDays)
-			isDoubleDay := gs.StreakDoubleRewardDay > 0 && cycleDay == gs.StreakDoubleRewardDay
-			grantStreakMakeupCard := gs.StreakMakeupRewardDay > 0 && cycleDay == gs.StreakMakeupRewardDay
+			isDoubleDay := streakState != nil && streakState.TodayIsDoubleDay
+			grantStreakMakeupCard := streakState != nil && streakState.TodayGrantsMakeupCard
 			consumeCritCard := opts.UseCritCard && !isDoubleDay
 
 			record, spin, err := wheelRepo.CreateAndCreditWheelBaseSpin(
@@ -228,7 +227,7 @@ func (s *CheckinService) CheckinWithOptions(ctx context.Context, userID int64, u
 				gs.MakeupCardTTLDays,
 				func(card *CheckinCritCard) (*CheckinRecord, *CheckinWheelSpin, error) {
 					slot, rewardAmount, mult, outcome, slotGrantsMakeup := s.executeWheelSpinReward(
-						settings, gs, wheelState.Task1Done, wheelState.Task2Done, isDoubleDay, card,
+						settings, gs, wheelState.Task1Done, wheelState.Task2Done, isDoubleDay, grantStreakMakeupCard, card,
 					)
 					spinObj := &CheckinWheelSpin{
 						SpinIndex:           1,
@@ -290,7 +289,7 @@ func (s *CheckinService) CheckinWithOptions(ctx context.Context, userID int64, u
 			gs.MakeupCardTTLDays,
 			func(spinIndex int, card *CheckinCritCard) (*CheckinWheelSpin, error) {
 				slot, rewardAmount, mult, _, slotGrantsMakeup := s.executeWheelSpinReward(
-					settings, gs, wheelState.Task1Done, wheelState.Task2Done, false, card,
+					settings, gs, wheelState.Task1Done, wheelState.Task2Done, false, false, card,
 				)
 				return &CheckinWheelSpin{
 					SpinIndex:           spinIndex,
@@ -335,9 +334,8 @@ func (s *CheckinService) CheckinWithOptions(ctx context.Context, userID int64, u
 			return nil, err
 		}
 		achievedStreak := streakBeforeToday + 1
-		cycleDay := streakCycleDay(achievedStreak, gs.StreakCycleDays)
-		isDoubleDay := gs.StreakDoubleRewardDay > 0 && cycleDay == gs.StreakDoubleRewardDay
-		grantMakeupCard := gs.StreakMakeupRewardDay > 0 && cycleDay == gs.StreakMakeupRewardDay
+		isDoubleDay := streakState != nil && streakState.TodayIsDoubleDay
+		grantMakeupCard := streakState != nil && streakState.TodayGrantsMakeupCard
 		// 连签满额翻倍日已自带 100% 必中 2×，不浪费用户的暴击卡
 		consumeCritCard := opts.UseCritCard && !isDoubleDay
 		slot := normalizeSelectedSlot(opts.SelectedSlot)

@@ -11,14 +11,16 @@ import (
 )
 
 type stubCheckinGameRepo struct {
-	activity          CheckinGameActivity
-	cards             []CheckinCritCard
-	makeupCards       []CheckinMakeupCard
-	dates             []string
-	checkedIn         bool
-	saved             *CheckinRecord
-	makeupGrantedCnt  int
-	makeupRecords     []*CheckinRecord
+	activity         CheckinGameActivity
+	cards            []CheckinCritCard
+	makeupCards      []CheckinMakeupCard
+	dates            []string
+	checkedIn        bool
+	saved            *CheckinRecord
+	makeupGrantedCnt int
+	makeupRecords    []*CheckinRecord
+	makeupGrantDates []string
+	doubleDates      []string
 }
 
 func (r *stubCheckinGameRepo) HasCheckedInOnDate(_ context.Context, _ int64, date string) (bool, error) {
@@ -77,6 +79,32 @@ func (r *stubCheckinGameRepo) ListAvailableMakeupCards(context.Context, int64) (
 func (r *stubCheckinGameRepo) ListUserCheckinDates(context.Context, int64) ([]string, error) {
 	return r.dates, nil
 }
+func (r *stubCheckinGameRepo) CountUserMakeupCheckinsInRange(_ context.Context, _ int64, startDate, endDate string) (int, error) {
+	count := 0
+	for _, rec := range r.makeupRecords {
+		if rec.CheckinDate >= startDate && rec.CheckinDate <= endDate {
+			count++
+		}
+	}
+	return count, nil
+}
+func (r *stubCheckinGameRepo) HasRecentStreakMilestone(_ context.Context, _ int64, startDate, endDate string) (bool, bool, error) {
+	hasMakeup := false
+	for _, d := range r.makeupGrantDates {
+		if d >= startDate && d <= endDate {
+			hasMakeup = true
+			break
+		}
+	}
+	hasDouble := false
+	for _, d := range r.doubleDates {
+		if d >= startDate && d <= endDate {
+			hasDouble = true
+			break
+		}
+	}
+	return hasMakeup, hasDouble, nil
+}
 func (r *stubCheckinGameRepo) CreateAndCreditGame(
 	_ context.Context,
 	_ int64,
@@ -104,6 +132,7 @@ func (r *stubCheckinGameRepo) CreateAndCreditGame(
 	}
 	if grantMakeupCard {
 		r.makeupGrantedCnt++
+		r.makeupGrantDates = append(r.makeupGrantDates, checkinDate)
 		r.makeupCards = append(r.makeupCards, CheckinMakeupCard{
 			ID:        int64(100 + r.makeupGrantedCnt),
 			UserID:    1,
@@ -112,12 +141,26 @@ func (r *stubCheckinGameRepo) CreateAndCreditGame(
 			ExpiresAt: time.Now().Add(30 * 24 * time.Hour),
 		})
 	}
+	if rec.StreakDoubleApplied {
+		r.doubleDates = append(r.doubleDates, checkinDate)
+	}
 	r.saved = rec
 	r.checkedIn = true
 	r.dates = append(r.dates, checkinDate)
 	return rec, nil
 }
-func (r *stubCheckinGameRepo) CreateMakeupCheckin(_ context.Context, userID int64, targetDate, userTZ string) (*CheckinRecord, error) {
+func (r *stubCheckinGameRepo) CreateMakeupCheckin(_ context.Context, userID int64, targetDate, userTZ, monthStart, monthEnd string, monthlyLimit int) (*CheckinRecord, error) {
+	if monthlyLimit > 0 && monthStart != "" && monthEnd != "" {
+		used := 0
+		for _, existing := range r.makeupRecords {
+			if existing.CheckinDate >= monthStart && existing.CheckinDate <= monthEnd {
+				used++
+			}
+		}
+		if used >= monthlyLimit {
+			return nil, ErrCheckinMakeupMonthlyLimitReached
+		}
+	}
 	if len(r.makeupCards) == 0 {
 		return nil, ErrCheckinNoMakeupCardAvailable
 	}
@@ -333,11 +376,121 @@ func TestCheckinStreakMilestonesAndMakeupCard(t *testing.T) {
 		require.InDelta(t, 0.0, mRec.RewardAmount, 1e-9)
 		require.Empty(t, repoM.makeupCards)
 
-		// Repeating makeup when cards empty fails
+		// Repeating makeup when cards empty fails (disable monthly limit so card depletion is tested)
 		if now.Day() > 2 {
+			settings.kv[SettingKeyCheckinMakeupMonthlyLimit] = "0"
 			validDate2 := time.Date(now.Year(), now.Month(), now.Day()-2, 0, 0, 0, 0, now.Location()).Format("2006-01-02")
 			_, err = svcM.MakeupCheckin(context.Background(), 1, validDate2, "Asia/Shanghai")
 			require.ErrorIs(t, err, ErrCheckinNoMakeupCardAvailable)
 		}
 	}
+}
+
+func TestCheckinMakeup_MonthlyLimitBlocksSecondUse(t *testing.T) {
+	now := timezoneutil.NowInUserLocation("Asia/Shanghai")
+	if now.Day() < 3 {
+		t.Skip("requires at least 2 earlier days in current month")
+	}
+	settings := &stubGameSettingRepo{kv: map[string]string{
+		SettingKeyCheckinEnabled:            "true",
+		SettingKeyCheckinGameEnabled:        "true",
+		SettingKeyCheckinMakeupMonthlyLimit: "1",
+	}}
+	repo := &stubCheckinGameRepo{
+		makeupCards: []CheckinMakeupCard{
+			{ID: 601, UserID: 1, Source: "streak_milestone", Status: "available", ExpiresAt: time.Now().Add(30 * 24 * time.Hour)},
+			{ID: 602, UserID: 1, Source: "wheel_prize", Status: "available", ExpiresAt: time.Now().Add(30 * 24 * time.Hour)},
+		},
+	}
+	svc := NewCheckinService(repo, settings, nil, nil)
+
+	d1 := time.Date(now.Year(), now.Month(), now.Day()-1, 0, 0, 0, 0, now.Location()).Format("2006-01-02")
+	d2 := time.Date(now.Year(), now.Month(), now.Day()-2, 0, 0, 0, 0, now.Location()).Format("2006-01-02")
+
+	// First makeup succeeds and consumes 1 card
+	_, err := svc.MakeupCheckin(context.Background(), 1, d1, "Asia/Shanghai")
+	require.NoError(t, err)
+	require.Len(t, repo.makeupCards, 1)
+
+	// Status reports monthly quota reached even though 1 card remains
+	st, err := svc.GetStatus(context.Background(), 1, "", "Asia/Shanghai")
+	require.NoError(t, err)
+	require.NotNil(t, st.Streak)
+	require.Equal(t, 1, st.Streak.AvailableMakeupCards)
+	require.Equal(t, 1, st.Streak.MonthlyMakeupUsed)
+	require.Equal(t, 1, st.Streak.MonthlyMakeupLimit)
+	require.False(t, st.Streak.CanMakeupThisMonth)
+
+	// Second makeup in the same month is rejected
+	_, err = svc.MakeupCheckin(context.Background(), 1, d2, "Asia/Shanghai")
+	require.ErrorIs(t, err, ErrCheckinMakeupMonthlyLimitReached)
+	require.Len(t, repo.makeupCards, 1)
+}
+
+func TestCheckinStreak_MakeupBridgeDoesNotRetriggerMilestoneWithinCooldown(t *testing.T) {
+	now := timezoneutil.NowInUserLocation("Asia/Shanghai")
+	makePrevDays := func(n int) []string {
+		out := make([]string, 0, n)
+		for i := 1; i <= n; i++ {
+			out = append(out, now.AddDate(0, 0, -i).Format("2006-01-02"))
+		}
+		return out
+	}
+	settings := &stubGameSettingRepo{kv: map[string]string{
+		SettingKeyCheckinEnabled:                "true",
+		SettingKeyCheckinMinReward:              "1.0",
+		SettingKeyCheckinMaxReward:              "1.0",
+		SettingKeyCheckinGameEnabled:            "true",
+		SettingKeyCheckinGameBaseWinRate:        "100",
+		SettingKeyCheckinStreakCycleDays:        "7",
+		SettingKeyCheckinStreakMakeupRewardDay:  "5",
+		SettingKeyCheckinStreakDoubleRewardDay:  "7",
+		SettingKeyCheckinStreakDoubleMultiplier: "2.0",
+	}}
+
+	// Scenario 1: User bridged a gap to reach streak 12 (cycleDay=5), but already received D5 makeup card yesterday.
+	repoD5 := &stubCheckinGameRepo{
+		dates:            makePrevDays(11),
+		makeupGrantDates: []string{now.AddDate(0, 0, -1).Format("2006-01-02")},
+	}
+	svcD5 := NewCheckinService(repoD5, settings, nil, nil)
+	svcD5.randSource = rand.New(rand.NewSource(11))
+	stD5, err := svcD5.GetStatus(context.Background(), 1, "", "Asia/Shanghai")
+	require.NoError(t, err)
+	require.Equal(t, 5, stD5.Streak.CycleDay)
+	require.False(t, stD5.Streak.TodayGrantsMakeupCard)
+
+	recD5, err := svcD5.CheckinWithOptions(context.Background(), 1, "Asia/Shanghai", CheckinClaimOptions{})
+	require.NoError(t, err)
+	require.False(t, recD5.MakeupCardGranted)
+	require.Equal(t, 0, repoD5.makeupGrantedCnt)
+
+	// Scenario 2: User bridged a gap to reach streak 14 (cycleDay=7), but already received D7 2x double yesterday.
+	repoD7 := &stubCheckinGameRepo{
+		dates:       makePrevDays(13),
+		doubleDates: []string{now.AddDate(0, 0, -1).Format("2006-01-02")},
+	}
+	svcD7 := NewCheckinService(repoD7, settings, nil, nil)
+	svcD7.randSource = rand.New(rand.NewSource(13))
+	stD7, err := svcD7.GetStatus(context.Background(), 1, "", "Asia/Shanghai")
+	require.NoError(t, err)
+	require.Equal(t, 7, stD7.Streak.CycleDay)
+	require.False(t, stD7.Streak.TodayIsDoubleDay)
+
+	recD7, err := svcD7.CheckinWithOptions(context.Background(), 1, "Asia/Shanghai", CheckinClaimOptions{})
+	require.NoError(t, err)
+	require.False(t, recD7.StreakDoubleApplied)
+	require.InDelta(t, 1.0, recD7.RewardAmount, 1e-6)
+
+	// Scenario 3: Normal 7-day cycle (previous D7 was exactly 7 days ago, outside 6-day cooldown) -> still triggers 2x!
+	repoNormal := &stubCheckinGameRepo{
+		dates:       makePrevDays(13),
+		doubleDates: []string{now.AddDate(0, 0, -7).Format("2006-01-02")},
+	}
+	svcNormal := NewCheckinService(repoNormal, settings, nil, nil)
+	svcNormal.randSource = rand.New(rand.NewSource(17))
+	recNormal, err := svcNormal.CheckinWithOptions(context.Background(), 1, "Asia/Shanghai", CheckinClaimOptions{})
+	require.NoError(t, err)
+	require.True(t, recNormal.StreakDoubleApplied)
+	require.InDelta(t, 2.0, recNormal.RewardAmount, 1e-6)
 }

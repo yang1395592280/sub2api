@@ -25,6 +25,7 @@ const (
 	SettingKeyCheckinStreakDoubleRewardDay  = "checkin_streak_double_reward_day"
 	SettingKeyCheckinStreakDoubleMultiplier = "checkin_streak_double_multiplier"
 	SettingKeyCheckinMakeupCardTTLDays      = "checkin_makeup_card_ttl_days"
+	SettingKeyCheckinMakeupMonthlyLimit     = "checkin_makeup_monthly_limit"
 
 	defaultCheckinGameEnabled            = true
 	defaultCheckinGameBaseWinRate        = 25.0
@@ -39,6 +40,7 @@ const (
 	defaultCheckinStreakDoubleRewardDay  = 7
 	defaultCheckinStreakDoubleMultiplier = 2.0
 	defaultCheckinMakeupCardTTLDays      = 30
+	defaultCheckinMakeupMonthlyLimit     = 1
 
 	CheckinGameModeClassic  = "classic"
 	CheckinGameModeCardFlip = "card_flip"
@@ -53,8 +55,9 @@ const (
 
 var (
 	ErrCheckinNoCritCardAvailable   = infraerrors.Conflict("CHECKIN_NO_CRIT_CARD", "no available crit card")
-	ErrCheckinNoMakeupCardAvailable = infraerrors.Conflict("CHECKIN_NO_MAKEUP_CARD", "没有可用的补签卡")
-	ErrCheckinInvalidMakeupDate     = infraerrors.BadRequest("CHECKIN_INVALID_MAKEUP_DATE", "补签日期格式无效")
+	ErrCheckinNoMakeupCardAvailable     = infraerrors.Conflict("CHECKIN_NO_MAKEUP_CARD", "没有可用的补签卡")
+	ErrCheckinMakeupMonthlyLimitReached = infraerrors.Conflict("CHECKIN_MAKEUP_MONTHLY_LIMIT", "本月补签次数已达上限")
+	ErrCheckinInvalidMakeupDate         = infraerrors.BadRequest("CHECKIN_INVALID_MAKEUP_DATE", "补签日期格式无效")
 	ErrCheckinMakeupDateOutOfRange  = infraerrors.BadRequest("CHECKIN_MAKEUP_DATE_OUT_OF_RANGE", "仅支持补签本月内今天之前的漏签日期")
 	ErrCheckinAlreadyOnDate         = infraerrors.Conflict("CHECKIN_ALREADY_ON_DATE", "该日期已有签到记录，无需补签")
 )
@@ -113,6 +116,9 @@ type CheckinStreakState struct {
 	TodayGrantsMakeupCard bool               `json:"today_grants_makeup_card"`
 	AvailableMakeupCards  int                `json:"available_makeup_cards"`
 	NextMakeupCard        *CheckinMakeupCard `json:"next_makeup_card,omitempty"`
+	MonthlyMakeupUsed     int                `json:"monthly_makeup_used"`
+	MonthlyMakeupLimit    int                `json:"monthly_makeup_limit"`
+	CanMakeupThisMonth    bool               `json:"can_makeup_this_month"`
 }
 
 type CheckinGameState struct {
@@ -152,6 +158,7 @@ type CheckinGameSettings struct {
 	StreakDoubleRewardDay  int     `json:"streak_double_reward_day"`
 	StreakDoubleMultiplier float64 `json:"streak_double_multiplier"`
 	MakeupCardTTLDays      int     `json:"makeup_card_ttl_days"`
+	MakeupMonthlyLimit     int     `json:"makeup_monthly_limit"`
 	WheelInviteDailyLimit  int     `json:"wheel_invite_daily_limit"`
 }
 
@@ -162,6 +169,8 @@ type CheckinGameRepository interface {
 	ListAvailableCritCards(ctx context.Context, userID int64) ([]CheckinCritCard, error)
 	ListAvailableMakeupCards(ctx context.Context, userID int64) ([]CheckinMakeupCard, error)
 	ListUserCheckinDates(ctx context.Context, userID int64) ([]string, error)
+	CountUserMakeupCheckinsInRange(ctx context.Context, userID int64, startDate, endDate string) (int, error)
+	HasRecentStreakMilestone(ctx context.Context, userID int64, startDate, endDate string) (hasMakeupGrant bool, hasDoubleApplied bool, err error)
 	CreateAndCreditGame(
 		ctx context.Context,
 		userID int64,
@@ -171,7 +180,7 @@ type CheckinGameRepository interface {
 		makeupCardTTLDays int,
 		buildRecord func(card *CheckinCritCard) (*CheckinRecord, error),
 	) (*CheckinRecord, error)
-	CreateMakeupCheckin(ctx context.Context, userID int64, targetDate, userTZ string) (*CheckinRecord, error)
+	CreateMakeupCheckin(ctx context.Context, userID int64, targetDate, userTZ, monthStart, monthEnd string, monthlyLimit int) (*CheckinRecord, error)
 }
 
 func (s *CheckinService) readIntSetting(ctx context.Context, key string, fallback, minVal, maxVal int) int {
@@ -205,6 +214,7 @@ func (s *CheckinService) loadGameSettings(ctx context.Context) CheckinGameSettin
 		StreakDoubleRewardDay:  doubleDay,
 		StreakDoubleMultiplier: s.readRangedFloatSetting(ctx, SettingKeyCheckinStreakDoubleMultiplier, defaultCheckinStreakDoubleMultiplier, 1.0, 5.0),
 		MakeupCardTTLDays:      s.readIntSetting(ctx, SettingKeyCheckinMakeupCardTTLDays, defaultCheckinMakeupCardTTLDays, 1, 180),
+		MakeupMonthlyLimit:     s.readIntSetting(ctx, SettingKeyCheckinMakeupMonthlyLimit, defaultCheckinMakeupMonthlyLimit, 0, 31),
 		WheelInviteDailyLimit:  s.readIntSetting(ctx, SettingKeyCheckinWheelInviteDailyLimit, defaultCheckinWheelInviteDailyLimit, 0, 20),
 	}
 }
@@ -286,8 +296,30 @@ func (s *CheckinService) buildStreakState(ctx context.Context, userID int64, now
 		nextStreakDay = currentStreak
 	}
 	cycleDay := streakCycleDay(nextStreakDay, gs.StreakCycleDays)
-	todayIsDouble := gs.StreakDoubleRewardDay > 0 && cycleDay == gs.StreakDoubleRewardDay
-	todayGrantsMakeup := gs.StreakMakeupRewardDay > 0 && cycleDay == gs.StreakMakeupRewardDay
+
+	// Prevent makeup-card streak bridging from re-triggering Day 5 makeup card or Day 7 2x double
+	// within the same cycle window (past cycleDays-1 calendar days strictly before today).
+	recentMakeupGrant := false
+	recentDoubleApplied := false
+	if gs.StreakCycleDays > 1 {
+		todayDate := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+		cooldownStart := todayDate.AddDate(0, 0, -(gs.StreakCycleDays - 1)).Format("2006-01-02")
+		cooldownEnd := todayDate.AddDate(0, 0, -1).Format("2006-01-02")
+		recentMakeupGrant, recentDoubleApplied, err = gameRepo.HasRecentStreakMilestone(ctx, userID, cooldownStart, cooldownEnd)
+		if err != nil {
+			return nil, 0, err
+		}
+	}
+
+	monthStart, monthEnd := resolveMonthDateRange(now.Format("2006-01"), "Asia/Shanghai")
+	monthlyMakeupUsed, err := gameRepo.CountUserMakeupCheckinsInRange(ctx, userID, monthStart, monthEnd)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	todayIsDouble := gs.StreakDoubleRewardDay > 0 && cycleDay == gs.StreakDoubleRewardDay && !recentDoubleApplied
+	todayGrantsMakeup := gs.StreakMakeupRewardDay > 0 && cycleDay == gs.StreakMakeupRewardDay && !recentMakeupGrant
+	canMakeupThisMonth := len(makeupCards) > 0 && (gs.MakeupMonthlyLimit <= 0 || monthlyMakeupUsed < gs.MakeupMonthlyLimit)
 
 	var nextMakeup *CheckinMakeupCard
 	if len(makeupCards) > 0 {
@@ -308,6 +340,9 @@ func (s *CheckinService) buildStreakState(ctx context.Context, userID int64, now
 		TodayGrantsMakeupCard: todayGrantsMakeup,
 		AvailableMakeupCards:  len(makeupCards),
 		NextMakeupCard:        nextMakeup,
+		MonthlyMakeupUsed:     monthlyMakeupUsed,
+		MonthlyMakeupLimit:    gs.MakeupMonthlyLimit,
+		CanMakeupThisMonth:    canMakeupThisMonth,
 	}, streakBeforeToday, nil
 }
 
@@ -550,7 +585,19 @@ func (s *CheckinService) MakeupCheckin(ctx context.Context, userID int64, target
 		return nil, ErrCheckinAlreadyOnDate
 	}
 
-	record, err := gameRepo.CreateMakeupCheckin(ctx, userID, trimmedDate, userTZ)
+	gs := s.loadGameSettings(ctx)
+	monthStart, monthEnd := resolveMonthDateRange(now.Format("2006-01"), "Asia/Shanghai")
+	if gs.MakeupMonthlyLimit > 0 {
+		used, err := gameRepo.CountUserMakeupCheckinsInRange(ctx, userID, monthStart, monthEnd)
+		if err != nil {
+			return nil, err
+		}
+		if used >= gs.MakeupMonthlyLimit {
+			return nil, ErrCheckinMakeupMonthlyLimitReached
+		}
+	}
+
+	record, err := gameRepo.CreateMakeupCheckin(ctx, userID, trimmedDate, userTZ, monthStart, monthEnd, gs.MakeupMonthlyLimit)
 	if err != nil {
 		return nil, err
 	}

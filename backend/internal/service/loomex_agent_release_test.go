@@ -46,3 +46,36 @@ func TestParseLoomexAgentReleasePayloadClassifiesAllPlatforms(t *testing.T) {
 	require.Equal(t, "linux-amd64", byName["Loomex-Agent-0.1.39-linux-amd64.deb"].Platform)
 	require.Equal(t, "deb", byName["Loomex-Agent-0.1.39-linux-amd64.deb"].Format)
 }
+
+func TestParseLoomexAgentMobileReleasePayloadClassifiesAndroidAndIOS(t *testing.T) {
+	raw := []byte(`{
+		"tag_name": "v1.0.0",
+		"name": "Loomex Agent Mobile v1.0.0",
+		"body": "- 支持 Android APK 与 iOS IPA（需自签）",
+		"html_url": "https://github.com/yang1395592280/loomex-agent-mobile-releases/releases/tag/v1.0.0",
+		"published_at": "2026-12-18T02:15:00Z",
+		"assets": [
+			{"name": "latest.json", "size": 1200, "browser_download_url": "https://github.com/yang1395592280/loomex-agent-mobile-releases/releases/download/v1.0.0/latest.json"},
+			{"name": "SHA256SUMS.txt", "size": 210, "browser_download_url": "https://github.com/yang1395592280/loomex-agent-mobile-releases/releases/download/v1.0.0/SHA256SUMS.txt"},
+			{"name": "Loomex-Agent-Mobile-1.0.0-android-universal.apk", "size": 50588454, "browser_download_url": "https://github.com/yang1395592280/loomex-agent-mobile-releases/releases/download/v1.0.0/Loomex-Agent-Mobile-1.0.0-android-universal.apk"},
+			{"name": "Loomex-Agent-Mobile-1.0.0-ios-arm64.ipa", "size": 15189820, "browser_download_url": "https://github.com/yang1395592280/loomex-agent-mobile-releases/releases/download/v1.0.0/Loomex-Agent-Mobile-1.0.0-ios-arm64.ipa"}
+		]
+	}`)
+
+	rel, err := parseLoomexAgentReleasePayloadForRepo(raw, LoomexAgentMobileReleaseRepo, "Loomex Agent Mobile")
+	require.NoError(t, err)
+	require.Equal(t, LoomexAgentMobileReleaseRepo, rel.Repo)
+	require.Equal(t, "v1.0.0", rel.TagName)
+	require.Equal(t, "1.0.0", rel.Version)
+	require.Equal(t, "https://github.com/yang1395592280/loomex-agent-mobile-releases/releases/download/v1.0.0/SHA256SUMS.txt", rel.ChecksumsURL)
+	require.Len(t, rel.Assets, 2)
+
+	byName := map[string]LoomexAgentReleaseAsset{}
+	for _, a := range rel.Assets {
+		byName[a.Name] = a
+	}
+	require.Equal(t, "android", byName["Loomex-Agent-Mobile-1.0.0-android-universal.apk"].Platform)
+	require.Equal(t, "apk", byName["Loomex-Agent-Mobile-1.0.0-android-universal.apk"].Format)
+	require.Equal(t, "ios", byName["Loomex-Agent-Mobile-1.0.0-ios-arm64.ipa"].Platform)
+	require.Equal(t, "ipa", byName["Loomex-Agent-Mobile-1.0.0-ios-arm64.ipa"].Format)
+}

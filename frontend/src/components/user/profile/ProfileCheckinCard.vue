@@ -98,6 +98,15 @@
             <span class="inline-flex items-center rounded-full border border-blue-200 bg-blue-50 px-2.5 py-0.5 text-xs font-semibold text-blue-700 dark:border-blue-700/50 dark:bg-blue-900/30 dark:text-blue-300">
               {{ t('wallet.makeupCardCount', { count: status.streak.available_makeup_cards }) }}
             </span>
+            <span
+              v-if="(status.streak.monthly_makeup_limit || 0) > 0"
+              class="inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold"
+              :class="(status.streak.monthly_makeup_used || 0) >= (status.streak.monthly_makeup_limit || 0)
+                ? 'border-gray-200 bg-gray-100 text-gray-500 dark:border-dark-600 dark:bg-dark-700 dark:text-gray-400'
+                : 'border-blue-200/80 bg-white/80 text-blue-700 dark:border-blue-800/40 dark:bg-dark-800 dark:text-blue-300'"
+            >
+              {{ t('wallet.makeupMonthlyQuota', { used: status.streak.monthly_makeup_used || 0, limit: status.streak.monthly_makeup_limit || 0 }) }}
+            </span>
           </div>
           <div class="flex flex-wrap items-center gap-2 text-[11px] text-gray-500 dark:text-gray-400">
             <span v-if="status.streak.makeup_reward_day > 0">{{ t('wallet.streakMakeupRule', { day: status.streak.makeup_reward_day }) }}</span>
@@ -463,7 +472,7 @@
               </div>
             </div>
             <button
-              v-else-if="day.canMakeup && (status?.streak?.available_makeup_cards || 0) > 0 && !status?.risk"
+              v-else-if="day.canMakeup && canMakeupThisMonth && !status?.risk"
               type="button"
               class="mt-1 inline-flex items-center gap-0.5 rounded-full bg-blue-600/15 px-1.5 py-0.5 text-[10px] font-semibold text-blue-700 hover:bg-blue-600/25 disabled:opacity-50 dark:text-blue-300"
               :disabled="makeupBusy"
@@ -549,6 +558,14 @@ const weekdays = computed(() => [
 const monthLabel = computed(() => parseMonth(currentMonth.value).toLocaleDateString(locale?.value === 'zh' ? 'zh-CN' : 'en-US', { year: 'numeric', month: 'long' }))
 const monthlyReward = computed(() => (status.value?.stats.records || []).reduce((sum, record) => sum + (record.reward_amount || 0), 0))
 const bonusButtonDisabled = computed(() => loading.value || submitting.value || bonusSubmitting.value || !status.value?.bonus_enabled || !status.value?.bonus_available || !!status.value?.risk)
+const canMakeupThisMonth = computed(() => {
+  const s = status.value?.streak
+  if (!s) return false
+  if (typeof s.can_makeup_this_month === 'boolean') return s.can_makeup_this_month
+  const limit = s.monthly_makeup_limit ?? 0
+  const used = s.monthly_makeup_used ?? 0
+  return (s.available_makeup_cards || 0) > 0 && (limit <= 0 || used < limit)
+})
 const effectiveGameWinRate = computed(() => {
   const g = status.value?.game
   if (!g?.enabled) return 100

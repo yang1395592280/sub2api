@@ -104,14 +104,22 @@ func (r *checkinRepository) lockAndConsumeCritCardTx(
 	if err != nil {
 		return nil, err
 	}
-	if _, err := tx.ExecContext(
+	res, err := tx.ExecContext(
 		ctx,
 		`UPDATE checkin_crit_cards
 		 SET status = 'used', used_checkin_date = $1, used_at = NOW()
 		 WHERE id = $2 AND status = 'available'`,
 		checkinDate, c.ID,
-	); err != nil {
+	)
+	if err != nil {
 		return nil, err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return nil, err
+	}
+	if affected != 1 {
+		return nil, service.ErrCheckinNoCritCardAvailable
 	}
 	return &c, nil
 }
@@ -241,13 +249,13 @@ func (r *checkinRepository) CreateAndCreditWheelBaseSpin(
 	}
 	spin.CreatedAt = spinCreatedAt
 
+	// 做法 A：基础签到若已触发连签 D5 赠补签卡，不再同日叠加转盘补签卡格，避免单次签到双发
 	if grantStreakMakeupCard {
 		sourceRef := fmt.Sprintf("streak:%d:%s", userID, checkinDate)
 		if err := grantMakeupCardTx(ctx, tx, userID, "streak_milestone", sourceRef, makeupCardTTLDays); err != nil {
 			return nil, nil, err
 		}
-	}
-	if spin.PrizeType == service.CheckinWheelPrizeMakeupCard {
+	} else if spin.PrizeType == service.CheckinWheelPrizeMakeupCard {
 		sourceRef := fmt.Sprintf("wheel:%d:%s:%d", userID, checkinDate, spin.SpinIndex)
 		if err := grantMakeupCardTx(ctx, tx, userID, "wheel_prize", sourceRef, makeupCardTTLDays); err != nil {
 			return nil, nil, err

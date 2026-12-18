@@ -168,6 +168,7 @@ func buildWheelSlots(
 	gs CheckinGameSettings,
 	task1Done, task2Done bool,
 	multiplier float64,
+	suppressMakeupSlot bool,
 ) []CheckinWheelSlot {
 	if multiplier < 1.0 {
 		multiplier = 1.0
@@ -262,6 +263,11 @@ func buildWheelSlots(
 		Weight:      critWeight,
 	}
 
+	makeupSlotWeight := 6
+	if suppressMakeupSlot {
+		// 连签 D5 基础签到已必赠 1 张补签卡，本次基础转盘屏蔽补签卡格权重，避免单次签到双发
+		makeupSlotWeight = 0
+	}
 	slot5 := CheckinWheelSlot{
 		Index:       5,
 		Label:       "补签卡",
@@ -272,7 +278,7 @@ func buildWheelSlots(
 		Tier:        "makeup",
 		Upgraded:    false,
 		UpgradeTier: 0,
-		Weight:      6,
+		Weight:      makeupSlotWeight,
 	}
 
 	slot6 := makeMoneySlot(6, 0.30, 0.64, lv2Upgraded, 2, 17, 17, "", "")
@@ -432,7 +438,8 @@ func (s *CheckinService) buildWheelState(
 		displayMult = streak.DoubleMultiplier
 	}
 
-	slots := buildWheelSlots(settings, gs, task1Done, task2Done, displayMult)
+	suppressMakeupSlot := remBase > 0 && streak != nil && streak.TodayGrantsMakeupCard
+	slots := buildWheelSlots(settings, gs, task1Done, task2Done, displayMult, suppressMakeupSlot)
 
 	return &CheckinWheelState{
 		Enabled:              true,
@@ -465,6 +472,7 @@ func (s *CheckinService) executeWheelSpinReward(
 	gs CheckinGameSettings,
 	task1Done, task2Done bool,
 	isDoubleDay bool,
+	suppressMakeupSlot bool,
 	card *CheckinCritCard,
 ) (slot CheckinWheelSlot, rewardAmount float64, mult float64, outcome string, grantSlotMakeup bool) {
 	mult = 1.0
@@ -474,7 +482,7 @@ func (s *CheckinService) executeWheelSpinReward(
 		mult = card.RewardMultiplier
 	}
 
-	slots := buildWheelSlots(settings, gs, task1Done, task2Done, mult)
+	slots := buildWheelSlots(settings, gs, task1Done, task2Done, mult, suppressMakeupSlot)
 	slot = s.rollWheelSlot(slots)
 
 	switch slot.PrizeType {

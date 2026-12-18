@@ -147,6 +147,9 @@ export interface CheckinStreakState {
   today_grants_makeup_card: boolean
   available_makeup_cards: number
   next_makeup_card?: CheckinMakeupCard | null
+  monthly_makeup_used?: number
+  monthly_makeup_limit?: number
+  can_makeup_this_month?: boolean
 }
 
 export interface CheckinRisk {
@@ -179,6 +182,7 @@ export interface CheckinSettings {
   streak_double_reward_day?: number
   streak_double_multiplier?: number
   makeup_card_ttl_days?: number
+  makeup_monthly_limit?: number
   wheel_invite_daily_limit?: number
 }
 

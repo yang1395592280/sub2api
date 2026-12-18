@@ -265,3 +265,47 @@ func TestCheckinWheel_InviteDailyLimitSyncedWithAgentInviteCap(t *testing.T) {
 	require.Equal(t, 3, st.Wheel.InviteSpinsEarned)
 	require.Equal(t, 4, st.Wheel.RemainingSpins)
 }
+
+func TestCheckinWheel_Day5SuppressesMakeupWheelSlot(t *testing.T) {
+	ctx := context.Background()
+	now := timezoneutil.NowInUserLocation("Asia/Shanghai")
+	prevDates := make([]string, 0, 4)
+	for i := 1; i <= 4; i++ {
+		prevDates = append(prevDates, now.AddDate(0, 0, -i).Format("2006-01-02"))
+	}
+	repo := &stubCheckinWheelRepo{
+		stubCheckinGameRepo: stubCheckinGameRepo{
+			dates: prevDates,
+		},
+		todayInvited: 1,
+	}
+	svc := newTestWheelCheckinService(repo, nil)
+
+	// Before base spin on Day 5, the makeup_card wheel slot weight must be 0 so it never double-grants with D5 milestone.
+	st, err := svc.GetStatus(ctx, 1, "", "Asia/Shanghai")
+	require.NoError(t, err)
+	require.True(t, st.Streak.TodayGrantsMakeupCard)
+	require.Equal(t, CheckinWheelPrizeMakeupCard, st.Wheel.Slots[5].PrizeType)
+	require.Equal(t, 0, st.Wheel.Slots[5].Weight)
+
+	// Verify 200 simulated rolls on Day 5 base spin never land on the makeup_card slot.
+	settings := svc.loadSettings(ctx)
+	gs := svc.loadGameSettings(ctx)
+	for i := 0; i < 200; i++ {
+		slot, _, _, _, grantSlotMakeup := svc.executeWheelSpinReward(settings, gs, false, false, false, true, nil)
+		require.NotEqual(t, CheckinWheelPrizeMakeupCard, slot.PrizeType)
+		require.False(t, grantSlotMakeup)
+	}
+
+	// Base spin completes and grants only the single D5 streak makeup card.
+	rec, err := svc.CheckinWithOptions(ctx, 1, "Asia/Shanghai", CheckinClaimOptions{})
+	require.NoError(t, err)
+	require.True(t, rec.MakeupCardGranted)
+	require.Equal(t, 1, repo.makeupGrantedCnt)
+	require.NotEqual(t, CheckinWheelPrizeMakeupCard, rec.Spin.PrizeType)
+
+	// After base spin is used, remaining invite spin restores makeup_card slot weight.
+	stAfter, err := svc.GetStatus(ctx, 1, "", "Asia/Shanghai")
+	require.NoError(t, err)
+	require.Greater(t, stAfter.Wheel.Slots[5].Weight, 0)
+}

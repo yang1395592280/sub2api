@@ -54,6 +54,8 @@ export default {
   streakMakeupRule: '连签第 {day} 天送 1 张补签卡',
   streakDoubleRule: '连签第 {day} 天 100% 随机翻倍 {mult}×',
   makeupCardCount: '补签卡 {count} 张',
+  makeupMonthlyQuota: '本月补签 {used}/{limit}',
+  makeupMonthlyLimitReached: '本月补签已达上限',
   makeupTag: '补',
   makeupAction: '补签',
   makeupConfirm: '确认消耗 1 张补签卡补签 {date}？（仅续连签天数，不额外发奖励）',
@@ -71,6 +73,7 @@ export default {
   streakDoubleRewardDay: '100%必中翻倍天数（0关闭）',
   streakDoubleMultiplier: '连签翻倍倍率（×）',
   makeupCardTTLDays: '补签卡有效期（天）',
+  makeupMonthlyLimit: '每月补签上限（次，0不限）',
   wheelInviteDailyLimit: '每日邀新送抽奖上限（次）',
   gameAdminHint: '开启游戏化签到后将启用「幸运升级大转盘」：任务一为今日通过 Loomex Agent 连接官方中转站完成有效对话（升级 2 格金奖），任务二为今日充值消费达标（再升 2 格金奖）；好友当日激活 Agent 即送 +1 次当天抽奖，实际生效上限取本值与 Loomex Agent 邀新每日上限的较小值。'
 }

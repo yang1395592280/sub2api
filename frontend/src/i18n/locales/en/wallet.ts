@@ -54,6 +54,8 @@ export default {
   streakMakeupRule: 'Day {day}: +1 makeup card',
   streakDoubleRule: 'Day {day}: 100% win & {mult}× reward',
   makeupCardCount: '{count} makeup cards',
+  makeupMonthlyQuota: 'Monthly patch {used}/{limit}',
+  makeupMonthlyLimitReached: 'Monthly patch limit reached',
   makeupTag: 'Fix',
   makeupAction: 'Patch',
   makeupConfirm: 'Use 1 makeup card to patch {date}? (Preserves streak only; no extra credit issued.)',
@@ -71,6 +73,7 @@ export default {
   streakDoubleRewardDay: '100% double reward day (0 to disable)',
   streakDoubleMultiplier: 'Streak double multiplier (×)',
   makeupCardTTLDays: 'Makeup card validity (days)',
+  makeupMonthlyLimit: 'Monthly makeup limit (0 unlimited)',
   wheelInviteDailyLimit: 'Daily invite bonus spins limit',
   gameAdminHint: 'When enabled, activates the Lucky Upgrade Prize Wheel: Task 1 (1 official Loomex Agent request today) upgrades 2 prize slots to gold, Task 2 (daily paid spend threshold) upgrades 2 more slots; each same-day Agent invite activation grants +1 extra spin up to the daily limit.'
 }

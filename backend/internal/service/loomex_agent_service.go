@@ -252,6 +252,10 @@ type LoomexAgentService struct {
 	cachedRelease   *LoomexAgentLatestRelease
 	cachedReleaseAt time.Time
 
+	mobileReleaseCacheMu  sync.RWMutex
+	cachedMobileRelease   *LoomexAgentLatestRelease
+	cachedMobileReleaseAt time.Time
+
 	// In-memory fallback used when redis == nil (unit tests or local non-redis dev).
 	memMu         sync.Mutex
 	memSessions   map[string]*loomexAgentSessionRecord

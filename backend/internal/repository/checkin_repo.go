@@ -623,6 +623,14 @@ func isCheckinUniqueViolation(err error) bool {
 	return false
 }
 
+func isMakeupCardUniqueViolation(err error) bool {
+	var pgErr *pq.Error
+	if errors.As(err, &pgErr) {
+		return pgErr.Code == "23505" && strings.Contains(pgErr.Constraint, "makeup_card_id")
+	}
+	return false
+}
+
 func adminCheckinOrderBy(sortBy, sortOrder string) string {
 	field := "c.created_at"
 	switch strings.ToLower(strings.TrimSpace(sortBy)) {
