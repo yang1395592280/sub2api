@@ -679,3 +679,126 @@ func (h *LoomexAgentHandler) GetLatestRelease(c *gin.Context) {
 	}
 	response.Success(c, rel)
 }
+
+func resolvePublicRequestOrigin(c *gin.Context) string {
+	scheme := "https"
+	if proto := strings.TrimSpace(c.GetHeader("X-Forwarded-Proto")); proto != "" {
+		first := strings.ToLower(strings.TrimSpace(strings.Split(proto, ",")[0]))
+		if first == "http" || first == "https" {
+			scheme = first
+		}
+	} else if c.Request.TLS == nil {
+		hostLower := strings.ToLower(strings.TrimSpace(c.Request.Host))
+		if strings.HasPrefix(hostLower, "localhost") || strings.HasPrefix(hostLower, "127.0.0.1") {
+			scheme = "http"
+		}
+	}
+	host := strings.TrimSpace(c.GetHeader("X-Forwarded-Host"))
+	if host != "" {
+		host = strings.TrimSpace(strings.Split(host, ",")[0])
+	}
+	if host == "" {
+		host = strings.TrimSpace(c.Request.Host)
+	}
+	return scheme + "://" + host
+}
+
+// GetMobileOTAManifest implements the Expo Updates Protocol v1 manifest endpoint for Loomex Agent Mobile.
+// GET /api/v1/agent/mobile/ota/manifest
+func (h *LoomexAgentHandler) GetMobileOTAManifest(c *gin.Context) {
+	protocolVersion := strings.TrimSpace(c.GetHeader("expo-protocol-version"))
+	if protocolVersion != "" && protocolVersion != "1" {
+		c.JSON(http.StatusNotAcceptable, gin.H{"error": "unsupported expo-protocol-version"})
+		return
+	}
+
+	platform := strings.TrimSpace(c.GetHeader("expo-platform"))
+	if platform == "" {
+		platform = strings.TrimSpace(c.Query("platform"))
+	}
+	runtimeVersion := strings.TrimSpace(c.GetHeader("expo-runtime-version"))
+	if runtimeVersion == "" {
+		runtimeVersion = strings.TrimSpace(c.Query("runtime-version"))
+	}
+	currentUpdateID := strings.TrimSpace(c.GetHeader("expo-current-update-id"))
+	forceRefresh := strings.TrimSpace(c.Query("refresh")) == "1" || strings.EqualFold(strings.TrimSpace(c.Query("refresh")), "true")
+
+	res, err := h.agentService.GetMobileOTAManifest(
+		c.Request.Context(),
+		platform,
+		runtimeVersion,
+		currentUpdateID,
+		resolvePublicRequestOrigin(c),
+		forceRefresh,
+	)
+	if err != nil {
+		if errors.Is(err, service.ErrMobileOTAInvalidInput) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusBadGateway, gin.H{"error": "failed to load mobile OTA manifest"})
+		return
+	}
+
+	c.Header("expo-protocol-version", "1")
+	c.Header("expo-sfv-version", "0")
+	c.Header("expo-manifest-filters", "")
+	c.Header("expo-server-defined-headers", "")
+	c.Header("Cache-Control", "private, max-age=0")
+
+	if res.NoUpdateAvailable || res.Manifest == nil {
+		c.Status(http.StatusNoContent)
+		return
+	}
+
+	accept := strings.ToLower(c.GetHeader("Accept"))
+	wantsMultipart := accept == "" || strings.Contains(accept, "multipart/mixed")
+	if wantsMultipart {
+		body, contentType, err := service.BuildExpoUpdatesMultipartManifest(res.ManifestJSON)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to encode multipart manifest"})
+			return
+		}
+		c.Data(http.StatusOK, contentType, body)
+		return
+	}
+
+	contentType := "application/json; charset=utf-8"
+	if strings.Contains(accept, "application/expo+json") {
+		contentType = "application/expo+json; charset=utf-8"
+	}
+	c.Data(http.StatusOK, contentType, res.ManifestJSON)
+}
+
+// GetMobileOTAAsset serves an immutable cached OTA asset file for expo-updates.
+// GET /api/v1/agent/mobile/ota/assets/:runtimeVersion/:updateID/:assetKey
+func (h *LoomexAgentHandler) GetMobileOTAAsset(c *gin.Context) {
+	asset, err := h.agentService.GetMobileOTAAsset(
+		c.Request.Context(),
+		c.Param("runtimeVersion"),
+		c.Param("updateID"),
+		c.Param("assetKey"),
+	)
+	if err != nil {
+		if errors.Is(err, service.ErrMobileOTAInvalidInput) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		if errors.Is(err, service.ErrMobileOTANotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "asset not found"})
+			return
+		}
+		c.JSON(http.StatusBadGateway, gin.H{"error": "failed to fetch mobile OTA asset"})
+		return
+	}
+
+	if asset.ETag != "" {
+		c.Header("ETag", asset.ETag)
+		if strings.TrimSpace(c.GetHeader("If-None-Match")) == asset.ETag {
+			c.Status(http.StatusNotModified)
+			return
+		}
+	}
+	c.Header("Cache-Control", "public, max-age=31536000, immutable")
+	c.Data(http.StatusOK, asset.ContentType, asset.Data)
+}

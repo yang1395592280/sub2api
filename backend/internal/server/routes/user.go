@@ -23,6 +23,9 @@ func RegisterUserRoutes(
 	if h.LoomexAgent != nil {
 		// Public endpoint returning cached latest Loomex Agent GitHub release & per-platform download URLs.
 		v1.GET("/agent/latest-release", h.LoomexAgent.GetLatestRelease)
+		// Public Expo Updates Protocol v1 endpoints for Loomex Agent Mobile self-hosted OTA hot updates.
+		v1.GET("/agent/mobile/ota/manifest", h.LoomexAgent.GetMobileOTAManifest)
+		v1.GET("/agent/mobile/ota/assets/:runtimeVersion/:updateID/:assetKey", h.LoomexAgent.GetMobileOTAAsset)
 
 		wsGroup := v1.Group("/agent")
 		wsGroup.Use(func(c *gin.Context) {

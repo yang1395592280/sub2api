@@ -267,6 +267,9 @@ type LoomexAgentService struct {
 
 	remoteOnce sync.Once
 	remoteHub  *loomexRemoteSyncState
+
+	mobileOTAOnce sync.Once
+	mobileOTA     *loomexMobileOTAState
 }
 
 func NewLoomexAgentService(repo LoomexAgentRepository, settingRepo SettingRepository, redisClient *redis.Client) *LoomexAgentService {
