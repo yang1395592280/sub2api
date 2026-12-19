@@ -2651,11 +2651,20 @@ func (s *BillingService) CalculateImageCost(model string, imageSize string, imag
 // groupConfig: 分组配置的每秒价格（可能为 nil，表示使用默认值）
 // rateMultiplier: 费率倍数
 func (s *BillingService) CalculateVideoCost(model string, resolution string, videoCount int, durationSeconds int, groupConfig *VideoPriceConfig, rateMultiplier float64) *CostBreakdown {
+	return s.calculateVideoCostWithNormalizer(model, resolution, videoCount, durationSeconds, groupConfig, rateMultiplier, NormalizeVideoBillingDurationSecondsOrDefault)
+}
+
+// CalculateGenericVideoCost 按通用视频平台时长范围（最长 120 秒）计算按秒视频费用。
+func (s *BillingService) CalculateGenericVideoCost(model string, resolution string, videoCount int, durationSeconds int, groupConfig *VideoPriceConfig, rateMultiplier float64) *CostBreakdown {
+	return s.calculateVideoCostWithNormalizer(model, resolution, videoCount, durationSeconds, groupConfig, rateMultiplier, NormalizeGenericVideoBillingDurationSeconds)
+}
+
+func (s *BillingService) calculateVideoCostWithNormalizer(model string, resolution string, videoCount int, durationSeconds int, groupConfig *VideoPriceConfig, rateMultiplier float64, normalizeDuration func(int) int) *CostBreakdown {
 	if videoCount <= 0 {
 		return &CostBreakdown{}
 	}
 	resolution = NormalizeVideoBillingResolutionOrDefault(resolution)
-	durationSeconds = NormalizeVideoBillingDurationSecondsOrDefault(durationSeconds)
+	durationSeconds = normalizeDuration(durationSeconds)
 
 	perSecondPrice := s.getVideoUnitPrice(model, resolution, groupConfig)
 	totalCost := perSecondPrice * float64(durationSeconds) * float64(videoCount)

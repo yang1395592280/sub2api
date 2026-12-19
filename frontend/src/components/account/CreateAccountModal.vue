@@ -290,6 +290,20 @@
             <PlatformIcon platform="ollama_cloud" size="sm" />
             Ollama
           </button>
+          <button
+            type="button"
+            data-testid="platform-button-video"
+            @click="selectVideoPlatform()"
+            :class="[
+              'flex flex-1 items-center justify-center gap-2 rounded-md px-3 py-2.5 text-sm font-medium transition-all',
+              form.platform === 'video'
+                ? 'bg-white text-emerald-600 shadow-sm dark:bg-dark-600 dark:text-emerald-400'
+                : 'text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-200'
+            ]"
+          >
+            <PlatformIcon platform="video" size="sm" />
+            Video
+          </button>
         </div>
       </div>
 
@@ -4666,6 +4680,7 @@ const withUpstreamRequestIdHeader = <T extends Record<string, unknown> | undefin
 const baseUrlHint = computed(() => {
   if (form.platform === 'openai') return t('admin.accounts.openai.baseUrlHint')
   if (form.platform === 'gemini') return t('admin.accounts.gemini.baseUrlHint')
+  if (form.platform === 'video') return '兼容 /v1/videos 协议的视频上游站点地址（例如 https://sub.zzshu.cc）'
   if (form.platform === 'grok') return ''
   return t('admin.accounts.baseUrlHint')
 })
@@ -4673,8 +4688,8 @@ const baseUrlHint = computed(() => {
 const apiKeyHint = computed(() => {
   if (form.platform === 'openai') return t('admin.accounts.openai.apiKeyHint')
   if (form.platform === 'gemini') return t('admin.accounts.gemini.apiKeyHint')
-  // Grok 与多协议供应商没有对应的说明文案；通用文案指 Claude Console Key。
-  if (form.platform === 'grok' || isMultiProtocolPlatform.value) return ''
+  // Grok、Video 与多协议供应商没有对应的说明文案；通用文案指 Claude Console Key。
+  if (form.platform === 'grok' || form.platform === 'video' || isMultiProtocolPlatform.value) return ''
   return t('admin.accounts.apiKeyHint')
 })
 
@@ -4692,6 +4707,8 @@ const apiKeyBaseUrlPlaceholder = computed(() => {
       return 'https://api.x.ai/v1'
     case 'typesafe':
       return 'https://api.typesafe.ai'
+    case 'video':
+      return 'https://sub.zzshu.cc'
     default:
       return 'https://api.anthropic.com'
   }
@@ -4713,6 +4730,7 @@ const apiKeyValuePlaceholder = computed(() => {
       return 'sk-...'
     case 'minimax':
     case 'opencode_go':
+    case 'video':
       return 'sk-...'
     case 'typesafe':
       return 'ts-...'
@@ -5008,6 +5026,14 @@ function selectOllamaCloudPlatform() {
   resetAdaptiveBaseUrls('ollama_cloud', ollamaAccountMode.value)
   modelRestrictionMode.value = 'whitelist'
   allowedModels.value = [...getModelsByPlatform('ollama_cloud')]
+}
+function selectVideoPlatform() {
+  form.platform = 'video'
+  form.type = 'apikey'
+  accountCategory.value = 'apikey'
+  apiKeyBaseUrl.value = ''
+  modelRestrictionMode.value = 'whitelist'
+  allowedModels.value = []
 }
 function selectGenericMultiProtocolPlatform(platform: string) {
   form.platform = platform
@@ -5666,7 +5692,9 @@ watch(
               ? 'https://api.x.ai/v1'
               : newPlatform === 'typesafe'
                 ? 'https://api.typesafe.ai'
-              : 'https://api.anthropic.com'
+                : newPlatform === 'video'
+                  ? ''
+                  : 'https://api.anthropic.com'
     }
     // Clear model-related settings
     allowedModels.value = []
@@ -6701,7 +6729,9 @@ const handleSubmit = async () => {
           ? 'https://api.x.ai/v1'
           : form.platform === 'typesafe'
             ? 'https://api.typesafe.ai'
-          : 'https://api.anthropic.com'
+            : form.platform === 'video'
+              ? ''
+              : 'https://api.anthropic.com'
 
   // Build credentials with optional model mapping
   const credentials: Record<string, unknown> = {

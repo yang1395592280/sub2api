@@ -40,7 +40,9 @@ const (
 	PlatformCline = "cline"
 	// PlatformOllamaCloud 是 Ollama Cloud 订阅制聚合上游（多协议 API Key 网关）。
 	PlatformOllamaCloud = "ollama_cloud"
-	PlatformComposite   = "composite"
+	// PlatformVideo 是通用异步视频生成上游（兼容 /v1/videos JSON 协议，如 Seedance / WAN 等）。
+	PlatformVideo     = "video"
+	PlatformComposite = "composite"
 )
 
 // Account mode constants 区分国产供应商的「按量付费（余额）」与「Coding Plan」两种接入方式。
