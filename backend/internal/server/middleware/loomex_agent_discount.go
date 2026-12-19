@@ -48,6 +48,13 @@ func LoomexAgentDiscountMiddleware(agentService *service.LoomexAgentService) gin
 				zap.String("client_ip", clientIP),
 				zap.String("user_agent", c.GetHeader("User-Agent")),
 			)
+			agentService.RecordSecurityEvent(service.LoomexAgentSecurityEvent{
+				EventType: "group_blocked",
+				Reason:    "group_claude_code_only",
+				UserID:    apiKey.User.ID,
+				IP:        clientIP,
+				UserAgent: c.GetHeader("User-Agent"),
+			})
 			c.Header(service.LoomexAgentHeaderDiscount, "none")
 			c.Next()
 			return
@@ -75,6 +82,13 @@ func LoomexAgentDiscountMiddleware(agentService *service.LoomexAgentService) gin
 				zap.String("user_agent", c.GetHeader("User-Agent")),
 				zap.String("originator", c.GetHeader("originator")),
 			)
+			agentService.RecordSecurityEvent(service.LoomexAgentSecurityEvent{
+				EventType: "external_client",
+				Reason:    reason,
+				UserID:    apiKey.User.ID,
+				IP:        clientIP,
+				UserAgent: c.GetHeader("User-Agent"),
+			})
 			c.Header(service.LoomexAgentHeaderDiscount, "none")
 			c.Next()
 			return
@@ -116,6 +130,13 @@ func LoomexAgentDiscountMiddleware(agentService *service.LoomexAgentService) gin
 				zap.String("client_ip", clientIP),
 				zap.String("user_agent", c.GetHeader("User-Agent")),
 			)
+			agentService.RecordSecurityEvent(service.LoomexAgentSecurityEvent{
+				EventType: "hmac_failed",
+				Reason:    "signature_or_session_invalid",
+				UserID:    apiKey.User.ID,
+				IP:        clientIP,
+				UserAgent: c.GetHeader("User-Agent"),
+			})
 			c.Header(service.LoomexAgentHeaderDiscount, "none")
 		}
 		c.Next()
