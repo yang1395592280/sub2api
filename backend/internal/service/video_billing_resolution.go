@@ -11,9 +11,11 @@ const (
 // xAI 视频生成按秒计费，duration 请求参数允许 1-15 秒；未指定时上游默认生成 8 秒。
 // 计费时长必须与上游实际消耗对齐，否则用户可通过拉长 duration 套利（提交时长由用户控制）。
 const (
-	VideoBillingMinDurationSeconds     = 1
-	VideoBillingMaxDurationSeconds     = 15
-	VideoBillingDefaultDurationSeconds = 8
+	VideoBillingMinDurationSeconds            = 1
+	VideoBillingMaxDurationSeconds            = 15
+	VideoBillingDefaultDurationSeconds        = 8
+	VideoBillingGenericMaxDurationSeconds     = 120
+	VideoBillingGenericDefaultDurationSeconds = 8
 )
 
 // NormalizeVideoBillingDurationSecondsOrDefault 归一化计费用视频时长：
@@ -27,6 +29,21 @@ func NormalizeVideoBillingDurationSecondsOrDefault(durationSeconds int) int {
 	}
 	if durationSeconds > VideoBillingMaxDurationSeconds {
 		return VideoBillingMaxDurationSeconds
+	}
+	return durationSeconds
+}
+
+// NormalizeGenericVideoBillingDurationSeconds 归一化通用视频平台（如 Seedance / WAN）的计费时长。
+// 相比 xAI 15 秒上限，放宽至 120 秒以覆盖 30 秒及以上长视频渠道，避免超 15 秒被截断少扣费。
+func NormalizeGenericVideoBillingDurationSeconds(durationSeconds int) int {
+	if durationSeconds <= 0 {
+		return VideoBillingGenericDefaultDurationSeconds
+	}
+	if durationSeconds < VideoBillingMinDurationSeconds {
+		return VideoBillingMinDurationSeconds
+	}
+	if durationSeconds > VideoBillingGenericMaxDurationSeconds {
+		return VideoBillingGenericMaxDurationSeconds
 	}
 	return durationSeconds
 }

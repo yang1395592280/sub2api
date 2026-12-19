@@ -318,10 +318,16 @@ type OpenAIForwardResult struct {
 	ImageOutputSizes   []string
 	ImageSizeSource    string
 	ImageSizeBreakdown map[string]int
-	VideoCount         int
-	VideoResolution    string
-	// VideoDurationSeconds 是提交时请求的生成时长（xAI 按输出秒数计费），已归一化到 1-15 秒。
+	VideoCount      int
+	VideoResolution string
+	// VideoDurationSeconds 是提交时请求的生成时长（xAI 按输出秒数计费，默认 1-15 秒；通用视频平台最长 120 秒）。
 	VideoDurationSeconds int
+	// GenericVideo 标记请求来自通用视频平台（PlatformVideo），计费时不按 xAI 15 秒上限截断。
+	GenericVideo bool
+	// GenericVideoTerminalFailed 标记通用视频状态查询观测到了上游明确终态失败（用于触发预扣自动退款）。
+	GenericVideoTerminalFailed bool
+	// GenericVideoObservedDurationSeconds 记录状态响应中上游显式回传的视频时长（0 表示未返回）。
+	GenericVideoObservedDurationSeconds int
 	// WebSearchCalls 是 Codex alpha/search 网页搜索调用次数（每次成功请求为 1）。
 	// 上游不返回 usage 字段，>0 时走按次计费（分组单价 × 次数 × 倍率）。
 	WebSearchCalls int

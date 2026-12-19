@@ -49,11 +49,11 @@ func (e GrokMediaEndpoint) RequiresRequestBody() bool {
 }
 
 func (e GrokMediaEndpoint) IsVideoLookupRequest() bool {
-	return e == GrokMediaEndpointVideoStatus || e == GrokMediaEndpointVideoContent || e == SeedanceEndpointStatus || e == SeedanceEndpointDelete
+	return e == GrokMediaEndpointVideoStatus || e == GrokMediaEndpointVideoContent || e == SeedanceEndpointStatus || e == SeedanceEndpointDelete || e == GenericVideoEndpointStatus || e == GenericVideoEndpointContent
 }
 
 func (e GrokMediaEndpoint) IsGenerationRequest() bool {
-	if e == SeedanceEndpointCreate {
+	if e == SeedanceEndpointCreate || e == GenericVideoEndpointCreate {
 		return true
 	}
 	switch e {
@@ -388,9 +388,15 @@ type GrokVideoPendingBilling struct {
 	Model                string `json:"model"`
 	BillingModel         string `json:"billing_model,omitempty"`
 	UpstreamModel        string `json:"upstream_model,omitempty"`
-	VideoResolution      string `json:"video_resolution,omitempty"`
-	VideoDurationSeconds int    `json:"video_duration_seconds,omitempty"`
-	OriginalModel        string `json:"original_model,omitempty"`
+	VideoResolution       string  `json:"video_resolution,omitempty"`
+	VideoDurationSeconds  int     `json:"video_duration_seconds,omitempty"`
+	GenericVideo          bool    `json:"generic_video,omitempty"`
+	PreDeducted           bool    `json:"pre_deducted,omitempty"`
+	PreDeductedActualCost float64 `json:"pre_deducted_actual_cost,omitempty"`
+	PreDeductedTotalCost  float64 `json:"pre_deducted_total_cost,omitempty"`
+	PreDeductedPerRequest bool    `json:"pre_deducted_per_request,omitempty"`
+	IsSubscription        bool    `json:"is_subscription,omitempty"`
+	OriginalModel         string  `json:"original_model,omitempty"`
 	// CreatedAt is when the gateway accepted the async create (RFC3339Nano UTC).
 	// duration_ms for deferred billing is measured from this instant until the
 	// first official done+video.url observation (status poll or content download),
@@ -471,7 +477,11 @@ func (s *OpenAIGatewayService) StoreGrokVideoPendingBilling(
 		pending.VideoResolution = NormalizeVideoBillingResolutionOrDefault(pending.VideoResolution)
 	}
 	if pending.VideoDurationSeconds > 0 {
-		pending.VideoDurationSeconds = NormalizeVideoBillingDurationSecondsOrDefault(pending.VideoDurationSeconds)
+		if pending.GenericVideo {
+			pending.VideoDurationSeconds = NormalizeGenericVideoBillingDurationSeconds(pending.VideoDurationSeconds)
+		} else {
+			pending.VideoDurationSeconds = NormalizeVideoBillingDurationSecondsOrDefault(pending.VideoDurationSeconds)
+		}
 	}
 	// Always stamp create-accept time when missing so deferred duration_ms is E2E.
 	if strings.TrimSpace(pending.CreatedAt) == "" {

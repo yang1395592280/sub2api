@@ -57,6 +57,9 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 	if endpoint.IsSeedance() {
 		platform = service.PlatformOpenAI
 		noAccountCode, noAccountMessage = "seedance_no_eligible_account", "No eligible Seedance accounts"
+	} else if endpoint.IsGenericVideo() {
+		platform = service.PlatformVideo
+		noAccountCode, noAccountMessage = "video_no_eligible_account", "No eligible video accounts"
 	}
 	streamStarted := false
 	defer h.recoverResponsesPanic(c, &streamStarted)
@@ -107,6 +110,12 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 	requestInfo := service.ParseGrokMediaRequest(contentType, body)
 	if endpoint == service.SeedanceEndpointCreate {
 		requestInfo, err = service.ParseSeedanceRequest(body)
+		if err != nil {
+			h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", err.Error())
+			return
+		}
+	} else if endpoint == service.GenericVideoEndpointCreate {
+		requestInfo, err = service.ParseGenericVideoRequest(body)
 		if err != nil {
 			h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 			return
@@ -175,6 +184,36 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 		}
 		h.errorResponse(c, status, code, message)
 		return
+	}
+
+	isSubscriptionBilling := subscription != nil && apiKey.Group != nil && apiKey.Group.IsSubscriptionType()
+	var genericVideoQuote *service.GenericVideoPriceQuote
+	if endpoint == service.GenericVideoEndpointCreate {
+		quote, quoteErr := h.gatewayService.QuoteGenericVideoCost(
+			c.Request.Context(),
+			apiKey,
+			subject.UserID,
+			isSubscriptionBilling,
+			requestModel,
+			requestInfo.Resolution,
+			requestInfo.DurationSeconds,
+		)
+		if quoteErr != nil {
+			reqLog.Warn("video_gateway.pricing_not_configured",
+				zap.String("model", requestModel),
+				zap.Error(quoteErr),
+			)
+			h.errorResponse(c, http.StatusForbidden, "permission_error", "Video model pricing is not configured; contact administrator")
+			return
+		}
+		genericVideoQuote = quote
+		if !isSubscriptionBilling && quote.ActualCost > 0 && h.billingCacheService != nil {
+			balance, balErr := h.billingCacheService.GetUserBalance(c.Request.Context(), subject.UserID)
+			if balErr == nil && balance < quote.ActualCost {
+				h.errorResponse(c, http.StatusTooManyRequests, "insufficient_balance", "Insufficient balance for video generation")
+				return
+			}
+		}
 	}
 
 	// 余额模式在途预留（与计费同口径估算；计费任务扣减余额缓存后才释放）。
@@ -342,7 +381,7 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 		)
 
 		account := selection.Account
-		if endpoint.IsGenerationRequest() && !endpoint.IsSeedance() {
+		if endpoint.IsGenerationRequest() && !endpoint.IsSeedance() && !endpoint.IsGenericVideo() {
 			eligible, eligibilityReason, eligibilityErr := h.ensureGrokMediaAccountEligibility(requestCtx, account)
 			if !eligible {
 				releaseAccount()
@@ -398,6 +437,9 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 			defer releaseAccount()
 			if endpoint.IsSeedance() {
 				return h.gatewayService.ForwardSeedance(requestCtx, c, account, endpoint, requestID, body)
+			}
+			if endpoint.IsGenericVideo() {
+				return h.gatewayService.ForwardGenericVideo(requestCtx, c, account, endpoint, requestID, body)
 			}
 			return h.gatewayService.ForwardGrokMedia(requestCtx, c, account, endpoint, requestID, body, contentType)
 		}()
@@ -512,9 +554,23 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 				UpstreamModel:        result.UpstreamModel,
 				VideoResolution:      result.VideoResolution,
 				VideoDurationSeconds: result.VideoDurationSeconds,
+				GenericVideo:         endpoint.IsGenericVideo(),
+				IsSubscription:       isSubscriptionBilling,
 				OriginalModel:        clientRequestedModel(c, requestModel),
 				// Wall-clock start for usage duration_ms: create accepted → first done discovery.
 				CreatedAt: videoCreateStartedAt,
+			}
+			if endpoint == service.GenericVideoEndpointCreate {
+				if genericVideoQuote != nil {
+					pending.VideoResolution = genericVideoQuote.Resolution
+					pending.VideoDurationSeconds = genericVideoQuote.DurationSeconds
+					pending.PreDeductedActualCost = genericVideoQuote.ActualCost
+					pending.PreDeductedTotalCost = genericVideoQuote.TotalCost
+					pending.PreDeductedPerRequest = genericVideoQuote.PerRequest
+				}
+				pending.PreDeducted = preDeductGenericVideoCreate(
+					c, h, reqLog, apiKey, subject, subscription, account, result, genericVideoQuote, requestModel, body,
+				)
 			}
 			if err := h.gatewayService.StoreGrokVideoPendingBilling(requestCtx, result.ResponseID, subject.UserID, apiKey.ID, pending); err != nil {
 				reqLog.Warn("grok_media.store_video_pending_billing_failed_retrying",
@@ -538,6 +594,13 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 		if endpoint == service.SeedanceEndpointStatus {
 			if billResult := prepareSeedanceCompletionBilling(requestCtx, h, apiKey, subject, requestID, result); billResult != nil {
 				recordGrokMediaUsage(c, h, reqLog, apiKey, subject, subscription, account, billResult, billResult.Model, body, requestID)
+			}
+		} else if endpoint == service.GenericVideoEndpointStatus || endpoint == service.GenericVideoEndpointContent {
+			taskID := strings.TrimSpace(requestID)
+			if endpoint == service.GenericVideoEndpointStatus && result.GenericVideoTerminalFailed {
+				handleGenericVideoFailureRefund(requestCtx, h, reqLog, apiKey, subject, taskID)
+			} else if billResult := prepareGenericVideoCompletionBilling(requestCtx, h, reqLog, apiKey, subject, taskID, result); billResult != nil {
+				recordGrokMediaUsage(c, h, reqLog, apiKey, subject, subscription, account, billResult, billResult.Model, body, billResult.ResponseID)
 			}
 		} else if endpoint == service.GrokMediaEndpointVideoStatus || endpoint == service.GrokMediaEndpointVideoContent {
 			taskID := strings.TrimSpace(requestID)
@@ -573,6 +636,9 @@ func grokMediaRequiredCapability(endpoint service.GrokMediaEndpoint) service.Ope
 	if endpoint.IsSeedance() {
 		return service.OpenAIEndpointCapabilitySeedance
 	}
+	if endpoint.IsGenericVideo() {
+		return ""
+	}
 	if endpoint.IsGenerationRequest() {
 		return service.OpenAIEndpointCapabilityGrokMediaGeneration
 	}
@@ -591,7 +657,7 @@ func grokMediaScheduleModel(account *service.Account, routingModel string, resul
 
 func isGrokVideoCreateEndpoint(endpoint service.GrokMediaEndpoint) bool {
 	switch endpoint {
-	case service.SeedanceEndpointCreate, service.GrokMediaEndpointVideosGenerations,
+	case service.SeedanceEndpointCreate, service.GenericVideoEndpointCreate, service.GrokMediaEndpointVideosGenerations,
 		service.GrokMediaEndpointVideosEdits,
 		service.GrokMediaEndpointVideosExtensions:
 		return true

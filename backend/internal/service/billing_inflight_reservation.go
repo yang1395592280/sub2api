@@ -700,12 +700,31 @@ func (d inflightEstimateDeps) estimateOne(ctx context.Context, apiKey *APIKey, m
 			cost = tokenCost()
 		}
 	case InflightEstimateVideo:
-		if perRequestMode {
-			cost = maxPerRequestPrice(resolved) * float64(units) * math.Max(textRate, imageRate)
-		}
-		if d.billing != nil {
-			if b := d.billing.CalculateVideoCost(model, req.VideoResolution, units, req.VideoDurationSeconds, videoPriceConfigFromAPIKey(apiKey), math.Max(textRate, imageRate)); b != nil && b.ActualCost > cost {
-				cost = b.ActualCost
+		isGenericVideo := apiKey != nil && apiKey.Group != nil && apiKey.Group.Platform == PlatformVideo
+		if isGenericVideo {
+			videoRate := resolveVideoRateMultiplier(apiKey, textRate)
+			if resolved != nil && resolved.Source == PricingSourceChannel {
+				switch resolved.Mode {
+				case BillingModePerRequest, BillingModeImage:
+					cost = maxPerRequestPrice(resolved) * float64(units) * videoRate
+				case BillingModeVideo:
+					dur := NormalizeGenericVideoBillingDurationSeconds(req.VideoDurationSeconds)
+					cost = maxPerRequestPrice(resolved) * float64(units*dur) * videoRate
+				}
+			}
+			if cost <= 0 && d.billing != nil && apiKeyHasConfiguredVideoPrice(apiKey, model, req.VideoResolution) {
+				if b := d.billing.CalculateGenericVideoCost(model, req.VideoResolution, units, req.VideoDurationSeconds, videoPriceConfigFromAPIKey(apiKey), videoRate); b != nil && b.ActualCost > cost {
+					cost = b.ActualCost
+				}
+			}
+		} else {
+			if perRequestMode {
+				cost = maxPerRequestPrice(resolved) * float64(units) * math.Max(textRate, imageRate)
+			}
+			if d.billing != nil {
+				if b := d.billing.CalculateVideoCost(model, req.VideoResolution, units, req.VideoDurationSeconds, videoPriceConfigFromAPIKey(apiKey), math.Max(textRate, imageRate)); b != nil && b.ActualCost > cost {
+					cost = b.ActualCost
+				}
 			}
 		}
 	case InflightEstimateAudio:

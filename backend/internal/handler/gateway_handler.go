@@ -1477,6 +1477,18 @@ func (h *GatewayHandler) Models(c *gin.Context) {
 		writeModelsList(c, platform, service.DefaultOllamaCloudModelIDs())
 		return
 	}
+	// video 分组未配置静态模型映射时实时从上游 /v1/models 拉取，失败则返回空列表，不回落 Claude 默认模型。
+	if platform == service.PlatformVideo {
+		var liveModels []string
+		if h.openAIGatewayService != nil {
+			liveModels, _ = h.openAIGatewayService.FetchGenericVideoModels(c.Request.Context(), groupID)
+		}
+		if liveModels == nil {
+			liveModels = []string{}
+		}
+		writeModelsList(c, platform, liveModels)
+		return
+	}
 
 	writeModelsListResponse(c, claude.DefaultModels)
 }
@@ -1768,14 +1780,15 @@ func defaultModelIDsForPlatform(platform string) []string {
 		return []string{"jev-latest"}
 	case service.PlatformOllamaCloud:
 		return service.DefaultOllamaCloudModelIDs()
+	case service.PlatformVideo:
+		return nil
 	case service.PlatformComposite:
 		ids := make([]string, 0)
 		seen := make(map[string]struct{})
 		for _, concretePlatform := range domain.CompositePrecedencePlatformIDs() {
-			// TypeSafe is deliberately skipped: jev-latest only works through
-			// /v1/systemone, so the static fallback never advertises it to LLM
-			// clients. compositeAvailableModels lists it when the group can serve it.
-			if concretePlatform == service.PlatformTypeSafe {
+			// TypeSafe and Video are deliberately skipped in static fallback:
+			// they only advertise models explicitly configured on group accounts.
+			if concretePlatform == service.PlatformTypeSafe || concretePlatform == service.PlatformVideo {
 				continue
 			}
 			for _, id := range defaultModelIDsForPlatform(concretePlatform) {

@@ -335,6 +335,10 @@ func (a *Account) IsGrok() bool {
 	return a.Platform == PlatformGrok
 }
 
+func (a *Account) IsVideo() bool {
+	return a != nil && a.Platform == PlatformVideo
+}
+
 func (a *Account) IsTypeSafe() bool {
 	return a != nil && a.Platform == PlatformTypeSafe
 }

@@ -1,0 +1,279 @@
+package handler
+
+import (
+	"context"
+	"mime"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
+	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/gin-gonic/gin"
+	"go.uber.org/zap"
+)
+
+// VideoGeneration handles standard JSON /v1/videos and /v1/videos/generations
+// requests for PlatformVideo groups.
+func (h *OpenAIGatewayHandler) VideoGeneration(c *gin.Context) {
+	if ct := strings.TrimSpace(c.GetHeader("Content-Type")); ct != "" {
+		mediaType, _, err := mime.ParseMediaType(ct)
+		if err != nil || mediaType != "application/json" {
+			h.errorResponse(c, http.StatusUnsupportedMediaType, "invalid_request_error", "Video endpoint requires application/json")
+			return
+		}
+	}
+	setActualUpstreamEndpoint(c, EndpointVideos)
+	h.handleGrokMedia(c, service.GenericVideoEndpointCreate, "")
+}
+
+// VideoStatus proxies GET /v1/videos/{id} to the task's bound PlatformVideo account.
+func (h *OpenAIGatewayHandler) VideoStatus(c *gin.Context) {
+	setActualUpstreamEndpoint(c, EndpointVideos)
+	h.handleGrokMedia(c, service.GenericVideoEndpointStatus, service.GenericVideoTaskKey(c.Param("request_id")))
+}
+
+// VideoContent streams GET /v1/videos/{id}/content from the task's bound PlatformVideo account.
+func (h *OpenAIGatewayHandler) VideoContent(c *gin.Context) {
+	setActualUpstreamEndpoint(c, EndpointVideos)
+	h.handleGrokMedia(c, service.GenericVideoEndpointContent, service.GenericVideoTaskKey(c.Param("request_id")))
+}
+
+// preDeductGenericVideoCreate synchronously bills a newly accepted PlatformVideo task
+// before the create handler releases its inflight reservation. This prevents both
+// submit-and-abandon free-riding and low-balance concurrent overdraft bursts.
+func preDeductGenericVideoCreate(
+	c *gin.Context,
+	h *OpenAIGatewayHandler,
+	reqLog *zap.Logger,
+	apiKey *service.APIKey,
+	subject middleware2.AuthSubject,
+	subscription *service.UserSubscription,
+	account *service.Account,
+	result *service.OpenAIForwardResult,
+	quote *service.GenericVideoPriceQuote,
+	requestModel string,
+	body []byte,
+) bool {
+	if h == nil || h.gatewayService == nil || apiKey == nil || account == nil || result == nil {
+		return false
+	}
+	taskKey := strings.TrimSpace(result.ResponseID)
+	if taskKey == "" {
+		return false
+	}
+	billingCtx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 15*time.Second)
+	defer cancel()
+
+	claimed, err := h.gatewayService.ClaimGrokVideoBilling(billingCtx, taskKey, subject.UserID, apiKey.ID)
+	if err != nil {
+		reqLog.Warn("video_gateway.pre_deduct_claim_failed", zap.String("request_id", taskKey), zap.Error(err))
+		return false
+	}
+	if !claimed {
+		return true
+	}
+
+	billResult := *result
+	billResult.RequestID = service.StableGrokVideoBillingRequestID(taskKey)
+	billResult.ResponseID = taskKey
+	billResult.Model = requestModel
+	billResult.BillingModel = firstNonEmptyString(result.BillingModel, requestModel)
+	billResult.VideoCount = 1
+	billResult.ImageCount = 0
+	billResult.GenericVideo = true
+	if quote != nil {
+		billResult.VideoResolution = quote.Resolution
+		billResult.VideoDurationSeconds = quote.DurationSeconds
+	} else {
+		billResult.VideoResolution = service.NormalizeVideoBillingResolutionOrDefault(billResult.VideoResolution)
+		billResult.VideoDurationSeconds = service.NormalizeGenericVideoBillingDurationSeconds(billResult.VideoDurationSeconds)
+	}
+
+	inboundEndpoint := GetInboundEndpoint(c)
+	upstreamEndpoint := GetUpstreamEndpoint(c, account.Platform)
+	quotaPlatform := service.QuotaPlatform(c.Request.Context(), apiKey)
+	channelUsageFields := service.ChannelUsageFields{
+		OriginalModel:      clientRequestedModel(c, requestModel),
+		ChannelMappedModel: requestModel,
+	}
+	payloadForHash := body
+	if len(payloadForHash) == 0 {
+		payloadForHash = []byte(taskKey)
+	}
+
+	if err := h.gatewayService.RecordUsage(billingCtx, &service.OpenAIRecordUsageInput{
+		Result:             &billResult,
+		APIKey:             apiKey,
+		User:               apiKey.User,
+		Account:            account,
+		Subscription:       subscription,
+		InboundEndpoint:    inboundEndpoint,
+		UpstreamEndpoint:   upstreamEndpoint,
+		UserAgent:          c.GetHeader("User-Agent"),
+		IPAddress:          ip.GetClientIP(c),
+		RequestPayloadHash: service.HashUsageRequestPayload(payloadForHash),
+		APIKeyService:      h.apiKeyService,
+		QuotaPlatform:      quotaPlatform,
+		SessionID:          service.ExtractClientSessionID(c),
+		ChannelUsageFields: channelUsageFields,
+	}); err != nil {
+		if releaseErr := h.gatewayService.ReleaseGrokVideoBilling(billingCtx, taskKey, subject.UserID, apiKey.ID); releaseErr != nil {
+			reqLog.Warn("video_gateway.pre_deduct_claim_release_failed", zap.String("request_id", taskKey), zap.Error(releaseErr))
+		}
+		logger.L().With(
+			zap.String("component", "handler.openai_gateway.video_gateway"),
+			zap.Int64("user_id", subject.UserID),
+			zap.Int64("api_key_id", apiKey.ID),
+			zap.String("task_id", taskKey),
+			zap.String("model", requestModel),
+		).Error("video_gateway.pre_deduct_record_usage_failed", zap.Error(err))
+		return false
+	}
+	return true
+}
+
+// handleGenericVideoFailureRefund returns the pre-deducted balance once when
+// status polling observes an explicit upstream terminal failure state.
+func handleGenericVideoFailureRefund(
+	ctx context.Context,
+	h *OpenAIGatewayHandler,
+	reqLog *zap.Logger,
+	apiKey *service.APIKey,
+	subject middleware2.AuthSubject,
+	taskKey string,
+) {
+	if h == nil || h.gatewayService == nil || apiKey == nil || strings.TrimSpace(taskKey) == "" {
+		return
+	}
+	refundCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer cancel()
+
+	pending, err := h.gatewayService.LoadGrokVideoPendingBilling(refundCtx, taskKey, subject.UserID, apiKey.ID)
+	if err != nil || pending == nil || !pending.PreDeducted || pending.IsSubscription || pending.PreDeductedActualCost <= 0 {
+		return
+	}
+	refundKey := "refund:" + taskKey
+	claimed, err := h.gatewayService.ClaimGrokVideoBilling(refundCtx, refundKey, subject.UserID, apiKey.ID)
+	if err != nil || !claimed {
+		return
+	}
+	if err := h.gatewayService.RefundGenericVideoPreDeduction(refundCtx, subject.UserID, pending.PreDeductedActualCost); err != nil {
+		_ = h.gatewayService.ReleaseGrokVideoBilling(refundCtx, refundKey, subject.UserID, apiKey.ID)
+		logger.L().With(
+			zap.String("component", "handler.openai_gateway.video_gateway"),
+			zap.Int64("user_id", subject.UserID),
+			zap.Int64("api_key_id", apiKey.ID),
+			zap.String("task_id", taskKey),
+			zap.Float64("refund_amount", pending.PreDeductedActualCost),
+		).Error("video_gateway.pre_deduct_refund_failed", zap.Error(err))
+		return
+	}
+	reqLog.Info("video_gateway.pre_deduct_refunded",
+		zap.String("task_id", taskKey),
+		zap.String("model", pending.Model),
+		zap.Float64("refund_amount", pending.PreDeductedActualCost),
+	)
+}
+
+// prepareGenericVideoCompletionBilling handles post-completion billing reconciliation:
+//   - If already pre-deducted on create: no duplicate charge; for per-second models whose
+//     upstream actual duration exceeded the pre-deducted duration, charge the exact delta once.
+//   - If not pre-deducted (legacy task or create billing fallback): claim and bill once.
+func prepareGenericVideoCompletionBilling(
+	ctx context.Context,
+	h *OpenAIGatewayHandler,
+	reqLog *zap.Logger,
+	apiKey *service.APIKey,
+	subject middleware2.AuthSubject,
+	taskKey string,
+	statusResult *service.OpenAIForwardResult,
+) *service.OpenAIForwardResult {
+	if h == nil || h.gatewayService == nil || apiKey == nil || statusResult == nil {
+		return nil
+	}
+	if statusResult.VideoCount <= 0 {
+		return nil
+	}
+	taskKey = strings.TrimSpace(firstNonEmptyString(taskKey, statusResult.ResponseID))
+	if taskKey == "" {
+		return nil
+	}
+	pending, loadErr := h.gatewayService.LoadGrokVideoPendingBilling(ctx, taskKey, subject.UserID, apiKey.ID)
+	if loadErr != nil {
+		reqLog.Warn("video_gateway.pending_billing_load_failed", zap.String("request_id", taskKey), zap.Error(loadErr))
+	}
+
+	if pending != nil && pending.PreDeducted {
+		// 固定按次模型提交时已扣足全额，或实际时长未超出预扣时长：不再重复扣费。
+		if pending.PreDeductedPerRequest || statusResult.GenericVideoObservedDurationSeconds <= pending.VideoDurationSeconds {
+			return nil
+		}
+		deltaSeconds := statusResult.GenericVideoObservedDurationSeconds - pending.VideoDurationSeconds
+		if deltaSeconds <= 0 {
+			return nil
+		}
+		deltaKey := "delta:" + taskKey
+		claimed, err := h.gatewayService.ClaimGrokVideoBilling(ctx, deltaKey, subject.UserID, apiKey.ID)
+		if err != nil || !claimed {
+			return nil
+		}
+		merged := *statusResult
+		merged.Model = firstNonEmptyString(pending.BillingModel, pending.Model, merged.Model)
+		merged.BillingModel = firstNonEmptyString(pending.BillingModel, pending.Model, merged.Model)
+		merged.UpstreamModel = firstNonEmptyString(pending.UpstreamModel, merged.UpstreamModel)
+		merged.VideoResolution = service.NormalizeVideoBillingResolutionOrDefault(firstNonEmptyString(merged.VideoResolution, pending.VideoResolution))
+		merged.VideoDurationSeconds = service.NormalizeGenericVideoBillingDurationSeconds(deltaSeconds)
+		merged.RequestID = service.StableGrokVideoBillingRequestID(deltaKey)
+		merged.ResponseID = deltaKey
+		merged.VideoCount = 1
+		merged.ImageCount = 0
+		merged.GenericVideo = true
+		return &merged
+	}
+
+	claimed, err := h.gatewayService.ClaimGrokVideoBilling(ctx, taskKey, subject.UserID, apiKey.ID)
+	if err != nil {
+		reqLog.Warn("video_gateway.billing_claim_failed", zap.String("request_id", taskKey), zap.Error(err))
+		return nil
+	}
+	if !claimed {
+		reqLog.Debug("video_gateway.billing_already_claimed", zap.String("request_id", taskKey))
+		return nil
+	}
+
+	merged := *statusResult
+	if pending != nil {
+		if strings.TrimSpace(merged.Model) == "" {
+			merged.Model = firstNonEmptyString(pending.BillingModel, pending.Model, pending.OriginalModel)
+		}
+		if strings.TrimSpace(merged.BillingModel) == "" {
+			merged.BillingModel = firstNonEmptyString(pending.BillingModel, pending.Model, merged.Model)
+		}
+		if strings.TrimSpace(merged.UpstreamModel) == "" {
+			merged.UpstreamModel = pending.UpstreamModel
+		}
+		if strings.TrimSpace(merged.VideoResolution) == "" {
+			merged.VideoResolution = pending.VideoResolution
+		}
+		if merged.VideoDurationSeconds <= 0 {
+			merged.VideoDurationSeconds = pending.VideoDurationSeconds
+		}
+		if e2e := service.GrokVideoE2EDuration(pending.CreatedAt, time.Now()); e2e > 0 {
+			merged.Duration = e2e
+		}
+	}
+	if strings.TrimSpace(merged.BillingModel) == "" {
+		merged.BillingModel = merged.Model
+	}
+	merged.RequestID = service.StableGrokVideoBillingRequestID(taskKey)
+	merged.ResponseID = taskKey
+	merged.VideoCount = 1
+	merged.ImageCount = 0
+	merged.GenericVideo = true
+	merged.VideoResolution = service.NormalizeVideoBillingResolutionOrDefault(merged.VideoResolution)
+	merged.VideoDurationSeconds = service.NormalizeGenericVideoBillingDurationSeconds(merged.VideoDurationSeconds)
+	return &merged
+}

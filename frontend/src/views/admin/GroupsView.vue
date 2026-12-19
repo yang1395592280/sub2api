@@ -1309,6 +1309,7 @@
             </div>
           </div>
           <div
+            v-if="createForm.platform === 'grok'"
             class="mt-4 border-t border-dashed border-gray-200 pt-4 dark:border-dark-700"
             data-testid="create-grok-video-model-prices"
           >
@@ -2981,6 +2982,7 @@
             </div>
           </div>
           <div
+            v-if="editForm.platform === 'grok'"
             class="mt-4 border-t border-dashed border-gray-200 pt-4 dark:border-dark-700"
             data-testid="edit-grok-video-model-prices"
           >
