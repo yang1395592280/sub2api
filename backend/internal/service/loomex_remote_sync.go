@@ -753,6 +753,16 @@ func (s *LoomexAgentService) DispatchRemoteCommand(ctx context.Context, userID i
 	default:
 		return nil, fmt.Errorf("%w: unsupported command type %q", ErrRemoteCommandInvalid, cmd.Type)
 	}
+	switch cmd.Type {
+	case "prompt":
+		s.RecordRemoteMetric("prompt_cmds")
+	case "resolve_ui":
+		s.RecordRemoteMetric("approval_cmds")
+	case "run_task":
+		s.RecordRemoteMetric("task_cmds")
+	default:
+		s.RecordRemoteMetric("other_cmds")
+	}
 
 	cmdID, _ := randomHexBytes(12)
 	cmd.ID = "cmd_" + cmdID
@@ -898,6 +908,7 @@ func (s *LoomexAgentService) StoreRemotePreviewAsset(
 		hub.memAssets[key] = entry
 		hub.mu.Unlock()
 	}
+	s.RecordRemoteMetric("preview_uploads")
 	return &entry, nil
 }
 
@@ -1085,6 +1096,14 @@ func (s *LoomexAgentService) DispatchRemoteSignal(ctx context.Context, userID in
 		hub.mu.Unlock()
 	}
 
+	switch sig.Level {
+	case "L1":
+		s.RecordRemoteMetric("signal_l1")
+	case "L2":
+		s.RecordRemoteMetric("signal_l2")
+	case "L3":
+		s.RecordRemoteMetric("signal_l3")
+	}
 	s.broadcastWSEvent(userID, "pc", sig.TargetDeviceID, map[string]any{
 		"type":   "remote_signal",
 		"signal": sig,

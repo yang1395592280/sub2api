@@ -47,17 +47,28 @@ func (h *LoomexAgentHandler) Service() *service.LoomexAgentService {
 
 // validateLoomexAgentControlHeaders ensures /api/v1/agent/session/register and /heartbeat
 // originate from the official Loomex Agent desktop app rather than third-party plugins (e.g. Magpie).
-func validateLoomexAgentControlHeaders(c *gin.Context, userID int64, endpoint string) bool {
+func (h *LoomexAgentHandler) validateControlHeaders(c *gin.Context, userID int64, endpoint string) bool {
 	clientApp := strings.ToLower(strings.TrimSpace(c.GetHeader("X-Client-App")))
+	clientIP := middleware.SecurityClientIP(c)
+	ua := c.GetHeader("User-Agent")
 	if clientApp != "loomex-agent" {
 		logger.FromContext(c.Request.Context()).Warn("loomex agent control endpoint rejected",
 			zap.String("endpoint", endpoint),
 			zap.String("reason", "missing_or_invalid_client_app_header"),
 			zap.Int64("user_id", userID),
 			zap.String("client_app", clientApp),
-			zap.String("client_ip", middleware.SecurityClientIP(c)),
-			zap.String("user_agent", c.GetHeader("User-Agent")),
+			zap.String("client_ip", clientIP),
+			zap.String("user_agent", ua),
 		)
+		if h != nil && h.agentService != nil {
+			h.agentService.RecordSecurityEvent(service.LoomexAgentSecurityEvent{
+				EventType: "invalid_header",
+				Reason:    endpoint + ":missing_or_invalid_client_app_header",
+				UserID:    userID,
+				IP:        clientIP,
+				UserAgent: ua,
+			})
+		}
 		return false
 	}
 	if blocked, reason := service.DetectExternalClientForLoomexDiscount(c.Request.Header, nil); blocked {
@@ -65,9 +76,18 @@ func validateLoomexAgentControlHeaders(c *gin.Context, userID int64, endpoint st
 			zap.String("endpoint", endpoint),
 			zap.String("reason", reason),
 			zap.Int64("user_id", userID),
-			zap.String("client_ip", middleware.SecurityClientIP(c)),
-			zap.String("user_agent", c.GetHeader("User-Agent")),
+			zap.String("client_ip", clientIP),
+			zap.String("user_agent", ua),
 		)
+		if h != nil && h.agentService != nil {
+			h.agentService.RecordSecurityEvent(service.LoomexAgentSecurityEvent{
+				EventType: "external_client",
+				Reason:    endpoint + ":" + reason,
+				UserID:    userID,
+				IP:        clientIP,
+				UserAgent: ua,
+			})
+		}
 		return false
 	}
 	return true
@@ -79,7 +99,7 @@ func (h *LoomexAgentHandler) RegisterSession(c *gin.Context) {
 		response.Unauthorized(c, "User not authenticated")
 		return
 	}
-	if !validateLoomexAgentControlHeaders(c, subject.UserID, "register") {
+	if !h.validateControlHeaders(c, subject.UserID, "register") {
 		response.Error(c, http.StatusForbidden, "Forbidden: official Loomex Agent client required")
 		return
 	}
@@ -106,7 +126,7 @@ func (h *LoomexAgentHandler) Heartbeat(c *gin.Context) {
 		response.Unauthorized(c, "User not authenticated")
 		return
 	}
-	if !validateLoomexAgentControlHeaders(c, subject.UserID, "heartbeat") {
+	if !h.validateControlHeaders(c, subject.UserID, "heartbeat") {
 		response.Error(c, http.StatusForbidden, "Forbidden: official Loomex Agent client required")
 		return
 	}
@@ -643,7 +663,7 @@ func (h *LoomexAgentHandler) ActivateInviteReward(c *gin.Context) {
 		response.Unauthorized(c, "User not authenticated")
 		return
 	}
-	if !validateLoomexAgentControlHeaders(c, subject.UserID, "invite_activate") {
+	if !h.validateControlHeaders(c, subject.UserID, "invite_activate") {
 		response.Error(c, http.StatusForbidden, "Forbidden: official Loomex Agent client required")
 		return
 	}
@@ -677,6 +697,12 @@ func (h *LoomexAgentHandler) GetLatestRelease(c *gin.Context) {
 		response.Error(c, http.StatusBadGateway, "获取客户端最新版本失败，请稍后重试或直接前往 GitHub 发布页下载")
 		return
 	}
+	h.agentService.RecordDistributionEvent(service.LoomexAgentDistributionEvent{
+		Kind:     "release_check",
+		Platform: strings.TrimSpace(c.Query("platform")),
+		Version:  rel.Version,
+		IP:       middleware.SecurityClientIP(c),
+	})
 	response.Success(c, rel)
 }
 
@@ -746,6 +772,18 @@ func (h *LoomexAgentHandler) GetMobileOTAManifest(c *gin.Context) {
 	c.Header("expo-server-defined-headers", "")
 	c.Header("Cache-Control", "private, max-age=0")
 
+	verLabel := ""
+	if res.Manifest != nil {
+		verLabel = res.Manifest.ID
+	}
+	h.agentService.RecordDistributionEvent(service.LoomexAgentDistributionEvent{
+		Kind:           "ota_manifest",
+		Platform:       platform,
+		Version:        verLabel,
+		RuntimeVersion: runtimeVersion,
+		IP:             middleware.SecurityClientIP(c),
+	})
+
 	if res.NoUpdateAvailable || res.Manifest == nil {
 		c.Status(http.StatusNoContent)
 		return
@@ -799,6 +837,13 @@ func (h *LoomexAgentHandler) GetMobileOTAAsset(c *gin.Context) {
 			return
 		}
 	}
+	h.agentService.RecordDistributionEvent(service.LoomexAgentDistributionEvent{
+		Kind:           "ota_asset",
+		Platform:       "mobile",
+		Version:        c.Param("updateID"),
+		RuntimeVersion: c.Param("runtimeVersion"),
+		IP:             middleware.SecurityClientIP(c),
+	})
 	c.Header("Cache-Control", "public, max-age=31536000, immutable")
 	c.Data(http.StatusOK, asset.ContentType, asset.Data)
 }

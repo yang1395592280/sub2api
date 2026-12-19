@@ -114,11 +114,14 @@ type LoomexAgentDailyTrendPoint struct {
 }
 
 type LoomexAgentModelStat struct {
-	Model       string  `json:"model"`
-	Requests    int64   `json:"requests"`
-	Users       int64   `json:"users"`
-	TotalTokens int64   `json:"total_tokens"`
-	ActualCost  float64 `json:"actual_cost"`
+	Model          string  `json:"model"`
+	Requests       int64   `json:"requests"`
+	Users          int64   `json:"users"`
+	TotalTokens    int64   `json:"total_tokens"`
+	ActualCost     float64 `json:"actual_cost"`
+	AvgTTFTMs      float64 `json:"avg_ttft_ms,omitempty"`
+	AvgDurationMs  float64 `json:"avg_duration_ms,omitempty"`
+	CacheHitPct    float64 `json:"cache_hit_pct,omitempty"`
 }
 
 type LoomexAgentTopUserStat struct {
@@ -132,10 +135,15 @@ type LoomexAgentTopUserStat struct {
 }
 
 type LoomexAgentUsageAnalytics struct {
-	Summary   LoomexAgentUsageSummary      `json:"summary"`
-	Daily     []LoomexAgentDailyTrendPoint `json:"daily"`
-	TopModels []LoomexAgentModelStat       `json:"top_models"`
-	TopUsers  []LoomexAgentTopUserStat     `json:"top_users"`
+	Summary         LoomexAgentUsageSummary        `json:"summary"`
+	Daily           []LoomexAgentDailyTrendPoint   `json:"daily"`
+	TopModels       []LoomexAgentModelStat         `json:"top_models"`
+	TopUsers        []LoomexAgentTopUserStat       `json:"top_users"`
+	WalletBreakdown LoomexAgentWalletCostBreakdown `json:"wallet_breakdown"`
+	SubsidyROI      LoomexAgentSubsidyROI          `json:"subsidy_roi"`
+	Efficiency      LoomexAgentEfficiencyMetrics   `json:"efficiency"`
+	DailyModels     []LoomexAgentDailyModelPoint   `json:"daily_models"`
+	DailyModelNames []string                       `json:"daily_model_names"`
 }
 
 type LoomexAgentRepository interface {
@@ -166,12 +174,13 @@ type LoomexAgentRegisterRequest struct {
 }
 
 type LoomexAgentRegisterResponse struct {
-	SessionToken       string  `json:"session_token"`
-	SigningSecret      string  `json:"signing_secret"`
-	ExpiresIn          int     `json:"expires_in"`
-	HeartbeatInterval  int     `json:"heartbeat_interval"`
-	DiscountEnabled    bool    `json:"discount_enabled"`
-	DiscountMultiplier float64 `json:"discount_multiplier"`
+	SessionToken       string                `json:"session_token"`
+	SigningSecret      string                `json:"signing_secret"`
+	ExpiresIn          int                   `json:"expires_in"`
+	HeartbeatInterval  int                   `json:"heartbeat_interval"`
+	DiscountEnabled    bool                  `json:"discount_enabled"`
+	DiscountMultiplier float64               `json:"discount_multiplier"`
+	OpsNotice          *LoomexAgentOpsNotice `json:"ops_notice,omitempty"`
 }
 
 type LoomexAgentHeartbeatRequest struct {
@@ -180,11 +189,12 @@ type LoomexAgentHeartbeatRequest struct {
 }
 
 type LoomexAgentHeartbeatResponse struct {
-	OK                 bool    `json:"ok"`
-	ExpiresIn          int     `json:"expires_in"`
-	HeartbeatInterval  int     `json:"heartbeat_interval"`
-	DiscountEnabled    bool    `json:"discount_enabled"`
-	DiscountMultiplier float64 `json:"discount_multiplier"`
+	OK                 bool                  `json:"ok"`
+	ExpiresIn          int                   `json:"expires_in"`
+	HeartbeatInterval  int                   `json:"heartbeat_interval"`
+	DiscountEnabled    bool                  `json:"discount_enabled"`
+	DiscountMultiplier float64               `json:"discount_multiplier"`
+	OpsNotice          *LoomexAgentOpsNotice `json:"ops_notice,omitempty"`
 }
 
 type LoomexAgentOnlineDevice struct {
@@ -197,6 +207,7 @@ type LoomexAgentOnlineDevice struct {
 	Arch            string    `json:"arch"`
 	AppVersion      string    `json:"app_version"`
 	IP              string    `json:"ip"`
+	WSConnected     bool      `json:"ws_connected,omitempty"`
 	LastSeenAt      time.Time `json:"last_seen_at"`
 }
 
@@ -270,10 +281,13 @@ type LoomexAgentService struct {
 
 	mobileOTAOnce sync.Once
 	mobileOTA     *loomexMobileOTAState
+
+	analyticsOnce  sync.Once
+	analyticsState *loomexAnalyticsRuntime
 }
 
 func NewLoomexAgentService(repo LoomexAgentRepository, settingRepo SettingRepository, redisClient *redis.Client) *LoomexAgentService {
-	return &LoomexAgentService{
+	svc := &LoomexAgentService{
 		repo:          repo,
 		settingRepo:   settingRepo,
 		redis:         redisClient,
@@ -284,6 +298,7 @@ func NewLoomexAgentService(repo LoomexAgentRepository, settingRepo SettingReposi
 		memRegTimes:   make(map[int64][]time.Time),
 		memSessionIPs: make(map[string]map[string]time.Time),
 	}
+	return svc
 }
 
 func WithLoomexAgentDiscount(ctx context.Context, multiplier float64) context.Context {
@@ -513,6 +528,14 @@ func (s *LoomexAgentService) RegisterSession(ctx context.Context, userID int64, 
 		return nil, ErrLoomexAgentSessionInvalid
 	}
 	if !s.allowSessionRegistration(ctx, userID) {
+		s.RecordSecurityEvent(LoomexAgentSecurityEvent{
+			EventType:  "rate_limited",
+			Reason:     "register_rate_limited",
+			UserID:     userID,
+			DeviceID:   strings.TrimSpace(req.DeviceID),
+			IP:         clientIP,
+			AppVersion: strings.TrimSpace(req.AppVersion),
+		})
 		return nil, ErrLoomexAgentRegisterRateLimited
 	}
 	deviceID := strings.TrimSpace(req.DeviceID)
@@ -611,6 +634,7 @@ func (s *LoomexAgentService) RegisterSession(ctx context.Context, userID int64, 
 		HeartbeatInterval:  loomexAgentHeartbeatIntervalSeconds,
 		DiscountEnabled:    effectiveDiscountEnabled,
 		DiscountMultiplier: settings.DiscountMultiplier,
+		OpsNotice:          s.BuildHeartbeatOpsNotice(ctx, appVersion),
 	}, nil
 }
 
@@ -650,6 +674,7 @@ func (s *LoomexAgentService) Heartbeat(ctx context.Context, userID int64, req Lo
 		HeartbeatInterval:  loomexAgentHeartbeatIntervalSeconds,
 		DiscountEnabled:    effectiveDiscountEnabled,
 		DiscountMultiplier: settings.DiscountMultiplier,
+		OpsNotice:          s.BuildHeartbeatOpsNotice(ctx, rec.AppVersion),
 	}, nil
 }
 
@@ -797,6 +822,14 @@ func (s *LoomexAgentService) verifySignature(ctx context.Context, expectedUserID
 	// Anti-sharing: revoke session if the same signing token is used across too many distinct IPs concurrently.
 	if clientIP := strings.TrimSpace(sig.ClientIP); clientIP != "" {
 		if !s.recordAndCheckSessionIP(ctx, rec, clientIP) {
+			s.RecordSecurityEvent(LoomexAgentSecurityEvent{
+				EventType:  "session_sharing",
+				Reason:     "session_multi_ip_revoked",
+				UserID:     rec.UserID,
+				DeviceID:   rec.DeviceID,
+				IP:         clientIP,
+				AppVersion: rec.AppVersion,
+			})
 			s.deleteSession(ctx, rec)
 			return nil, false
 		}
@@ -995,13 +1028,35 @@ func meetsLoomexAgentMinVersion(appVersion, minVersion string) bool {
 func (s *LoomexAgentService) GetUsageAnalytics(ctx context.Context, startTime, endTime time.Time, tzName string, days int) (*LoomexAgentUsageAnalytics, error) {
 	if s == nil || s.repo == nil {
 		return &LoomexAgentUsageAnalytics{
-			Summary:   LoomexAgentUsageSummary{Days: days, StartDate: startTime.Format("2006-01-02"), EndDate: endTime.Add(-24 * time.Hour).Format("2006-01-02")},
-			Daily:     []LoomexAgentDailyTrendPoint{},
-			TopModels: []LoomexAgentModelStat{},
-			TopUsers:  []LoomexAgentTopUserStat{},
+			Summary:         LoomexAgentUsageSummary{Days: days, StartDate: startTime.Format("2006-01-02"), EndDate: endTime.Add(-24 * time.Hour).Format("2006-01-02")},
+			Daily:           []LoomexAgentDailyTrendPoint{},
+			TopModels:       []LoomexAgentModelStat{},
+			TopUsers:        []LoomexAgentTopUserStat{},
+			DailyModels:     []LoomexAgentDailyModelPoint{},
+			DailyModelNames: []string{},
 		}, nil
 	}
-	return s.repo.GetUsageAnalytics(ctx, startTime, endTime, tzName, days)
+	cacheKey := fmt.Sprintf("usage:%s:%s:%s:%d", startTime.Format(time.RFC3339), endTime.Format(time.RFC3339), tzName, days)
+	if cached, ok := s.getCachedAnalytics(cacheKey, false); ok {
+		if out, ok2 := cached.(*LoomexAgentUsageAnalytics); ok2 {
+			return out, nil
+		}
+	}
+	out, err := s.repo.GetUsageAnalytics(ctx, startTime, endTime, tzName, days)
+	if err != nil {
+		return nil, err
+	}
+	if out.DailyModels == nil {
+		out.DailyModels = []LoomexAgentDailyModelPoint{}
+	}
+	if out.DailyModelNames == nil {
+		out.DailyModelNames = []string{}
+	}
+	if aRepo := s.analyticsRepo(); aRepo != nil {
+		_ = aRepo.EnrichUsageAnalytics(ctx, out, startTime, endTime, tzName)
+	}
+	s.setCachedAnalytics(cacheKey, out)
+	return out, nil
 }
 
 func (s *LoomexAgentService) GetOnlineStats(ctx context.Context) (*LoomexAgentOnlineStats, error) {
@@ -1097,6 +1152,14 @@ func (s *LoomexAgentService) storeSession(ctx context.Context, rec *loomexAgentS
 		// Enforce max concurrent active sessions per user.
 		tokens, err := s.redis.ZRange(ctx, userKey, 0, -1).Result()
 		if err == nil && len(tokens) > settings.MaxDevicesPerUser {
+			s.RecordSecurityEvent(LoomexAgentSecurityEvent{
+				EventType:  "device_limit",
+				Reason:     "max_concurrent_devices_evicted",
+				UserID:     rec.UserID,
+				DeviceID:   rec.DeviceID,
+				IP:         rec.IP,
+				AppVersion: rec.AppVersion,
+			})
 			excess := len(tokens) - settings.MaxDevicesPerUser
 			for i := 0; i < excess; i++ {
 				oldTok := tokens[i]
@@ -1263,6 +1326,7 @@ func (s *LoomexAgentService) recordAndCheckSessionIP(ctx context.Context, rec *l
 }
 
 func (s *LoomexAgentService) markOnline(ctx context.Context, rec *loomexAgentSessionRecord, settings LoomexAgentSettings) {
+	s.StartAnalyticsBackgroundWorkers()
 	onlineKey := fmt.Sprintf("%d:%s", rec.UserID, rec.DeviceID)
 	now := time.Unix(rec.LastHeartbeatAt, 0).UTC()
 	info := LoomexAgentOnlineDevice{
