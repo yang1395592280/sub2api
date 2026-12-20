@@ -350,6 +350,39 @@ func (u *ImageResultUploader) buildKey(taskID string, index int, contentType str
 	return u.prefix + taskID + "-" + strconv.Itoa(index) + extensionForContentType(contentType)
 }
 
+// SaveAsset uploads a single validated image asset (e.g. a video reference image)
+// to object storage under prefix/subPrefix/id.ext and returns its accessible HTTPS URL.
+func (u *ImageResultUploader) SaveAsset(ctx context.Context, subPrefix, id, contentType string, data []byte) (string, error) {
+	if u == nil || u.storage == nil {
+		return "", errors.New("image storage is not configured")
+	}
+	if len(data) == 0 {
+		return "", errors.New("image asset data is empty")
+	}
+	ct := strings.ToLower(strings.TrimSpace(strings.Split(contentType, ";")[0]))
+	if !strings.HasPrefix(ct, "image/") {
+		ct = detectImageContentType(data)
+	}
+	cleanSub := strings.Trim(strings.TrimSpace(subPrefix), "/")
+	cleanID := strings.Trim(strings.TrimSpace(id), "/")
+	if cleanID == "" {
+		cleanID = strconv.FormatInt(time.Now().UTC().UnixNano(), 10)
+	}
+	keyPrefix := strings.TrimRight(u.prefix, "/")
+	var key string
+	switch {
+	case keyPrefix != "" && cleanSub != "":
+		key = keyPrefix + "/" + cleanSub + "/" + cleanID + extensionForContentType(ct)
+	case keyPrefix != "":
+		key = keyPrefix + "/" + cleanID + extensionForContentType(ct)
+	case cleanSub != "":
+		key = cleanSub + "/" + cleanID + extensionForContentType(ct)
+	default:
+		key = cleanID + extensionForContentType(ct)
+	}
+	return u.storage.Save(ctx, key, ct, data)
+}
+
 func detectImageContentType(data []byte) string {
 	if ct := detectedImageContentType(data); ct != "" {
 		return ct

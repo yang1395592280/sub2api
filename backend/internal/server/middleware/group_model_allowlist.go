@@ -108,7 +108,7 @@ func isStagedFilesUploadRoute(c *gin.Context) bool {
 		return false
 	}
 	switch c.FullPath() {
-	case "/v1/files", "/files":
+	case "/v1/files", "/files", "/v1/videos/assets", "/videos/assets":
 		return true
 	}
 	return false

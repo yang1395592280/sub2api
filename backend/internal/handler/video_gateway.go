@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"io"
 	"mime"
 	"net/http"
 	"strings"
@@ -152,6 +153,72 @@ func (h *OpenAIGatewayHandler) VideoStatus(c *gin.Context) {
 func (h *OpenAIGatewayHandler) VideoContent(c *gin.Context) {
 	setActualUpstreamEndpoint(c, EndpointVideos)
 	h.handleGrokMedia(c, service.GenericVideoEndpointContent, service.GenericVideoTaskKey(c.Param("request_id")))
+}
+
+// UploadVideoAsset handles POST /v1/videos/assets (multipart/form-data) to stage
+// a local reference/first-frame image and return a public HTTPS URL suitable for
+// video providers (e.g. Seedance 2.0) that require HTTPS image links and to avoid
+// oversized JSON base64 bodies hitting reverse-proxy WAF limits.
+func (h *OpenAIGatewayHandler) UploadVideoAsset(c *gin.Context) {
+	if _, ok := middleware2.GetAPIKeyFromContext(c); !ok {
+		h.errorResponse(c, http.StatusUnauthorized, "authentication_error", "Invalid API key")
+		return
+	}
+	if _, ok := middleware2.GetAuthSubjectFromContext(c); !ok {
+		h.errorResponse(c, http.StatusUnauthorized, "authentication_error", "User context not found")
+		return
+	}
+	if h == nil || h.gatewayService == nil {
+		h.errorResponse(c, http.StatusServiceUnavailable, "api_error", "Video asset upload service unavailable")
+		return
+	}
+	if err := c.Request.ParseMultipartForm(service.MaxVideoReferenceImageBytes + (1 << 20)); err != nil {
+		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Expected multipart/form-data with an image file")
+		return
+	}
+	if c.Request.MultipartForm != nil {
+		defer func() { _ = c.Request.MultipartForm.RemoveAll() }()
+	}
+	fileHeader, err := c.FormFile("file")
+	if err != nil {
+		fileHeader, err = c.FormFile("image")
+	}
+	if err != nil || fileHeader == nil {
+		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Missing multipart field \"file\" (or \"image\")")
+		return
+	}
+	if fileHeader.Size > service.MaxVideoReferenceImageBytes {
+		h.errorResponse(c, http.StatusRequestEntityTooLarge, "invalid_request_error", "Reference image exceeds 16 MB limit")
+		return
+	}
+	f, err := fileHeader.Open()
+	if err != nil {
+		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Failed to read uploaded image file")
+		return
+	}
+	defer func() { _ = f.Close() }()
+
+	data, err := io.ReadAll(io.LimitReader(f, service.MaxVideoReferenceImageBytes+1))
+	if err != nil {
+		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Failed to read uploaded image bytes")
+		return
+	}
+	if len(data) > service.MaxVideoReferenceImageBytes {
+		h.errorResponse(c, http.StatusRequestEntityTooLarge, "invalid_request_error", "Reference image exceeds 16 MB limit")
+		return
+	}
+	declaredCT := strings.TrimSpace(fileHeader.Header.Get("Content-Type"))
+	publicURL, storageKind, contentType, err := h.gatewayService.StoreVideoReferenceImage(c.Request.Context(), c, data, declaredCT)
+	if err != nil {
+		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", err.Error())
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"url":          publicURL,
+		"content_type": contentType,
+		"bytes":        len(data),
+		"storage":      storageKind,
+	})
 }
 
 // preDeductGenericVideoCreate synchronously bills a newly accepted PlatformVideo task

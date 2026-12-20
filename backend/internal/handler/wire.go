@@ -159,11 +159,15 @@ func ProvideOpenAIGatewayHandler(
 	opsService *service.OpsService,
 	grokQuotaService *service.GrokQuotaService,
 	upstreamBalanceService *service.OpenAIUpstreamBalanceService,
+	imageStorageSettingService *service.ImageStorageSettingService,
 	cfg *config.Config,
 	coordinator *securityaudit.Coordinator,
 	compositeResolver *service.CompositeRouteResolver,
 ) *OpenAIGatewayHandler {
 	gatewayService.SetPluginManager(pluginManager)
+	if imageStorageSettingService != nil {
+		gatewayService.SetImageStorageResolver(imageStorageSettingService.Resolver())
+	}
 	h := NewOpenAIGatewayHandler(gatewayService, concurrencyService, billingCacheService, apiKeyService,
 		usageRecordWorkerPool, errorPassthroughService, contentModerationService, opsService, cfg)
 	h.compositeResolver = compositeResolver

@@ -3,11 +3,15 @@ package service
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"math"
+	"mime"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -18,6 +22,190 @@ import (
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
+
+const (
+	// MaxVideoReferenceImageBytes caps a single uploaded/offloaded video reference image.
+	MaxVideoReferenceImageBytes = 16 << 20 // 16 MiB
+	maxVideoOffloadImages       = 8
+)
+
+// SetImageStorageResolver injects the dynamic S3/R2 image storage resolver used
+// to offload video reference images to public HTTPS URLs.
+func (s *OpenAIGatewayService) SetImageStorageResolver(resolver ImageStorageResolver) {
+	if s != nil {
+		s.imageStorageResolver = resolver
+	}
+}
+
+// StoreVideoReferenceImage validates an image payload (PNG/JPEG/WebP/GIF, <= 16 MiB)
+// and stores it to obtain a public HTTPS URL suitable for video generation upstreams
+// (such as Seedance 2.0) that require HTTPS reference_images URLs rather than data URIs.
+//
+// Priority:
+//  1. Configured S3/R2 ImageStorage (returns storageKind = "image_storage").
+//  2. Built-in temporary /v1/images/files/:id file store with automatic TTL cleanup
+//     (returns storageKind = "local_files"), so uploads work out-of-the-box even
+//     before S3/R2 object storage is configured.
+func (s *OpenAIGatewayService) StoreVideoReferenceImage(
+	ctx context.Context,
+	c *gin.Context,
+	data []byte,
+	declaredContentType string,
+) (publicURL string, storageKind string, contentType string, err error) {
+	if len(data) == 0 {
+		return "", "", "", fmt.Errorf("image file is empty")
+	}
+	if len(data) > MaxVideoReferenceImageBytes {
+		return "", "", "", fmt.Errorf("image file exceeds %d MB limit", MaxVideoReferenceImageBytes/(1<<20))
+	}
+	detected := detectedImageContentType(data)
+	if detected == "" {
+		return "", "", "", fmt.Errorf("uploaded file is not a supported image (PNG/JPEG/WebP/GIF)")
+	}
+	contentType = detected
+	if decl := strings.ToLower(strings.TrimSpace(strings.Split(declaredContentType, ";")[0])); strings.HasPrefix(decl, "image/") {
+		// Prefer detected magic-byte type unless both are image/* and magic matched generic webp/png/jpeg.
+		if detected == "" {
+			contentType = decl
+		}
+	}
+
+	var rnd [12]byte
+	_, _ = rand.Read(rnd[:])
+	assetID := strconv.FormatInt(time.Now().UTC().Unix(), 10) + "-" + hex.EncodeToString(rnd[:])
+
+	if s != nil && s.imageStorageResolver != nil {
+		if uploader, ok := s.imageStorageResolver(); ok && uploader != nil {
+			if savedURL, saveErr := uploader.SaveAsset(ctx, "video-refs", assetID, contentType, data); saveErr == nil && strings.TrimSpace(savedURL) != "" {
+				return strings.TrimSpace(savedURL), "image_storage", contentType, nil
+			}
+		}
+	}
+
+	if s == nil {
+		return "", "", "", fmt.Errorf("video asset storage service unavailable")
+	}
+	fileID, storeErr := s.StoreImageFile(data, contentType)
+	if storeErr != nil {
+		return "", "", "", fmt.Errorf("store video reference image: %w", storeErr)
+	}
+	return buildPublicImageFileURL(c, fileID), "local_files", contentType, nil
+}
+
+func decodeVideoReferenceDataURL(raw string) ([]byte, string, bool, error) {
+	trimmed := strings.TrimSpace(raw)
+	if len(trimmed) < 5 || !strings.EqualFold(trimmed[:5], "data:") {
+		return nil, "", false, nil
+	}
+	header, payload, ok := strings.Cut(trimmed[5:], ",")
+	if !ok {
+		return nil, "", true, fmt.Errorf("invalid image data URI: missing comma")
+	}
+	parts := strings.Split(header, ";")
+	if len(parts) < 2 || !strings.EqualFold(strings.TrimSpace(parts[len(parts)-1]), "base64") {
+		return nil, "", true, fmt.Errorf("invalid image data URI: base64 encoding required")
+	}
+	mediaType, _, err := mime.ParseMediaType(strings.Join(parts[:len(parts)-1], ";"))
+	if err != nil {
+		return nil, "", true, fmt.Errorf("invalid image data URI media type: %w", err)
+	}
+	mediaType = strings.ToLower(strings.TrimSpace(mediaType))
+	if !strings.HasPrefix(mediaType, "image/") {
+		return nil, "", true, fmt.Errorf("data URI media type %q is not an image", mediaType)
+	}
+	dec := base64.NewDecoder(base64.StdEncoding, strings.NewReader(strings.TrimSpace(payload)))
+	data, err := io.ReadAll(io.LimitReader(dec, MaxVideoReferenceImageBytes+1))
+	if err != nil {
+		return nil, "", true, fmt.Errorf("decode image data URI: %w", err)
+	}
+	if len(data) > MaxVideoReferenceImageBytes {
+		return nil, "", true, fmt.Errorf("decoded reference image exceeds %d MB limit", MaxVideoReferenceImageBytes/(1<<20))
+	}
+	return data, mediaType, true, nil
+}
+
+// offloadGenericVideoDataURLs scans standard video image input fields
+// (first_frame, last_frame, image, images, reference_images) for base64 data URIs
+// and transparently replaces them with public HTTPS URLs via StoreVideoReferenceImage,
+// preserving the exact JSON field structure expected by upstream video providers.
+func (s *OpenAIGatewayService) offloadGenericVideoDataURLs(ctx context.Context, c *gin.Context, body []byte) ([]byte, error) {
+	if s == nil || len(body) == 0 || !bytes.Contains(body, []byte("data:image/")) {
+		return body, nil
+	}
+	updated := body
+	offloaded := 0
+
+	replaceAtPath := func(path string) error {
+		val := gjson.GetBytes(updated, path)
+		if !val.Exists() || val.Type != gjson.String {
+			return nil
+		}
+		raw := val.String()
+		data, mediaType, isDataURI, err := decodeVideoReferenceDataURL(raw)
+		if !isDataURI {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if offloaded >= maxVideoOffloadImages {
+			return fmt.Errorf("too many inline reference images (max %d)", maxVideoOffloadImages)
+		}
+		publicURL, _, _, storeErr := s.StoreVideoReferenceImage(ctx, c, data, mediaType)
+		if storeErr != nil {
+			return storeErr
+		}
+		nextBody, setErr := sjson.SetBytes(updated, path, publicURL)
+		if setErr != nil {
+			return setErr
+		}
+		updated = nextBody
+		offloaded++
+		return nil
+	}
+
+	processNode := func(basePath string) error {
+		node := gjson.GetBytes(updated, basePath)
+		if !node.Exists() {
+			return nil
+		}
+		switch {
+		case node.Type == gjson.String:
+			return replaceAtPath(basePath)
+		case node.IsObject():
+			for _, sub := range []string{"image_url", "url"} {
+				if err := replaceAtPath(basePath + "." + sub); err != nil {
+					return err
+				}
+			}
+		case node.IsArray():
+			count := len(node.Array())
+			for i := 0; i < count; i++ {
+				elemPath := basePath + "." + strconv.Itoa(i)
+				elem := gjson.GetBytes(updated, elemPath)
+				if elem.Type == gjson.String {
+					if err := replaceAtPath(elemPath); err != nil {
+						return err
+					}
+				} else if elem.IsObject() {
+					for _, sub := range []string{"image_url", "url"} {
+						if err := replaceAtPath(elemPath + "." + sub); err != nil {
+							return err
+						}
+					}
+				}
+			}
+		}
+		return nil
+	}
+
+	for _, field := range []string{"first_frame", "last_frame", "image", "images", "reference_images"} {
+		if err := processNode(field); err != nil {
+			return nil, err
+		}
+	}
+	return updated, nil
+}
 
 // ErrVideoPricingNotConfigured 表示通用视频模型既未配置渠道定价也未配置分组视频价。
 // 为防止回落默认低价造成倒贴，通用视频平台对未定价模型一律采用 Fail-Closed 拒单。
@@ -561,6 +749,10 @@ func (s *OpenAIGatewayService) ForwardGenericVideo(
 			if err != nil {
 				return nil, fmt.Errorf("rewrite video account mapped model: %w", err)
 			}
+		}
+		body, err = s.offloadGenericVideoDataURLs(ctx, c, body)
+		if err != nil {
+			return nil, &GrokMediaInputValidationError{Reason: err.Error()}
 		}
 		bodyReader = bytes.NewReader(body)
 	}
