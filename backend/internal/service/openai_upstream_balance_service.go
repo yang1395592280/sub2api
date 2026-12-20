@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"strings"
@@ -219,20 +220,55 @@ func openAIUpstreamBalanceChannelPrice(snapshot OpenAIUpstreamBalanceSnapshot) *
 	return nil
 }
 
+// AccountSupportsUpstreamBalance reports whether an account can query upstream
+// balance via the unified sub2api/new-api probe.
+func AccountSupportsUpstreamBalance(account *Account) bool {
+	return accountSupportsUpstreamBalance(account)
+}
+
 func accountSupportsUpstreamBalance(account *Account) bool {
 	return account != nil &&
 		account.Type == AccountTypeAPIKey &&
-		(account.Platform == PlatformOpenAI || account.Platform == PlatformAnthropic || account.Platform == PlatformGemini || account.Platform == PlatformKimi || account.Platform == PlatformDeepseek || account.Platform == PlatformZhipu || account.Platform == PlatformGrok)
+		(account.Platform == PlatformOpenAI || account.Platform == PlatformAnthropic || account.Platform == PlatformGemini || account.Platform == PlatformKimi || account.Platform == PlatformDeepseek || account.Platform == PlatformZhipu || account.Platform == PlatformGrok || account.Platform == PlatformVideo)
 }
 
 func getUpstreamBalanceBaseURL(account *Account) string {
 	if account == nil {
 		return ""
 	}
+	if account.Platform == PlatformVideo {
+		return strings.TrimSpace(account.GetCredential("base_url"))
+	}
 	if account.Platform == PlatformOpenAI || account.IsCNProvider() {
 		return account.GetOpenAIBaseURL()
 	}
 	return account.GetBaseURL()
+}
+
+// ParseAccountUpstreamBalanceUSD extracts the normalized upstream remaining balance
+// (in USD) and last-updated timestamp from account.Extra.
+// When upstream reported raw new-api quota units, it converts quota -> USD using newAPIQuotaPerUSD.
+func ParseAccountUpstreamBalanceUSD(account *Account) (remainingUSD float64, updatedAt time.Time, status string, ok bool) {
+	if account == nil || len(account.Extra) == 0 {
+		return 0, time.Time{}, "", false
+	}
+	status = strings.ToLower(strings.TrimSpace(account.GetExtraString("upstream_balance_status")))
+	if rawUpdated := strings.TrimSpace(account.GetExtraString("upstream_balance_updated_at")); rawUpdated != "" {
+		if parsed, err := time.Parse(time.RFC3339Nano, rawUpdated); err == nil {
+			updatedAt = parsed
+		} else if parsed, err := time.Parse(time.RFC3339, rawUpdated); err == nil {
+			updatedAt = parsed
+		}
+	}
+	remaining, found := getFloat64(account.Extra, "upstream_balance_remaining")
+	if !found || math.IsNaN(remaining) || math.IsInf(remaining, 0) {
+		return 0, updatedAt, status, false
+	}
+	unit := strings.TrimSpace(account.GetExtraString("upstream_balance_unit"))
+	if strings.EqualFold(unit, "quota") {
+		remaining /= newAPIQuotaPerUSD
+	}
+	return remaining, updatedAt, status, true
 }
 
 func buildOpenAIUpstreamBalanceUpdates(snapshot OpenAIUpstreamBalanceSnapshot) map[string]any {

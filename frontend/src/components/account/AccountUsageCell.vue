@@ -982,7 +982,7 @@ const hasOpenAIUsageFallback = computed(() => {
 const supportsUpstreamBalance = computed(() => {
   if (props.account.type !== 'apikey') return false
   if (props.account.platform === 'openai' || props.account.platform === 'anthropic' || props.account.platform === 'gemini') return true
-  return props.account.platform === 'kimi' || props.account.platform === 'deepseek' || props.account.platform === 'zhipu' || props.account.platform === 'grok'
+  return props.account.platform === 'kimi' || props.account.platform === 'deepseek' || props.account.platform === 'zhipu' || props.account.platform === 'grok' || props.account.platform === 'video'
 })
 
 const codexTurnTickets = computed(() => props.account.codex_turn_tickets ?? [])

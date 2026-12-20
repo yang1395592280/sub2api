@@ -439,7 +439,7 @@ func ValidateGroupUpstreamPriceGroupingConfig(group *Group) error {
 // can expose a channel price through the upstream usage/billing endpoints.
 func supportsUpstreamPriceGroupingPlatform(platform string) bool {
 	switch platform {
-	case PlatformOpenAI, PlatformGemini, PlatformKimi, PlatformDeepseek, PlatformZhipu, PlatformGrok:
+	case PlatformOpenAI, PlatformGemini, PlatformKimi, PlatformDeepseek, PlatformZhipu, PlatformGrok, PlatformVideo:
 		return true
 	default:
 		return false

@@ -1161,3 +1161,79 @@ func TestBuildOpenAIUpstreamBalanceUpdates(t *testing.T) {
 	require.Equal(t, now.Format(time.RFC3339), updates["upstream_balance_updated_at"])
 	require.Equal(t, "vip", updates["upstream_group"])
 }
+
+func TestOpenAIUpstreamBalanceServiceRefresh_VideoPlatformSupported(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/usage" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"remaining": 28.5, "unit": "USD", "group": "Seedance"}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	repo := &openAIUpstreamBalanceRepoStub{
+		account: &Account{
+			ID:       99,
+			Platform: PlatformVideo,
+			Type:     AccountTypeAPIKey,
+			Credentials: map[string]any{
+				"base_url": srv.URL,
+				"api_key":  "sk-video-test",
+			},
+		},
+	}
+
+	svc := NewOpenAIUpstreamBalanceService(repo, srv.Client())
+	refreshed, err := svc.Refresh(context.Background(), 99)
+	require.NoError(t, err)
+	require.NotNil(t, refreshed)
+	require.Equal(t, "sub2api", repo.updatedExtra["upstream_balance_provider"])
+	require.Equal(t, 28.5, repo.updatedExtra["upstream_balance_remaining"])
+	require.Equal(t, "USD", repo.updatedExtra["upstream_balance_unit"])
+	require.Equal(t, "ok", repo.updatedExtra["upstream_balance_status"])
+	require.Equal(t, "Seedance", repo.updatedExtra["upstream_group"])
+}
+
+func TestOpenAIUpstreamBalanceService_VideoMissingBaseURLDoesNotFallbackToAnthropic(t *testing.T) {
+	acc := &Account{
+		ID:       100,
+		Platform: PlatformVideo,
+		Type:     AccountTypeAPIKey,
+		Credentials: map[string]any{
+			"api_key": "sk-video-only",
+		},
+	}
+	require.True(t, AccountSupportsUpstreamBalance(acc))
+	require.Equal(t, "", getUpstreamBalanceBaseURL(acc))
+}
+
+func TestParseAccountUpstreamBalanceUSD(t *testing.T) {
+	nowStr := time.Now().UTC().Format(time.RFC3339)
+
+	usdAcc := &Account{
+		Extra: map[string]any{
+			"upstream_balance_remaining":  12.75,
+			"upstream_balance_unit":       "USD",
+			"upstream_balance_status":     "ok",
+			"upstream_balance_updated_at": nowStr,
+		},
+	}
+	rem, ts, status, ok := ParseAccountUpstreamBalanceUSD(usdAcc)
+	require.True(t, ok)
+	require.InDelta(t, 12.75, rem, 1e-9)
+	require.Equal(t, "ok", status)
+	require.False(t, ts.IsZero())
+
+	quotaAcc := &Account{
+		Extra: map[string]any{
+			"upstream_balance_remaining": 375000.0,
+			"upstream_balance_unit":      "quota",
+			"upstream_balance_status":    "ok",
+		},
+	}
+	remQ, _, _, okQ := ParseAccountUpstreamBalanceUSD(quotaAcc)
+	require.True(t, okQ)
+	require.InDelta(t, 0.75, remQ, 1e-9)
+}

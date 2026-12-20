@@ -359,3 +359,58 @@ func TestIsGenericVideoStatusFailedAndForwardFlag(t *testing.T) {
 	require.True(t, result.GenericVideoTerminalFailed)
 	require.Zero(t, result.VideoCount)
 }
+
+func TestEstimateGenericVideoUpstreamCostUSD(t *testing.T) {
+	quote := &GenericVideoPriceQuote{TotalCost: 5.5, ActualCost: 6.6}
+
+	// Default channel price / recharge ratio = 1
+	accDefault := &Account{Platform: PlatformVideo, Type: AccountTypeAPIKey}
+	require.InDelta(t, 5.5, EstimateGenericVideoUpstreamCostUSD(accDefault, quote), 1e-9)
+
+	// ChannelPrice already normalized by recharge ratio
+	cp := 0.5
+	accWithChannelPrice := &Account{Platform: PlatformVideo, Type: AccountTypeAPIKey, ChannelPrice: &cp, UpstreamRechargeRatio: 2}
+	require.InDelta(t, 2.75, EstimateGenericVideoUpstreamCostUSD(accWithChannelPrice, quote), 1e-9)
+
+	// RechargeRatio without explicit ChannelPrice
+	accWithRatioOnly := &Account{Platform: PlatformVideo, Type: AccountTypeAPIKey, UpstreamRechargeRatio: 5}
+	require.InDelta(t, 1.1, EstimateGenericVideoUpstreamCostUSD(accWithRatioOnly, quote), 1e-9)
+}
+
+func TestIsUpstreamInsufficientBalanceResponseAndForwardDetection(t *testing.T) {
+	require.True(t, IsUpstreamInsufficientBalanceResponse(http.StatusPaymentRequired, []byte(`{"error":"pay"}`)))
+	require.True(t, IsUpstreamInsufficientBalanceResponse(http.StatusForbidden, []byte(`{"error":{"type":"insufficient_quota","message":"user quota is not enough"}}`)))
+	require.True(t, IsUpstreamInsufficientBalanceResponse(http.StatusTooManyRequests, []byte(`{"error":{"message":"余额不足，请充值"}}`)))
+	require.False(t, IsUpstreamInsufficientBalanceResponse(http.StatusBadRequest, []byte(`{"error":{"message":"invalid prompt parameter"}}`)))
+
+	gin.SetMode(gin.TestMode)
+	upstream := &genericVideoTestUpstream{
+		do: func(req *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusForbidden,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(bytes.NewReader([]byte(`{"error":{"type":"insufficient_quota","message":"user quota is not enough"}}`))),
+			}, nil
+		},
+	}
+	svc := &OpenAIGatewayService{
+		cfg:          &config.Config{Security: config.SecurityConfig{URLAllowlist: config.URLAllowlistConfig{AllowInsecureHTTP: true, AllowPrivateHosts: true}}},
+		httpUpstream: upstream,
+	}
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", nil)
+
+	_, err := svc.ForwardGenericVideo(
+		context.Background(),
+		c,
+		genericVideoTestAccount("https://sub.zzshu.cc", nil),
+		GenericVideoEndpointCreate,
+		"",
+		[]byte(`{"model":"seedance-2.0","prompt":"a cat"}`),
+	)
+	var balErr *GenericVideoUpstreamBalanceError
+	require.ErrorAs(t, err, &balErr)
+	require.Equal(t, http.StatusForbidden, balErr.StatusCode)
+	require.False(t, IsResponseCommitted(c), "upstream insufficient balance should not commit raw upstream body so handler can failover or return friendly notice")
+}

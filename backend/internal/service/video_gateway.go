@@ -23,6 +23,107 @@ import (
 // 为防止回落默认低价造成倒贴，通用视频平台对未定价模型一律采用 Fail-Closed 拒单。
 var ErrVideoPricingNotConfigured = errors.New("video model pricing is not configured")
 
+// GenericVideoUpstreamBalanceError 表示上游视频通道在提交任务时明确返回余额/额度不足。
+type GenericVideoUpstreamBalanceError struct {
+	AccountID  int64
+	StatusCode int
+	Detail     string
+}
+
+func (e *GenericVideoUpstreamBalanceError) Error() string {
+	if e == nil {
+		return "upstream video account balance insufficient"
+	}
+	if strings.TrimSpace(e.Detail) != "" {
+		return fmt.Sprintf("upstream video account %d insufficient balance (HTTP %d): %s", e.AccountID, e.StatusCode, e.Detail)
+	}
+	return fmt.Sprintf("upstream video account %d insufficient balance (HTTP %d)", e.AccountID, e.StatusCode)
+}
+
+// EstimateGenericVideoUpstreamCostUSD 计算本次通用视频任务在上游账号口径下所需的最小余额（USD）。
+// 与 upstream_balance_remaining 保持同一换算口径：
+// - 若账号已配置/探测出 ChannelPrice（已按 EffectiveUpstreamRechargeRatio 归一化），按 TotalCost * ChannelPrice 估算；
+// - 否则按 TotalCost / EffectiveUpstreamRechargeRatio 估算。
+func EstimateGenericVideoUpstreamCostUSD(account *Account, quote *GenericVideoPriceQuote) float64 {
+	if quote == nil {
+		return 0
+	}
+	baseCost := quote.TotalCost
+	if baseCost <= 0 || math.IsNaN(baseCost) || math.IsInf(baseCost, 0) {
+		baseCost = quote.ActualCost
+	}
+	if baseCost <= 0 || math.IsNaN(baseCost) || math.IsInf(baseCost, 0) {
+		return 0
+	}
+	if account != nil && account.ChannelPrice != nil && *account.ChannelPrice > 0 && !math.IsNaN(*account.ChannelPrice) && !math.IsInf(*account.ChannelPrice, 0) {
+		return baseCost * (*account.ChannelPrice)
+	}
+	ratio := 1.0
+	if account != nil {
+		ratio = account.EffectiveUpstreamRechargeRatio()
+	}
+	if ratio <= 0 || math.IsNaN(ratio) || math.IsInf(ratio, 0) {
+		ratio = 1.0
+	}
+	return baseCost / ratio
+}
+
+// IsUpstreamInsufficientBalanceResponse 判断上游视频创建接口返回的非 2xx 响应是否属于上游账户余额/额度不足。
+func IsUpstreamInsufficientBalanceResponse(statusCode int, body []byte) bool {
+	if statusCode == http.StatusPaymentRequired {
+		return true
+	}
+	if statusCode < 400 || len(body) == 0 {
+		return false
+	}
+	parts := make([]string, 0, 5)
+	if gjson.ValidBytes(body) {
+		for _, path := range []string{"error.type", "error.code", "error.message", "code", "message", "error"} {
+			v := gjson.GetBytes(body, path)
+			if v.Type == gjson.String {
+				if s := strings.TrimSpace(v.String()); s != "" {
+					parts = append(parts, s)
+				}
+			}
+		}
+	}
+	if len(parts) == 0 {
+		raw := strings.TrimSpace(string(body))
+		if len(raw) > 512 {
+			raw = raw[:512]
+		}
+		if raw != "" {
+			parts = append(parts, raw)
+		}
+	}
+	combined := strings.ToLower(strings.Join(parts, " "))
+	for _, keyword := range []string{
+		"insufficient_balance",
+		"insufficient_quota",
+		"insufficient balance",
+		"insufficient quota",
+		"quota is not enough",
+		"quota not enough",
+		"balance is not enough",
+		"balance not enough",
+		"not enough quota",
+		"not enough balance",
+		"credit balance is too low",
+		"out of credits",
+		"余额不足",
+		"额度不足",
+		"配额不足",
+		"可用额度不足",
+		"账户余额不足",
+		"欠费",
+	} {
+		if strings.Contains(combined, keyword) {
+			return true
+		}
+	}
+	return false
+}
+
 // GenericVideoPriceQuote 是提交通用视频任务前的精确费用试算结果。
 type GenericVideoPriceQuote struct {
 	TotalCost       float64
@@ -492,6 +593,19 @@ func (s *OpenAIGatewayService) ForwardGenericVideo(
 	// Preserve native status codes and bodies on error (400/401/403/404/409/415/429/5xx)
 	// and never auto-retry ambiguous creates to avoid duplicate billing upstream.
 	if resp.StatusCode >= 300 {
+		// 创建阶段若上游明确返回余额/额度不足，不直接向终端用户暴露原始上游报错，
+		// 交由外层尝试切换同组其他有余额账号或返回统一“上游通道余额不足”提示。
+		if endpoint == GenericVideoEndpointCreate && IsUpstreamInsufficientBalanceResponse(resp.StatusCode, respBody) {
+			detail := strings.TrimSpace(string(respBody))
+			if len(detail) > 240 {
+				detail = detail[:240]
+			}
+			return nil, &GenericVideoUpstreamBalanceError{
+				AccountID:  account.ID,
+				StatusCode: resp.StatusCode,
+				Detail:     detail,
+			}
+		}
 		MarkResponseCommitted(c)
 		writeGrokMediaResponse(c, resp, respBody, s.responseHeaderFilter)
 		return nil, fmt.Errorf("generic video upstream status %d", resp.StatusCode)

@@ -258,6 +258,7 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 	var lastFailoverErr *service.UpstreamFailoverError
 	var oauth429FailoverState service.OpenAIOAuth429FailoverState
 	mediaEligibilityRejected := false
+	upstreamBalanceRejected := false
 	switchCount := 0
 	videoCreateStartedAt := ""
 	if isGrokVideoCreateEndpoint(endpoint) {
@@ -325,6 +326,12 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 				zap.Error(err),
 				zap.Int("excluded_account_count", len(failedAccountIDs)),
 			)
+			if endpoint == service.GenericVideoEndpointCreate && errors.Is(err, service.ErrNoAvailableAccounts) &&
+				upstreamBalanceRejected && lastFailoverErr == nil {
+				markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
+				h.errorResponse(c, http.StatusServiceUnavailable, genericVideoUpstreamBalanceErrorCode, genericVideoUpstreamBalanceErrorMessage)
+				return
+			}
 			if endpoint.IsGenerationRequest() && errors.Is(err, service.ErrNoAvailableAccounts) &&
 				(len(failedAccountIDs) == 0 || (mediaEligibilityRejected && lastFailoverErr == nil)) {
 				markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
@@ -347,6 +354,11 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 			return
 		}
 		if selection == nil || selection.Account == nil {
+			if endpoint == service.GenericVideoEndpointCreate && upstreamBalanceRejected && lastFailoverErr == nil {
+				markOpsRoutingCapacityLimited(c)
+				h.errorResponse(c, http.StatusServiceUnavailable, genericVideoUpstreamBalanceErrorCode, genericVideoUpstreamBalanceErrorMessage)
+				return
+			}
 			if endpoint.IsGenerationRequest() {
 				markOpsRoutingCapacityLimited(c)
 				h.errorResponse(c, http.StatusServiceUnavailable, noAccountCode, noAccountMessage)
@@ -381,6 +393,21 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 		)
 
 		account := selection.Account
+		if endpoint == service.GenericVideoEndpointCreate {
+			eligible, _ := h.ensureGenericVideoUpstreamBalance(requestCtx, account, genericVideoQuote, reqLog)
+			if !eligible {
+				releaseAccount()
+				upstreamBalanceRejected = true
+				failedAccountIDs[account.ID] = struct{}{}
+				if switchCount >= maxAccountSwitches {
+					markOpsRoutingCapacityLimited(c)
+					h.errorResponse(c, http.StatusServiceUnavailable, genericVideoUpstreamBalanceErrorCode, genericVideoUpstreamBalanceErrorMessage)
+					return
+				}
+				switchCount++
+				continue
+			}
+		}
 		if endpoint.IsGenerationRequest() && !endpoint.IsSeedance() && !endpoint.IsGenericVideo() {
 			eligible, eligibilityReason, eligibilityErr := h.ensureGrokMediaAccountEligibility(requestCtx, account)
 			if !eligible {
@@ -453,6 +480,25 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 		service.SetOpsLatencyMs(c, service.OpsResponseLatencyMsKey, responseLatencyMs)
 
 		if err != nil {
+			var upstreamBalErr *service.GenericVideoUpstreamBalanceError
+			if errors.As(err, &upstreamBalErr) {
+				reqLog.Warn("video_gateway.upstream_returned_insufficient_balance",
+					zap.Int64("account_id", account.ID),
+					zap.Int("upstream_status", upstreamBalErr.StatusCode),
+					zap.String("detail", upstreamBalErr.Detail),
+				)
+				h.refreshGenericVideoUpstreamBalanceAsync(requestCtx, account.ID, reqLog)
+				h.gatewayService.ReportOpenAIAccountScheduleResult(account, grokMediaScheduleModel(account, routingModel, nil), false, nil)
+				upstreamBalanceRejected = true
+				failedAccountIDs[account.ID] = struct{}{}
+				if switchCount >= maxAccountSwitches {
+					markOpsRoutingCapacityLimited(c)
+					h.errorResponse(c, http.StatusServiceUnavailable, genericVideoUpstreamBalanceErrorCode, genericVideoUpstreamBalanceErrorMessage)
+					return
+				}
+				switchCount++
+				continue
+			}
 			var validationErr *service.GrokMediaInputValidationError
 			if errors.As(err, &validationErr) {
 				h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", validationErr.Error())
@@ -571,6 +617,7 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 				pending.PreDeducted = preDeductGenericVideoCreate(
 					c, h, reqLog, apiKey, subject, subscription, account, result, genericVideoQuote, requestModel, body,
 				)
+				h.refreshGenericVideoUpstreamBalanceAsync(requestCtx, account.ID, reqLog)
 			}
 			if err := h.gatewayService.StoreGrokVideoPendingBilling(requestCtx, result.ResponseID, subject.UserID, apiKey.ID, pending); err != nil {
 				reqLog.Warn("grok_media.store_video_pending_billing_failed_retrying",

@@ -15,6 +15,119 @@ import (
 	"go.uber.org/zap"
 )
 
+const (
+	genericVideoUpstreamBalanceErrorCode      = "upstream_insufficient_balance"
+	genericVideoUpstreamBalanceErrorMessage   = "当前视频服务上游通道余额不足，暂无法生成视频（本次未扣费），请联系管理员提醒补充通道余额后再试。"
+	genericVideoUpstreamBalanceFreshTTL       = 15 * time.Second
+	genericVideoUpstreamBalanceTightTTL       = 2 * time.Second
+	genericVideoUpstreamBalanceRefreshTimeout = 5 * time.Second
+)
+
+type upstreamBalanceRefresher interface {
+	Refresh(ctx context.Context, accountID int64) (*service.Account, error)
+}
+
+// SetUpstreamBalanceRefresher injects the upstream balance refresher for tests or custom wiring.
+func (h *OpenAIGatewayHandler) SetUpstreamBalanceRefresher(r upstreamBalanceRefresher) {
+	if h != nil {
+		h.upstreamBalanceRefresher = r
+	}
+}
+
+// ensureGenericVideoUpstreamBalance verifies that the selected PlatformVideo
+// account has enough upstream balance for the quoted video task BEFORE calling
+// the upstream /v1/videos endpoint.
+//
+// Freshness policy:
+//   - If balance has never been fetched, failed previously, or is older than 15s,
+//     perform a bounded live refresh first.
+//   - If cached balance is tight (< 2x required cost) and older than 2s, also
+//     refresh live so both recent spend and recent admin top-ups take effect promptly.
+//   - If live refresh fails and no prior balance exists (e.g. an upstream without
+//     sub2api/new-api balance APIs), fail open here and rely on runtime error detection.
+func (h *OpenAIGatewayHandler) ensureGenericVideoUpstreamBalance(
+	ctx context.Context,
+	account *service.Account,
+	quote *service.GenericVideoPriceQuote,
+	reqLog *zap.Logger,
+) (eligible bool, checked bool) {
+	if account == nil || quote == nil {
+		return true, false
+	}
+	requiredUSD := service.EstimateGenericVideoUpstreamCostUSD(account, quote)
+	if requiredUSD <= 0 {
+		return true, false
+	}
+
+	remainingUSD, updatedAt, status, hasBalance := service.ParseAccountUpstreamBalanceUSD(account)
+	now := time.Now().UTC()
+
+	shouldRefresh := h != nil &&
+		h.upstreamBalanceRefresher != nil &&
+		service.AccountSupportsUpstreamBalance(account) &&
+		(!hasBalance ||
+			status != service.UpstreamBalanceStatusOK ||
+			updatedAt.IsZero() ||
+			now.Sub(updatedAt) >= genericVideoUpstreamBalanceFreshTTL ||
+			(remainingUSD < requiredUSD*2 && now.Sub(updatedAt) >= genericVideoUpstreamBalanceTightTTL))
+
+	if shouldRefresh {
+		refreshCtx, cancel := context.WithTimeout(ctx, genericVideoUpstreamBalanceRefreshTimeout)
+		refreshed, err := h.upstreamBalanceRefresher.Refresh(refreshCtx, account.ID)
+		cancel()
+		if err != nil {
+			if reqLog != nil {
+				reqLog.Debug("video_gateway.upstream_balance_refresh_failed",
+					zap.Int64("account_id", account.ID),
+					zap.Error(err),
+				)
+			}
+		} else if refreshed != nil {
+			if freshRemaining, _, freshStatus, freshOK := service.ParseAccountUpstreamBalanceUSD(refreshed); freshOK && freshStatus == service.UpstreamBalanceStatusOK {
+				remainingUSD = freshRemaining
+				hasBalance = true
+				if freshReq := service.EstimateGenericVideoUpstreamCostUSD(refreshed, quote); freshReq > 0 {
+					requiredUSD = freshReq
+				}
+			}
+		}
+	}
+
+	if !hasBalance {
+		return true, false
+	}
+	if remainingUSD+1e-6 < requiredUSD {
+		if reqLog != nil {
+			reqLog.Warn("video_gateway.upstream_balance_insufficient",
+				zap.Int64("account_id", account.ID),
+				zap.String("account_name", account.Name),
+				zap.Float64("upstream_remaining_usd", remainingUSD),
+				zap.Float64("required_upstream_usd", requiredUSD),
+			)
+		}
+		return false, true
+	}
+	return true, true
+}
+
+func (h *OpenAIGatewayHandler) refreshGenericVideoUpstreamBalanceAsync(ctx context.Context, accountID int64, reqLog *zap.Logger) {
+	if h == nil || h.upstreamBalanceRefresher == nil || accountID <= 0 {
+		return
+	}
+	refresher := h.upstreamBalanceRefresher
+	bgCtx := context.WithoutCancel(ctx)
+	go func() {
+		refreshCtx, cancel := context.WithTimeout(bgCtx, 10*time.Second)
+		defer cancel()
+		if _, err := refresher.Refresh(refreshCtx, accountID); err != nil && reqLog != nil {
+			reqLog.Debug("video_gateway.upstream_balance_post_refresh_failed",
+				zap.Int64("account_id", accountID),
+				zap.Error(err),
+			)
+		}
+	}()
+}
+
 // VideoGeneration handles standard JSON /v1/videos and /v1/videos/generations
 // requests for PlatformVideo groups.
 func (h *OpenAIGatewayHandler) VideoGeneration(c *gin.Context) {

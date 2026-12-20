@@ -4844,7 +4844,7 @@ watch(upstreamBillingAutoProbeEnabled, (enabled) => {
 
 const supportsUpstreamAdminSettings = computed(() =>
   form.type === 'apikey' &&
-  (form.platform === 'openai' || form.platform === 'anthropic' || form.platform === 'gemini' || form.platform === 'kimi' || form.platform === 'deepseek' || form.platform === 'zhipu' || form.platform === 'grok')
+  (form.platform === 'openai' || form.platform === 'anthropic' || form.platform === 'gemini' || form.platform === 'kimi' || form.platform === 'deepseek' || form.platform === 'zhipu' || form.platform === 'grok' || form.platform === 'video')
 )
 // ── 国产供应商（Kimi / Zhipu / DeepSeek）账号类型、API 协议与端点 ──
 // 多协议供应商（国产厂商与走通用表单的供应商）的接入模式；OpenCode 用 openCodeAccountMode。
@@ -5575,7 +5575,7 @@ const form = reactive({
 
 const showUpstreamRechargeRatioInput = computed(() =>
   accountCategory.value === 'apikey' &&
-  (form.platform === 'openai' || form.platform === 'anthropic' || form.platform === 'gemini' || form.platform === 'kimi' || form.platform === 'deepseek' || form.platform === 'zhipu' || form.platform === 'grok')
+  (form.platform === 'openai' || form.platform === 'anthropic' || form.platform === 'gemini' || form.platform === 'kimi' || form.platform === 'deepseek' || form.platform === 'zhipu' || form.platform === 'grok' || form.platform === 'video')
 )
 
 // Helper to check if current type needs OAuth flow
