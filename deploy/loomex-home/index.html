@@ -327,6 +327,11 @@
         font-size: 12px;
       }
 
+      .endpoint-label {
+        flex: 0 0 auto;
+        min-width: 88px;
+      }
+
       .endpoint code {
         overflow: hidden;
         color: #203750;
@@ -683,13 +688,18 @@
           <div class="endpoints" aria-label="当前服务地址">
             <div class="endpoint">
               <span class="status-square" aria-hidden="true"></span>
-              <span>主服务地址</span>
+              <span class="endpoint-label">主服务地址</span>
               <code>https://www.loomex.lol</code>
             </div>
             <div class="endpoint">
               <span class="status-square" aria-hidden="true"></span>
-              <span>三网优化域名</span>
+              <span class="endpoint-label">三网优化域名</span>
               <code>https://www.loomex.space</code>
+            </div>
+            <div class="endpoint">
+              <span class="status-square" aria-hidden="true"></span>
+              <span class="endpoint-label">三网优化域名 2</span>
+              <code>https://www.loomex.skin</code>
             </div>
           </div>
         </div>
