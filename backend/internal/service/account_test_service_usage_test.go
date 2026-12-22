@@ -20,10 +20,11 @@ func TestAccountTestStreamsCaptureReportedTokenUsage(t *testing.T) {
 		total  int64
 	}{
 		{
-			name:   "OpenAI Responses",
-			stream: "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":12,\"output_tokens\":8,\"total_tokens\":20}}}\n\n",
-			read:   (*AccountTestService).processOpenAIStream,
-			input:  12, output: 8, total: 20,
+			name: "OpenAI Responses",
+			stream: "data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\n" +
+				"data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":12,\"output_tokens\":8,\"total_tokens\":20}}}\n\n",
+			read:  (*AccountTestService).processOpenAIStream,
+			input: 12, output: 8, total: 20,
 		},
 		{
 			name: "Anthropic with cached input",
@@ -41,7 +42,8 @@ func TestAccountTestStreamsCaptureReportedTokenUsage(t *testing.T) {
 		},
 		{
 			name: "Chat Completions",
-			stream: "data: {\"choices\":[{\"finish_reason\":\"stop\"}]}\n\n" +
+			stream: "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n" +
+				"data: {\"choices\":[{\"finish_reason\":\"stop\"}]}\n\n" +
 				"data: {\"choices\":[],\"usage\":{\"prompt_tokens\":7,\"completion_tokens\":5,\"total_tokens\":12}}\n\n" +
 				"data: [DONE]\n\n",
 			read:  (*AccountTestService).processOpenAIChatCompletionsStream,

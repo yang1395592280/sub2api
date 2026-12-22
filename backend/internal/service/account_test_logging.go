@@ -1,6 +1,8 @@
 package service
 
 import (
+	"context"
+
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/util/logredact"
 	"github.com/gin-gonic/gin"
@@ -10,9 +12,19 @@ import (
 
 const accountTestBackgroundKey = "account_test_background"
 
+func accountTestRequestContext(c *gin.Context) context.Context {
+	if c != nil && c.Request != nil {
+		return c.Request.Context()
+	}
+	return context.Background()
+}
+
 // Bind attribution before lookup so missing accounts are identifiable too. The
 // request logger retains HTTP request IDs or the caller's background correlation.
 func initAccountTestLogger(c *gin.Context, accountID int64, modelID, mode string) {
+	if c == nil || c.Request == nil {
+		return
+	}
 	source := "http"
 	if c.GetBool(accountTestBackgroundKey) {
 		source = "background"
@@ -30,6 +42,9 @@ func initAccountTestLogger(c *gin.Context, accountID int64, modelID, mode string
 }
 
 func bindAccountTestPlatform(c *gin.Context, account *Account) {
+	if c == nil || c.Request == nil || account == nil {
+		return
+	}
 	ctx := c.Request.Context()
 	l := logger.FromContext(ctx).With(
 		zap.String("platform", account.Platform),
@@ -42,7 +57,7 @@ func logAccountTestError(c *gin.Context, message string) {
 	// Redact known credential fields before bounding text; truncating first can
 	// cut a quoted credential in half and prevent the redactor from matching it.
 	message = logredact.RedactText(message, "api_key", "authorization")
-	logger.FromContext(c.Request.Context()).Warn("account_test.failed",
+	logger.FromContext(accountTestRequestContext(c)).Warn("account_test.failed",
 		zap.String("error", truncateString(message, 2048)),
 	)
 }
