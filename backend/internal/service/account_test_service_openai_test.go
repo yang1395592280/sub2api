@@ -119,14 +119,14 @@ func (r *openAIAccountTestRepo) SetError(_ context.Context, id int64, errorMsg s
 	return nil
 }
 
+const successfulResponsesProbeSSE = `data: {"type":"response.completed","response":{"output_text":"hello"}}` + "\n\n"
+
 func TestAccountTestService_OpenAISuccessPersistsSnapshotFromHeaders(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	ctx, recorder := newTestContext()
 
 	resp := newJSONResponse(http.StatusOK, "")
-	resp.Body = io.NopCloser(strings.NewReader(`data: {"type":"response.completed"}
-
-`))
+	resp.Body = io.NopCloser(strings.NewReader(successfulResponsesProbeSSE))
 	resp.Header.Set("x-codex-primary-used-percent", "88")
 	resp.Header.Set("x-codex-primary-reset-after-seconds", "604800")
 	resp.Header.Set("x-codex-primary-window-minutes", "10080")
@@ -160,9 +160,7 @@ func TestAccountTestService_OpenAIOAuthTestNormalizesGPT56Alias(t *testing.T) {
 	ctx, _ := newTestContext()
 
 	resp := newJSONResponse(http.StatusOK, "")
-	resp.Body = io.NopCloser(strings.NewReader(`data: {"type":"response.completed"}
-
-`))
+	resp.Body = io.NopCloser(strings.NewReader(successfulResponsesProbeSSE))
 
 	upstream := &queuedHTTPUpstream{responses: []*http.Response{resp}}
 	svc := &AccountTestService{httpUpstream: upstream}
@@ -188,9 +186,7 @@ func TestAccountTestService_OpenAIShadowUsesParentCredentialsAndShadowModel(t *t
 	ctx, recorder := newTestContext()
 
 	resp := newJSONResponse(http.StatusOK, "")
-	resp.Body = io.NopCloser(strings.NewReader(`data: {"type":"response.completed"}
-
-`))
+	resp.Body = io.NopCloser(strings.NewReader(successfulResponsesProbeSSE))
 
 	parentID := int64(100)
 	parent := &Account{
@@ -239,6 +235,55 @@ func TestAccountTestService_OpenAIShadowUsesParentCredentialsAndShadowModel(t *t
 	require.NoError(t, err)
 	require.Equal(t, "gpt-5.3-codex-spark", gjson.GetBytes(body, "model").String())
 	require.Contains(t, recorder.Body.String(), `"success":true`)
+}
+
+func TestAccountTestService_OpenAITextProbeRequiresVisibleOutput(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const completed = `data: {"type":"response.completed","response":{"output":[{"type":"message","content":[{"type":"output_text","text":"pong"}]}]}}`
+	const delta = `data: {"type":"response.output_text.delta","delta":"pong"}` + "\n\n"
+	const finalText = `data: {"type":"response.output_text.done","text":"pong"}` + "\n\n"
+	const empty = `data: {"type":"response.completed","response":{"output":[]}}` + "\n\n"
+	for _, tc := range []struct {
+		name      string
+		responses bool
+		body      string
+		success   bool
+	}{
+		{"empty completion", true, empty, false},
+		{"empty done", true, `data: {"type":"response.done"}` + "\n\n", false},
+		{"only whitespace", true, `data: {"type":"response.output_text.delta","delta":" "}` + "\n\n" + empty, false},
+		{"terminal output", true, completed + "\n\n", true},
+		{"terminal without newline", true, completed, true},
+		{"output text done", true, finalText + empty, true},
+		{"output item done", true, `data: {"type":"response.output_item.done","item":{"type":"message","content":[{"type":"output_text","text":"pong"}]}}` + "\n\n" + empty, true},
+		{"failed done after content", true, delta + `data: {"type":"response.done","response":{"status":"failed"}}` + "\n\n", false},
+		{"stream and terminal", true, delta + finalText + completed + "\n\n", true},
+		{"failure after content", true, delta + `data: {"type":"response.failed","response":{"error":{"message":"failed"}}}` + "\n\n", false},
+		{"chat bare done", false, "data: [DONE]\n\n", false},
+		{"chat role only", false, `data: {"choices":[{"delta":{"role":"assistant"},"finish_reason":"stop"}]}` + "\n\n", false},
+		{"chat terminal message", false, `data: {"choices":[{"message":{"content":"pong"},"finish_reason":"stop"}]}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, rec := newTestContext()
+			upstream := &queuedHTTPUpstream{responses: []*http.Response{newJSONResponse(http.StatusOK, tc.body)}}
+			svc := &AccountTestService{httpUpstream: upstream, cfg: &config.Config{}}
+			account := &Account{ID: 95, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Concurrency: 1,
+				Credentials: map[string]any{"api_key": "test-key", "base_url": "https://compat-upstream.example/v1"},
+				Extra:       map[string]any{openai_compat.ExtraKeyResponsesSupported: tc.responses},
+			}
+			err := svc.testOpenAIAccountConnection(ctx, account, "gpt-5.4", "", AccountTestModeDefault)
+			require.Len(t, upstream.requests, 1)
+			if tc.success {
+				require.NoError(t, err)
+				require.Equal(t, 1, strings.Count(rec.Body.String(), `"text":"pong"`), rec.Body.String())
+				require.Contains(t, rec.Body.String(), `"success":true`)
+			} else {
+				require.Error(t, err)
+				require.Contains(t, rec.Body.String(), `"type":"error"`)
+				require.NotContains(t, rec.Body.String(), `"success":true`)
+			}
+		})
+	}
 }
 
 func TestAccountTestService_OpenAIStreamEOFBeforeCompletedFails(t *testing.T) {
@@ -290,6 +335,75 @@ func TestAccountTestService_OpenAIFailedConnectionReportsSchedulerFailure(t *tes
 	require.Equal(t, account.ID, reporter.calls[0].accountID)
 	require.False(t, reporter.calls[0].success)
 	require.Nil(t, reporter.calls[0].firstTokenMs)
+}
+
+func TestAccountTestService_DeepSeekResponsesRoutesToOpenAIProbe(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	ctx, _ := newTestContext()
+
+	resp := newJSONResponse(http.StatusOK, "")
+	resp.Body = io.NopCloser(strings.NewReader(successfulResponsesProbeSSE))
+	upstream := &queuedHTTPUpstream{responses: []*http.Response{resp}}
+	svc := &AccountTestService{
+		httpUpstream: upstream,
+		cfg:          &config.Config{Security: config.SecurityConfig{URLAllowlist: config.URLAllowlistConfig{Enabled: false}}},
+	}
+	account := &Account{
+		ID:          93,
+		Platform:    PlatformDeepseek,
+		Type:        AccountTypeAPIKey,
+		Concurrency: 1,
+		Credentials: map[string]any{
+			"api_key":      "sk-test",
+			"base_url":     "https://relay.example.com/v1",
+			"api_protocol": APIProtocolResponses,
+		},
+		Extra: map[string]any{
+			openai_compat.ExtraKeyResponsesSupported: true,
+		},
+	}
+	repo := &openAIAccountTestRepo{
+		mockAccountRepoForGemini: mockAccountRepoForGemini{
+			accountsByID: map[int64]*Account{93: account},
+		},
+	}
+	svc.accountRepo = repo
+
+	err := svc.TestAccountConnection(ctx, account.ID, "gpt-5.4", "", "")
+	require.NoError(t, err)
+	require.Len(t, upstream.requests, 1)
+	require.Equal(t, "https://relay.example.com/v1/responses", upstream.requests[0].URL.String())
+}
+
+func TestAccountTestService_DeepSeekDefaultBaseURLUsesNativeResponsesPath(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	ctx, _ := newTestContext()
+
+	resp := newJSONResponse(http.StatusOK, "")
+	resp.Body = io.NopCloser(strings.NewReader(successfulResponsesProbeSSE))
+	upstream := &queuedHTTPUpstream{responses: []*http.Response{resp}}
+	svc := &AccountTestService{
+		httpUpstream: upstream,
+		cfg:          &config.Config{Security: config.SecurityConfig{URLAllowlist: config.URLAllowlistConfig{Enabled: false}}},
+	}
+	account := &Account{
+		ID:          92,
+		Platform:    PlatformDeepseek,
+		Type:        AccountTypeAPIKey,
+		Concurrency: 1,
+		Credentials: map[string]any{
+			"api_key":      "sk-test",
+			"api_protocol": APIProtocolResponses,
+		},
+		Extra: map[string]any{
+			openai_compat.ExtraKeyResponsesSupported: true,
+		},
+	}
+
+	err := svc.testOpenAIAccountConnection(ctx, account, "gpt-5.4", "", "")
+	require.NoError(t, err)
+	require.Len(t, upstream.requests, 1)
+	require.Equal(t, "https://api.deepseek.com/responses", upstream.requests[0].URL.String())
 }
 
 func TestAccountTestService_OpenAI429PersistsSnapshotAndRateLimitState(t *testing.T) {
@@ -473,7 +587,7 @@ func TestAccountTestService_OfficialOpenAIAPIKeyResponsesUsesStandardRequest(t *
 	for _, baseURL := range []string{"", "https://api.openai.com/v1"} {
 		t.Run(baseURL, func(t *testing.T) {
 			ctx, _ := newTestContext()
-			resp := newJSONResponse(http.StatusOK, "data: {\"type\":\"response.completed\"}\n\n")
+			resp := newJSONResponse(http.StatusOK, successfulResponsesProbeSSE)
 			upstream := &queuedHTTPUpstream{responses: []*http.Response{resp}}
 			svc := &AccountTestService{httpUpstream: upstream, cfg: &config.Config{}}
 			account := &Account{
@@ -506,7 +620,7 @@ func TestAccountTestService_CustomOpenAIAPIKeyResponsesUsesCodexProbeHeaders(t *
 	ctx, _ := newTestContext()
 
 	resp := newJSONResponse(http.StatusOK, "")
-	resp.Body = io.NopCloser(strings.NewReader("data: {\"type\":\"response.completed\"}\n\n"))
+	resp.Body = io.NopCloser(strings.NewReader(successfulResponsesProbeSSE))
 	upstream := &queuedHTTPUpstream{responses: []*http.Response{resp}}
 	svc := &AccountTestService{
 		httpUpstream: upstream,

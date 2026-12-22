@@ -236,6 +236,7 @@ func (r *apiKeyRepository) GetByKeyForAuth(ctx context.Context, key string) (*se
 				group.FieldImagePrice1k,
 				group.FieldImagePrice2k,
 				group.FieldImagePrice4k,
+				group.FieldImagePrice8k,
 				group.FieldVideoRateIndependent,
 				group.FieldVideoRateMultiplier,
 				group.FieldVideoPrice480p,
@@ -1214,11 +1215,13 @@ func groupEntityToService(g *dbent.Group) *service.Group {
 		MonthlyLimitUSD:                       g.MonthlyLimitUsd,
 		AllowImageGeneration:                  g.AllowImageGeneration,
 		AllowBatchImageGeneration:             g.AllowBatchImageGeneration,
+		ImageCountBilling:                     g.ImageCountBilling,
 		ImageRateIndependent:                  g.ImageRateIndependent,
 		ImageRateMultiplier:                   g.ImageRateMultiplier,
 		ImagePrice1K:                          g.ImagePrice1k,
 		ImagePrice2K:                          g.ImagePrice2k,
 		ImagePrice4K:                          g.ImagePrice4k,
+		ImagePrice8K:                          g.ImagePrice8k,
 		BatchImageDiscountMultiplier:          g.BatchImageDiscountMultiplier,
 		BatchImageHoldMultiplier:              g.BatchImageHoldMultiplier,
 		VideoRateIndependent:                  g.VideoRateIndependent,
@@ -1275,7 +1278,6 @@ func groupEntityToService(g *dbent.Group) *service.Group {
 		ProfitSafetyBuffer:                    g.ProfitSafetyBuffer,
 		CreatedAt:                             g.CreatedAt,
 		UpdatedAt:                             g.UpdatedAt,
-		ImageCountBilling:                     g.ImageCountBilling,
 	}
 }
 

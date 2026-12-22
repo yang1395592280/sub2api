@@ -239,6 +239,7 @@ func groupFromServiceBase(g *service.Group) Group {
 		LongContextPricingEnabled:             g.LongContextPricingEnabled,
 		AllowImageGeneration:                  g.AllowImageGeneration,
 		AllowBatchImageGeneration:             g.AllowBatchImageGeneration,
+		ImageCountBilling:                     g.ImageCountBilling,
 		ImageRateIndependent:                  g.ImageRateIndependent,
 		ImageRateMultiplier:                   g.ImageRateMultiplier,
 		BatchImageDiscountMultiplier:          g.BatchImageDiscountMultiplier,
@@ -252,6 +253,7 @@ func groupFromServiceBase(g *service.Group) Group {
 		ImagePrice1K:                          g.ImagePrice1K,
 		ImagePrice2K:                          g.ImagePrice2K,
 		ImagePrice4K:                          g.ImagePrice4K,
+		ImagePrice8K:                          g.ImagePrice8K,
 		VideoPrice480P:                        g.VideoPrice480P,
 		VideoPrice720P:                        g.VideoPrice720P,
 		VideoPrice1080P:                       g.VideoPrice1080P,
@@ -282,7 +284,6 @@ func groupFromServiceBase(g *service.Group) Group {
 		ReasoningEffortMappings:               g.ReasoningEffortMappings,
 		CreatedAt:                             g.CreatedAt,
 		UpdatedAt:                             g.UpdatedAt,
-		ImageCountBilling:                     g.ImageCountBilling,
 	}
 }
 
