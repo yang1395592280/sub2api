@@ -682,7 +682,10 @@ func (h *UserHandler) GetUserAPIKeys(c *gin.Context) {
 
 	out := make([]dto.APIKey, 0, len(keys))
 	for i := range keys {
-		out = append(out, *dto.APIKeyFromService(&keys[i]))
+		item := dto.APIKeyFromService(&keys[i])
+		// 管理后台按用户查询 Key 列表仅返回脱敏掩码，避免明文密钥经由后台列表接口暴露。
+		item.Key = service.MaskAuditCredential(item.Key)
+		out = append(out, *item)
 	}
 	response.Paginated(c, out, total, page, pageSize)
 }

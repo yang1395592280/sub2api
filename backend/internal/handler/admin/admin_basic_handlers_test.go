@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
@@ -357,6 +358,26 @@ func TestGroupHandlerEndpoints(t *testing.T) {
 	req = httptest.NewRequest(http.MethodGet, "/api/v1/admin/groups/2/api-keys", nil)
 	router.ServeHTTP(rec, req)
 	require.Equal(t, http.StatusOK, rec.Code)
+}
+
+func TestAdminAPIKeyListEndpointsMaskPlaintextKey(t *testing.T) {
+	router, svc := setupAdminRouter()
+	rawKey := "sk-1234567890abcdef1234567890abcdef"
+	svc.apiKeys = []service.APIKey{
+		{ID: 101, UserID: 1, Name: "Loomex Agent (codex)", Key: rawKey, Status: service.StatusActive},
+	}
+
+	for _, endpoint := range []string{
+		"/api/v1/admin/groups/2/api-keys",
+		"/api/v1/admin/users/1/api-keys",
+	} {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, endpoint, nil)
+		router.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, endpoint)
+		require.NotContains(t, rec.Body.String(), rawKey, "endpoint %s must not leak plaintext api key", endpoint)
+		require.Contains(t, rec.Body.String(), service.MaskAuditCredential(rawKey), endpoint)
+	}
 }
 
 func TestProxyHandlerEndpoints(t *testing.T) {

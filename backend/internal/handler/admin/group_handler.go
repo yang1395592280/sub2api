@@ -1092,7 +1092,10 @@ func (h *GroupHandler) GetGroupAPIKeys(c *gin.Context) {
 
 	outKeys := make([]dto.APIKey, 0, len(keys))
 	for i := range keys {
-		outKeys = append(outKeys, *dto.APIKeyFromService(&keys[i]))
+		item := dto.APIKeyFromService(&keys[i])
+		// 管理后台按分组查询 Key 列表仅返回脱敏掩码，防止单次管理员会话泄露导致全站明文 API Key 被批量拖库。
+		item.Key = service.MaskAuditCredential(item.Key)
+		outKeys = append(outKeys, *item)
 	}
 	response.Paginated(c, outKeys, total, page, pageSize)
 }
