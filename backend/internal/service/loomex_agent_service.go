@@ -205,6 +205,7 @@ type LoomexAgentOnlineDevice struct {
 	DeviceName      string    `json:"device_name"`
 	OS              string    `json:"os"`
 	Arch            string    `json:"arch"`
+	ClientType      string    `json:"client_type"`
 	AppVersion      string    `json:"app_version"`
 	IP              string    `json:"ip"`
 	WSConnected     bool      `json:"ws_connected,omitempty"`
@@ -212,12 +213,18 @@ type LoomexAgentOnlineDevice struct {
 }
 
 type LoomexAgentOnlineStats struct {
-	OnlineUsers       int                       `json:"online_users"`
-	OnlineDevices     int                       `json:"online_devices"`
-	PlatformBreakdown map[string]int            `json:"platform_breakdown"`
-	VersionBreakdown  map[string]int            `json:"version_breakdown"`
-	Devices           []LoomexAgentOnlineDevice `json:"devices"`
-	Settings          LoomexAgentSettings       `json:"settings"`
+	OnlineUsers             int                       `json:"online_users"`
+	OnlineDevices           int                       `json:"online_devices"`
+	DesktopOnlineUsers      int                       `json:"desktop_online_users"`
+	DesktopOnlineDevices    int                       `json:"desktop_online_devices"`
+	MobileOnlineUsers       int                       `json:"mobile_online_users"`
+	MobileOnlineDevices     int                       `json:"mobile_online_devices"`
+	PlatformBreakdown       map[string]int            `json:"platform_breakdown"`
+	VersionBreakdown        map[string]int            `json:"version_breakdown"`
+	MobilePlatformBreakdown map[string]int            `json:"mobile_platform_breakdown"`
+	MobileVersionBreakdown  map[string]int            `json:"mobile_version_breakdown"`
+	Devices                 []LoomexAgentOnlineDevice `json:"devices"`
+	Settings                LoomexAgentSettings       `json:"settings"`
 }
 
 type LoomexAgentSignatureInput struct {
@@ -951,9 +958,18 @@ func DetectExternalClientForLoomexDiscount(headers http.Header, body []byte) (bo
 	return false, ""
 }
 
+func IsMobileLoomexAgentOS(osName string) bool {
+	switch strings.ToLower(strings.TrimSpace(osName)) {
+	case "ios", "android":
+		return true
+	default:
+		return false
+	}
+}
+
 func isAllowedLoomexAgentOS(osName string) bool {
 	switch osName {
-	case "macos", "darwin", "windows", "linux":
+	case "macos", "darwin", "windows", "linux", "ios", "android":
 		return true
 	default:
 		return false
@@ -962,7 +978,7 @@ func isAllowedLoomexAgentOS(osName string) bool {
 
 func isAllowedLoomexAgentArch(arch string) bool {
 	switch arch {
-	case "aarch64", "arm64", "x86_64", "x64", "amd64":
+	case "aarch64", "arm64", "x86_64", "x64", "amd64", "arm", "armv7", "mobile", "universal":
 		return true
 	default:
 		return false
@@ -1081,12 +1097,19 @@ func (s *LoomexAgentService) GetOnlineStats(ctx context.Context) (*LoomexAgentOn
 
 	platformBreakdown := make(map[string]int)
 	versionBreakdown := make(map[string]int)
+	mobilePlatformBreakdown := make(map[string]int)
+	mobileVersionBreakdown := make(map[string]int)
+	desktopUsers := make(map[int64]struct{})
+	mobileUsers := make(map[int64]struct{})
+	desktopDevices := 0
+	mobileDevices := 0
+
 	for i := range devices {
 		devices[i].UserOnlineCount = userDeviceCount[devices[i].UserID]
 		if email := emailMap[devices[i].UserID]; email != "" {
 			devices[i].UserEmail = email
 		}
-		osKey := strings.TrimSpace(devices[i].OS)
+		osKey := strings.ToLower(strings.TrimSpace(devices[i].OS))
 		if osKey == "" {
 			osKey = "unknown"
 		}
@@ -1096,6 +1119,17 @@ func (s *LoomexAgentService) GetOnlineStats(ctx context.Context) (*LoomexAgentOn
 			verKey = "unknown"
 		}
 		versionBreakdown[verKey]++
+		if IsMobileLoomexAgentOS(osKey) {
+			devices[i].ClientType = "mobile"
+			mobileDevices++
+			mobileUsers[devices[i].UserID] = struct{}{}
+			mobilePlatformBreakdown[osKey]++
+			mobileVersionBreakdown[verKey]++
+		} else {
+			devices[i].ClientType = "desktop"
+			desktopDevices++
+			desktopUsers[devices[i].UserID] = struct{}{}
+		}
 	}
 
 	// Deterministic stable order so periodic heartbeat updates do not cause rows to jump:
@@ -1116,12 +1150,18 @@ func (s *LoomexAgentService) GetOnlineStats(ctx context.Context) (*LoomexAgentOn
 	})
 
 	return &LoomexAgentOnlineStats{
-		OnlineUsers:       len(userDeviceCount),
-		OnlineDevices:     len(devices),
-		PlatformBreakdown: platformBreakdown,
-		VersionBreakdown:  versionBreakdown,
-		Devices:           devices,
-		Settings:          settings,
+		OnlineUsers:             len(userDeviceCount),
+		OnlineDevices:           len(devices),
+		DesktopOnlineUsers:      len(desktopUsers),
+		DesktopOnlineDevices:    desktopDevices,
+		MobileOnlineUsers:       len(mobileUsers),
+		MobileOnlineDevices:     mobileDevices,
+		PlatformBreakdown:       platformBreakdown,
+		VersionBreakdown:        versionBreakdown,
+		MobilePlatformBreakdown: mobilePlatformBreakdown,
+		MobileVersionBreakdown:  mobileVersionBreakdown,
+		Devices:                 devices,
+		Settings:                settings,
 	}, nil
 }
 

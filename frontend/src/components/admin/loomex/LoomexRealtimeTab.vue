@@ -1,7 +1,7 @@
 <template>
   <div class="space-y-6">
     <!-- Top KPI Row -->
-    <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+    <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
       <div class="card p-5">
         <div class="flex items-center justify-between text-xs text-gray-500">
           <span>当前在线用户 / 设备</span>
@@ -14,7 +14,25 @@
           <span class="text-sm text-gray-400">人 · {{ onlineStats?.online_devices ?? 0 }} 台在线</span>
         </div>
         <div class="mt-1 text-xs text-gray-400">
-          远程 WS：PC {{ overview?.ws_pc_count ?? 0 }} · 移动 {{ overview?.ws_mobile_count ?? 0 }} · 配对 {{ overview?.ws_paired_users ?? 0 }} 户
+          桌面 {{ overview?.desktop_online_devices ?? 0 }} · 远程 WS：PC {{ overview?.ws_pc_count ?? 0 }} · 配对 {{ overview?.ws_paired_users ?? 0 }} 户
+        </div>
+      </div>
+
+      <div class="card p-5">
+        <div class="flex items-center justify-between text-xs text-gray-500">
+          <span>手机 App 在线 / 历史</span>
+          <span class="rounded-full bg-sky-100 px-2 py-0.5 text-[11px] font-medium text-sky-700 dark:bg-sky-900/40 dark:text-sky-300">
+            历史峰值 {{ overview?.peak_mobile_devices_all_time ?? overview?.peak_mobile_devices_24h ?? 0 }} 台
+          </span>
+        </div>
+        <div class="mt-2 flex items-baseline gap-2">
+          <span class="text-3xl font-bold text-sky-600 dark:text-sky-400">{{ overview?.mobile_online_devices ?? 0 }}</span>
+          <span class="text-sm text-gray-400">台在线 · {{ overview?.mobile_online_users ?? 0 }} 人</span>
+        </div>
+        <div class="mt-1 flex flex-wrap gap-1.5 text-xs text-gray-400">
+          <span>历史累计 {{ (assets?.mobile_total_users ?? 0).toLocaleString() }} 人 / {{ (assets?.mobile_total_devices ?? 0).toLocaleString() }} 台</span>
+          <span>· 今日活跃 {{ assets?.mobile_active_users_today ?? 0 }}</span>
+          <span>· 7日 {{ assets?.mobile_active_users_7d ?? 0 }}</span>
         </div>
       </div>
 
@@ -200,6 +218,8 @@
             <option value="windows">Windows</option>
             <option value="macos">macOS</option>
             <option value="linux">Linux</option>
+            <option value="ios">iOS 手机端</option>
+            <option value="android">Android 手机端</option>
           </select>
           <select v-if="viewMode === 'online'" v-model="deviceSortMode" class="input !w-auto !py-1.5 text-xs">
             <option value="user_devices_desc">多设备优先</option>
@@ -531,6 +551,15 @@ const snapshotChartData = computed(() => {
         borderColor: '#4f46e5',
         backgroundColor: 'rgba(79, 70, 229, 0.08)',
         fill: false,
+        tension: 0.3,
+        pointRadius: snaps.length > 40 ? 0 : 2.5
+      },
+      {
+        label: '手机 App 在线',
+        data: snaps.map((s) => Math.max(s.mobile_online_devices || 0, s.ws_mobile_count || 0)),
+        borderColor: '#0284c7',
+        backgroundColor: 'rgba(2, 132, 199, 0.12)',
+        fill: true,
         tension: 0.3,
         pointRadius: snaps.length > 40 ? 0 : 2.5
       },

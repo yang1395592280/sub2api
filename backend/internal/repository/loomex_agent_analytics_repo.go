@@ -58,9 +58,9 @@ func (r *loomexAgentRepository) ListOnlineSnapshots(ctx context.Context, since t
 	}
 	rows, err := r.db.QueryContext(
 		ctx,
-		`SELECT sampled_at, online_users, online_devices, ws_pc_count, ws_mobile_count
+		`SELECT sampled_at, online_users, online_devices, ws_pc_count, ws_mobile_count, platform_json
 		 FROM (
-			SELECT sampled_at, online_users, online_devices, ws_pc_count, ws_mobile_count
+			SELECT sampled_at, online_users, online_devices, ws_pc_count, ws_mobile_count, platform_json
 			FROM agent_online_snapshots
 			WHERE sampled_at >= $1
 			ORDER BY sampled_at DESC
@@ -76,18 +76,69 @@ func (r *loomexAgentRepository) ListOnlineSnapshots(ctx context.Context, since t
 	defer rows.Close()
 	for rows.Next() {
 		var item service.LoomexAgentOnlineSnapshot
+		var platBytes []byte
 		if err := rows.Scan(
 			&item.SampledAt,
 			&item.OnlineUsers,
 			&item.OnlineDevices,
 			&item.WSPCCount,
 			&item.WSMobileCount,
+			&platBytes,
 		); err != nil {
 			return nil, err
 		}
+		if len(platBytes) > 0 {
+			var plat map[string]int
+			if json.Unmarshal(platBytes, &plat) == nil && len(plat) > 0 {
+				item.PlatformJSON = plat
+				mobileCnt := 0
+				for k, v := range plat {
+					if service.IsMobileLoomexAgentOS(k) {
+						mobileCnt += v
+					}
+				}
+				item.MobileOnlineDevices = mobileCnt
+			}
+		}
+		if item.WSMobileCount > item.MobileOnlineDevices {
+			item.MobileOnlineDevices = item.WSMobileCount
+		}
+		desktopCnt := item.OnlineDevices - item.MobileOnlineDevices
+		if desktopCnt < 0 {
+			desktopCnt = 0
+		}
+		item.DesktopOnlineDevices = desktopCnt
 		out = append(out, item)
 	}
 	return out, rows.Err()
+}
+
+func (r *loomexAgentRepository) GetAllTimeMobileOnlinePeak(ctx context.Context) (int, *time.Time, error) {
+	if r == nil || r.db == nil {
+		return 0, nil, nil
+	}
+	var peak int
+	var sampledAt time.Time
+	err := r.db.QueryRowContext(
+		ctx,
+		`SELECT
+			GREATEST(
+				ws_mobile_count,
+				COALESCE((platform_json->>'ios')::int, 0) + COALESCE((platform_json->>'android')::int, 0)
+			) AS mobile_cnt,
+			sampled_at
+		 FROM agent_online_snapshots
+		 ORDER BY mobile_cnt DESC, sampled_at DESC
+		 LIMIT 1`,
+	).Scan(&peak, &sampledAt)
+	if err != nil {
+		return 0, nil, nil
+	}
+	if peak <= 0 {
+		return 0, nil, nil
+	}
+	t := sampledAt.UTC()
+	return peak, &t, nil
 }
 
 func (r *loomexAgentRepository) CleanupOldOnlineSnapshots(ctx context.Context, olderThan time.Time) error {
@@ -100,8 +151,10 @@ func (r *loomexAgentRepository) CleanupOldOnlineSnapshots(ctx context.Context, o
 
 func (r *loomexAgentRepository) GetDeviceAssetSummary(ctx context.Context, now time.Time) (service.LoomexAgentDeviceAssetSummary, error) {
 	summary := service.LoomexAgentDeviceAssetSummary{
-		OSArchBreakdown: make(map[string]int),
-		VersionAll7d:    make(map[string]int),
+		OSArchBreakdown:    make(map[string]int),
+		VersionAll7d:       make(map[string]int),
+		MobileOSBreakdown:  make(map[string]int),
+		MobileVersionAll7d: make(map[string]int),
 	}
 	if r == nil || r.db == nil {
 		return summary, nil
@@ -184,6 +237,78 @@ func (r *loomexAgentRepository) GetDeviceAssetSummary(ctx context.Context, now t
 			}
 		}
 	}
+
+	// Mobile app historical & active asset breakdown (ios / android)
+	_ = r.db.QueryRowContext(
+		ctx,
+		`SELECT
+			COUNT(*) AS total_devices,
+			COUNT(DISTINCT user_id) AS total_users,
+			COUNT(*) FILTER (WHERE created_at >= $1) AS new_today,
+			COUNT(*) FILTER (WHERE created_at >= $2) AS new_7d,
+			COUNT(*) FILTER (WHERE last_seen_at >= $1) AS active_today_devices,
+			COUNT(DISTINCT user_id) FILTER (WHERE last_seen_at >= $1) AS active_today_users,
+			COUNT(*) FILTER (WHERE last_seen_at >= $2) AS active_7d_devices,
+			COUNT(DISTINCT user_id) FILTER (WHERE last_seen_at >= $2) AS active_7d_users,
+			COUNT(*) FILTER (WHERE last_seen_at >= $3) AS active_30d_devices,
+			COUNT(DISTINCT user_id) FILTER (WHERE last_seen_at >= $3) AS active_30d_users
+		 FROM agent_devices
+		 WHERE LOWER(TRIM(os)) IN ('ios', 'android')`,
+		todayStart,
+		ago7d,
+		ago30d,
+	).Scan(
+		&summary.MobileTotalDevices,
+		&summary.MobileTotalUsers,
+		&summary.MobileNewDevicesToday,
+		&summary.MobileNewDevices7d,
+		&summary.MobileActiveDevicesToday,
+		&summary.MobileActiveUsersToday,
+		&summary.MobileActiveDevices7d,
+		&summary.MobileActiveUsers7d,
+		&summary.MobileActiveDevices30d,
+		&summary.MobileActiveUsers30d,
+	)
+
+	mOsRows, err := r.db.QueryContext(
+		ctx,
+		`SELECT LOWER(TRIM(os)) AS os_name, COUNT(*) AS cnt
+		 FROM agent_devices
+		 WHERE LOWER(TRIM(os)) IN ('ios', 'android')
+		 GROUP BY 1`,
+	)
+	if err == nil {
+		defer mOsRows.Close()
+		for mOsRows.Next() {
+			var k string
+			var cnt int
+			if mOsRows.Scan(&k, &cnt) == nil {
+				summary.MobileOSBreakdown[k] = cnt
+			}
+		}
+	}
+
+	mVerRows, err := r.db.QueryContext(
+		ctx,
+		`SELECT COALESCE(NULLIF(TRIM(app_version), ''), 'unknown') AS ver, COUNT(*) AS cnt
+		 FROM agent_devices
+		 WHERE LOWER(TRIM(os)) IN ('ios', 'android') AND last_seen_at >= $1
+		 GROUP BY 1
+		 ORDER BY cnt DESC
+		 LIMIT 12`,
+		ago7d,
+	)
+	if err == nil {
+		defer mVerRows.Close()
+		for mVerRows.Next() {
+			var k string
+			var cnt int
+			if mVerRows.Scan(&k, &cnt) == nil {
+				summary.MobileVersionAll7d[k] = cnt
+			}
+		}
+	}
+
 	return summary, nil
 }
 

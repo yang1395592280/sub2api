@@ -29,25 +29,39 @@ var ErrLoomexAgentInvalidOpsNotice = errors.New("invalid loomex agent ops notice
 // ── Phase 1: Realtime Overview, Online Snapshots & Device Management ──
 
 type LoomexAgentOnlineSnapshot struct {
-	SampledAt     time.Time      `json:"sampled_at"`
-	OnlineUsers   int            `json:"online_users"`
-	OnlineDevices int            `json:"online_devices"`
-	WSPCCount     int            `json:"ws_pc_count"`
-	WSMobileCount int            `json:"ws_mobile_count"`
-	PlatformJSON  map[string]int `json:"platform_breakdown,omitempty"`
-	VersionJSON   map[string]int `json:"version_breakdown,omitempty"`
+	SampledAt            time.Time      `json:"sampled_at"`
+	OnlineUsers          int            `json:"online_users"`
+	OnlineDevices        int            `json:"online_devices"`
+	DesktopOnlineDevices int            `json:"desktop_online_devices"`
+	MobileOnlineDevices  int            `json:"mobile_online_devices"`
+	WSPCCount            int            `json:"ws_pc_count"`
+	WSMobileCount        int            `json:"ws_mobile_count"`
+	PlatformJSON         map[string]int `json:"platform_breakdown,omitempty"`
+	VersionJSON          map[string]int `json:"version_breakdown,omitempty"`
 }
 
 type LoomexAgentDeviceAssetSummary struct {
-	TotalDevices      int64          `json:"total_devices"`
-	TotalUsers        int64          `json:"total_users"`
-	NewDevicesToday   int64          `json:"new_devices_today"`
-	NewDevices7d      int64          `json:"new_devices_7d"`
-	ActiveDevices7d   int64          `json:"active_devices_7d"`
-	ActiveDevices30d  int64          `json:"active_devices_30d"`
-	DormantDevices14d int64          `json:"dormant_devices_14d"`
-	OSArchBreakdown   map[string]int `json:"os_arch_breakdown"`
-	VersionAll7d      map[string]int `json:"version_all_7d"`
+	TotalDevices             int64          `json:"total_devices"`
+	TotalUsers               int64          `json:"total_users"`
+	NewDevicesToday          int64          `json:"new_devices_today"`
+	NewDevices7d             int64          `json:"new_devices_7d"`
+	ActiveDevices7d          int64          `json:"active_devices_7d"`
+	ActiveDevices30d         int64          `json:"active_devices_30d"`
+	DormantDevices14d        int64          `json:"dormant_devices_14d"`
+	OSArchBreakdown          map[string]int `json:"os_arch_breakdown"`
+	VersionAll7d             map[string]int `json:"version_all_7d"`
+	MobileTotalDevices       int64          `json:"mobile_total_devices"`
+	MobileTotalUsers         int64          `json:"mobile_total_users"`
+	MobileNewDevicesToday    int64          `json:"mobile_new_devices_today"`
+	MobileNewDevices7d       int64          `json:"mobile_new_devices_7d"`
+	MobileActiveDevicesToday int64          `json:"mobile_active_devices_today"`
+	MobileActiveUsersToday   int64          `json:"mobile_active_users_today"`
+	MobileActiveDevices7d    int64          `json:"mobile_active_devices_7d"`
+	MobileActiveUsers7d      int64          `json:"mobile_active_users_7d"`
+	MobileActiveDevices30d   int64          `json:"mobile_active_devices_30d"`
+	MobileActiveUsers30d     int64          `json:"mobile_active_users_30d"`
+	MobileOSBreakdown        map[string]int `json:"mobile_os_breakdown"`
+	MobileVersionAll7d       map[string]int `json:"mobile_version_all_7d"`
 }
 
 type LoomexAgentVersionHealth struct {
@@ -60,16 +74,23 @@ type LoomexAgentVersionHealth struct {
 }
 
 type LoomexAgentRealtimeOverview struct {
-	OnlineStats     *LoomexAgentOnlineStats       `json:"online_stats"`
-	Assets          LoomexAgentDeviceAssetSummary `json:"assets"`
-	VersionHealth   LoomexAgentVersionHealth      `json:"version_health"`
-	Snapshots       []LoomexAgentOnlineSnapshot   `json:"snapshots"`
-	PeakUsers24h    int                           `json:"peak_users_24h"`
-	PeakDevices24h  int                           `json:"peak_devices_24h"`
-	WSPCCount       int                           `json:"ws_pc_count"`
-	WSMobileCount   int                           `json:"ws_mobile_count"`
-	WSPairedUsers   int                           `json:"ws_paired_users"`
-	RemoteSyncUsers int                           `json:"remote_sync_users"`
+	OnlineStats              *LoomexAgentOnlineStats       `json:"online_stats"`
+	Assets                   LoomexAgentDeviceAssetSummary `json:"assets"`
+	VersionHealth            LoomexAgentVersionHealth      `json:"version_health"`
+	Snapshots                []LoomexAgentOnlineSnapshot   `json:"snapshots"`
+	PeakUsers24h             int                           `json:"peak_users_24h"`
+	PeakDevices24h           int                           `json:"peak_devices_24h"`
+	DesktopOnlineUsers       int                           `json:"desktop_online_users"`
+	DesktopOnlineDevices     int                           `json:"desktop_online_devices"`
+	MobileOnlineUsers        int                           `json:"mobile_online_users"`
+	MobileOnlineDevices      int                           `json:"mobile_online_devices"`
+	PeakMobileDevices24h     int                           `json:"peak_mobile_devices_24h"`
+	PeakMobileDevicesAllTime int                           `json:"peak_mobile_devices_all_time"`
+	PeakMobileAt             *time.Time                    `json:"peak_mobile_at,omitempty"`
+	WSPCCount                int                           `json:"ws_pc_count"`
+	WSMobileCount            int                           `json:"ws_mobile_count"`
+	WSPairedUsers            int                           `json:"ws_paired_users"`
+	RemoteSyncUsers          int                           `json:"remote_sync_users"`
 }
 
 type LoomexAgentAdminDeviceFilter struct {
@@ -421,6 +442,7 @@ type LoomexAgentOpsNotice struct {
 type LoomexAgentAnalyticsRepository interface {
 	SaveOnlineSnapshot(ctx context.Context, snap LoomexAgentOnlineSnapshot) error
 	ListOnlineSnapshots(ctx context.Context, since time.Time, limit int) ([]LoomexAgentOnlineSnapshot, error)
+	GetAllTimeMobileOnlinePeak(ctx context.Context) (int, *time.Time, error)
 	CleanupOldOnlineSnapshots(ctx context.Context, olderThan time.Time) error
 	GetDeviceAssetSummary(ctx context.Context, now time.Time) (LoomexAgentDeviceAssetSummary, error)
 	ListAllDevicesAdmin(ctx context.Context, filter LoomexAgentAdminDeviceFilter, onlineKeys map[string]bool) ([]LoomexAgentAdminDeviceItem, int64, error)
@@ -743,15 +765,25 @@ func (s *LoomexAgentService) GetRealtimeOverview(ctx context.Context, hours int)
 		onlineStats.Devices[i].WSConnected = wsDeviceSet[key]
 	}
 
+	effectiveMobileOnline := onlineStats.MobileOnlineDevices
+	if wsMobile > effectiveMobileOnline {
+		effectiveMobileOnline = wsMobile
+	}
 	out := &LoomexAgentRealtimeOverview{
-		OnlineStats:     onlineStats,
-		Snapshots:       []LoomexAgentOnlineSnapshot{},
-		PeakUsers24h:    onlineStats.OnlineUsers,
-		PeakDevices24h:  onlineStats.OnlineDevices,
-		WSPCCount:       wsPC,
-		WSMobileCount:   wsMobile,
-		WSPairedUsers:   wsPaired,
-		RemoteSyncUsers: len(wsDeviceSet),
+		OnlineStats:              onlineStats,
+		Snapshots:                []LoomexAgentOnlineSnapshot{},
+		PeakUsers24h:             onlineStats.OnlineUsers,
+		PeakDevices24h:           onlineStats.OnlineDevices,
+		DesktopOnlineUsers:       onlineStats.DesktopOnlineUsers,
+		DesktopOnlineDevices:     onlineStats.DesktopOnlineDevices,
+		MobileOnlineUsers:        onlineStats.MobileOnlineUsers,
+		MobileOnlineDevices:      effectiveMobileOnline,
+		PeakMobileDevices24h:     effectiveMobileOnline,
+		PeakMobileDevicesAllTime: effectiveMobileOnline,
+		WSPCCount:                wsPC,
+		WSMobileCount:            wsMobile,
+		WSPairedUsers:            wsPaired,
+		RemoteSyncUsers:          len(wsDeviceSet),
 	}
 
 	if repo := s.analyticsRepo(); repo != nil {
@@ -769,17 +801,35 @@ func (s *LoomexAgentService) GetRealtimeOverview(ctx context.Context, hours int)
 				if sn.OnlineDevices > out.PeakDevices24h {
 					out.PeakDevices24h = sn.OnlineDevices
 				}
+				mCnt := sn.MobileOnlineDevices
+				if sn.WSMobileCount > mCnt {
+					mCnt = sn.WSMobileCount
+				}
+				if mCnt > out.PeakMobileDevices24h {
+					out.PeakMobileDevices24h = mCnt
+				}
+			}
+		}
+		if peakMobile, peakAt, err := repo.GetAllTimeMobileOnlinePeak(ctx); err == nil {
+			if peakMobile > out.PeakMobileDevicesAllTime {
+				out.PeakMobileDevicesAllTime = peakMobile
+				out.PeakMobileAt = peakAt
+			} else if out.PeakMobileDevicesAllTime > 0 && out.PeakMobileAt == nil {
+				t := now
+				out.PeakMobileAt = &t
 			}
 		}
 	}
 
 	// Append current live point so the chart always ends at "now".
 	out.Snapshots = append(out.Snapshots, LoomexAgentOnlineSnapshot{
-		SampledAt:     time.Now().UTC(),
-		OnlineUsers:   onlineStats.OnlineUsers,
-		OnlineDevices: onlineStats.OnlineDevices,
-		WSPCCount:     wsPC,
-		WSMobileCount: wsMobile,
+		SampledAt:            time.Now().UTC(),
+		OnlineUsers:          onlineStats.OnlineUsers,
+		OnlineDevices:        onlineStats.OnlineDevices,
+		DesktopOnlineDevices: onlineStats.DesktopOnlineDevices,
+		MobileOnlineDevices:  effectiveMobileOnline,
+		WSPCCount:            wsPC,
+		WSMobileCount:        wsMobile,
 	})
 
 	// Compute version health against cached latest release (best-effort, non-blocking fallback).

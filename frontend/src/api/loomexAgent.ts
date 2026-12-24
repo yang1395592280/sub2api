@@ -66,6 +66,7 @@ export interface LoomexAgentOnlineDevice {
   device_name: string
   os: string
   arch: string
+  client_type?: 'desktop' | 'mobile' | string
   app_version: string
   ip: string
   ws_connected?: boolean
@@ -75,8 +76,14 @@ export interface LoomexAgentOnlineDevice {
 export interface LoomexAgentOnlineStats {
   online_users: number
   online_devices: number
+  desktop_online_users?: number
+  desktop_online_devices?: number
+  mobile_online_users?: number
+  mobile_online_devices?: number
   platform_breakdown: Record<string, number>
   version_breakdown: Record<string, number>
+  mobile_platform_breakdown?: Record<string, number>
+  mobile_version_breakdown?: Record<string, number>
   devices: LoomexAgentOnlineDevice[]
   settings: LoomexAgentSettings
 }
@@ -85,6 +92,8 @@ export interface LoomexAgentOnlineSnapshot {
   sampled_at: string
   online_users: number
   online_devices: number
+  desktop_online_devices?: number
+  mobile_online_devices?: number
   ws_pc_count: number
   ws_mobile_count: number
 }
@@ -99,6 +108,18 @@ export interface LoomexAgentDeviceAssetSummary {
   dormant_devices_14d: number
   os_arch_breakdown: Record<string, number>
   version_all_7d: Record<string, number>
+  mobile_total_devices?: number
+  mobile_total_users?: number
+  mobile_new_devices_today?: number
+  mobile_new_devices_7d?: number
+  mobile_active_devices_today?: number
+  mobile_active_users_today?: number
+  mobile_active_devices_7d?: number
+  mobile_active_users_7d?: number
+  mobile_active_devices_30d?: number
+  mobile_active_users_30d?: number
+  mobile_os_breakdown?: Record<string, number>
+  mobile_version_all_7d?: Record<string, number>
 }
 
 export interface LoomexAgentVersionHealth {
@@ -117,6 +138,13 @@ export interface LoomexAgentRealtimeOverview {
   snapshots: LoomexAgentOnlineSnapshot[]
   peak_users_24h: number
   peak_devices_24h: number
+  desktop_online_users?: number
+  desktop_online_devices?: number
+  mobile_online_users?: number
+  mobile_online_devices?: number
+  peak_mobile_devices_24h?: number
+  peak_mobile_devices_all_time?: number
+  peak_mobile_at?: string
   ws_pc_count: number
   ws_mobile_count: number
   ws_paired_users: number
