@@ -14,6 +14,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/lib/pq"
+	"golang.org/x/sync/errgroup"
 )
 
 // GetUserStatsAggregated returns aggregated usage statistics for a user using database-level aggregation
@@ -1385,72 +1386,101 @@ func (r *usageLogRepository) GetStatsWithFilters(ctx context.Context, filters Us
 
 	stats := &UsageStats{}
 	var totalAccountCost float64
-	rows, err := r.sql.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
 
-	for rows.Next() {
-		var (
-			inboundGrouped, upstreamGrouped                                      int
-			inboundEndpoint, upstreamEndpoint                                    sql.NullString
-			requests, inputTokens, outputTokens, cacheCreationTokens, cacheReads int64
-			cost, actualCost, loomexDiscountSaved, accountCost, averageDurationMs float64
-		)
-		if err := rows.Scan(
-			&inboundGrouped,
-			&upstreamGrouped,
-			&inboundEndpoint,
-			&upstreamEndpoint,
-			&requests,
-			&inputTokens,
-			&outputTokens,
-			&cacheCreationTokens,
-			&cacheReads,
-			&cost,
-			&actualCost,
-			&loomexDiscountSaved,
-			&accountCost,
-			&averageDurationMs,
-		); err != nil {
+	runMainStatsQuery := func(qCtx context.Context) error {
+		rows, err := r.sql.QueryContext(qCtx, query, args...)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = rows.Close() }()
+
+		for rows.Next() {
+			var (
+				inboundGrouped, upstreamGrouped                                       int
+				inboundEndpoint, upstreamEndpoint                                     sql.NullString
+				requests, inputTokens, outputTokens, cacheCreationTokens, cacheReads  int64
+				cost, actualCost, loomexDiscountSaved, accountCost, averageDurationMs float64
+			)
+			if err := rows.Scan(
+				&inboundGrouped,
+				&upstreamGrouped,
+				&inboundEndpoint,
+				&upstreamEndpoint,
+				&requests,
+				&inputTokens,
+				&outputTokens,
+				&cacheCreationTokens,
+				&cacheReads,
+				&cost,
+				&actualCost,
+				&loomexDiscountSaved,
+				&accountCost,
+				&averageDurationMs,
+			); err != nil {
+				return err
+			}
+
+			totalTokens := inputTokens + outputTokens + cacheCreationTokens + cacheReads
+
+			switch {
+			case inboundGrouped == 1 && upstreamGrouped == 1:
+				stats.TotalRequests = requests
+				stats.TotalInputTokens = inputTokens
+				stats.TotalOutputTokens = outputTokens
+				stats.TotalCacheCreationTokens = cacheCreationTokens
+				stats.TotalCacheReadTokens = cacheReads
+				stats.TotalCacheTokens = cacheCreationTokens + cacheReads
+				stats.TotalCost = cost
+				stats.TotalActualCost = actualCost
+				stats.LoomexDiscountSaved = loomexDiscountSaved
+				totalAccountCost = accountCost
+				stats.AverageDurationMs = averageDurationMs
+			case inboundGrouped == 0 && upstreamGrouped == 1:
+				stats.Endpoints = append(stats.Endpoints, EndpointStat{
+					Endpoint: inboundEndpoint.String, Requests: requests, TotalTokens: totalTokens,
+					Cost: cost, ActualCost: actualCost, AccountCost: accountCost,
+				})
+			case inboundGrouped == 1 && upstreamGrouped == 0:
+				stats.UpstreamEndpoints = append(stats.UpstreamEndpoints, EndpointStat{
+					Endpoint: upstreamEndpoint.String, Requests: requests, TotalTokens: totalTokens,
+					Cost: cost, ActualCost: actualCost, AccountCost: accountCost,
+				})
+			case inboundGrouped == 0 && upstreamGrouped == 0:
+				stats.EndpointPaths = append(stats.EndpointPaths, EndpointStat{
+					Endpoint: inboundEndpoint.String + " -> " + upstreamEndpoint.String,
+					Requests: requests, TotalTokens: totalTokens, Cost: cost, ActualCost: actualCost, AccountCost: accountCost,
+				})
+			}
+		}
+		return rows.Err()
+	}
+
+	if r.db != nil {
+		// 主统计与钱包拆分查询互不依赖，并发执行以减少一次完整扫描等待
+		walletQuery := fmt.Sprintf(`WITH scoped AS (SELECT user_id,api_key_id,request_id,actual_cost,billing_type FROM usage_logs %s)
+		SELECT COALESCE(SUM(-w.paid_delta),0),COALESCE(SUM(-w.checkin_delta-w.liyu_delta-w.gift_delta),0),
+		COALESCE(SUM(CASE WHEN w.id IS NULL AND s.billing_type=0 THEN s.actual_cost ELSE 0 END),0)
+		FROM scoped s LEFT JOIN wallet_transactions w ON w.user_id=s.user_id AND w.api_key_id=s.api_key_id
+		AND w.operation_id=s.request_id AND w.event_type='usage'`, buildWhere(conditions))
+
+		var walletPaid, walletWelfare, walletUnclassified float64
+		g, gCtx := errgroup.WithContext(ctx)
+		g.Go(func() error {
+			return runMainStatsQuery(gCtx)
+		})
+		g.Go(func() error {
+			return r.db.QueryRowContext(gCtx, walletQuery, args...).Scan(&walletPaid, &walletWelfare, &walletUnclassified)
+		})
+		if err := g.Wait(); err != nil {
 			return nil, err
 		}
-
-		totalTokens := inputTokens + outputTokens + cacheCreationTokens + cacheReads
-
-		switch {
-		case inboundGrouped == 1 && upstreamGrouped == 1:
-			stats.TotalRequests = requests
-			stats.TotalInputTokens = inputTokens
-			stats.TotalOutputTokens = outputTokens
-			stats.TotalCacheCreationTokens = cacheCreationTokens
-			stats.TotalCacheReadTokens = cacheReads
-			stats.TotalCacheTokens = cacheCreationTokens + cacheReads
-			stats.TotalCost = cost
-			stats.TotalActualCost = actualCost
-			stats.LoomexDiscountSaved = loomexDiscountSaved
-			totalAccountCost = accountCost
-			stats.AverageDurationMs = averageDurationMs
-		case inboundGrouped == 0 && upstreamGrouped == 1:
-			stats.Endpoints = append(stats.Endpoints, EndpointStat{
-				Endpoint: inboundEndpoint.String, Requests: requests, TotalTokens: totalTokens,
-				Cost: cost, ActualCost: actualCost, AccountCost: accountCost,
-			})
-		case inboundGrouped == 1 && upstreamGrouped == 0:
-			stats.UpstreamEndpoints = append(stats.UpstreamEndpoints, EndpointStat{
-				Endpoint: upstreamEndpoint.String, Requests: requests, TotalTokens: totalTokens,
-				Cost: cost, ActualCost: actualCost, AccountCost: accountCost,
-			})
-		case inboundGrouped == 0 && upstreamGrouped == 0:
-			stats.EndpointPaths = append(stats.EndpointPaths, EndpointStat{
-				Endpoint: inboundEndpoint.String + " -> " + upstreamEndpoint.String,
-				Requests: requests, TotalTokens: totalTokens, Cost: cost, ActualCost: actualCost, AccountCost: accountCost,
-			})
+		stats.WalletPaidCost = walletPaid
+		stats.WalletWelfareCost = walletWelfare
+		stats.WalletUnclassifiedCost = walletUnclassified
+	} else {
+		if err := runMainStatsQuery(ctx); err != nil {
+			return nil, err
 		}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
 	}
 
 	sortEndpointStats := func(values []EndpointStat) {
@@ -1467,20 +1497,6 @@ func (r *usageLogRepository) GetStatsWithFilters(ctx context.Context, filters Us
 
 	stats.TotalAccountCost = &totalAccountCost
 	stats.TotalTokens = stats.TotalInputTokens + stats.TotalOutputTokens + stats.TotalCacheTokens
-
-	if r.db != nil {
-		if err := rows.Close(); err != nil {
-			return nil, err
-		}
-		walletQuery := fmt.Sprintf(`WITH scoped AS (SELECT user_id,api_key_id,request_id,actual_cost,billing_type FROM usage_logs %s)
-		SELECT COALESCE(SUM(-w.paid_delta),0),COALESCE(SUM(-w.checkin_delta-w.liyu_delta-w.gift_delta),0),
-		COALESCE(SUM(CASE WHEN w.id IS NULL AND s.billing_type=0 THEN s.actual_cost ELSE 0 END),0)
-		FROM scoped s LEFT JOIN wallet_transactions w ON w.user_id=s.user_id AND w.api_key_id=s.api_key_id
-		AND w.operation_id=s.request_id AND w.event_type='usage'`, buildWhere(conditions))
-		if err := r.db.QueryRowContext(ctx, walletQuery, args...).Scan(&stats.WalletPaidCost, &stats.WalletWelfareCost, &stats.WalletUnclassifiedCost); err != nil {
-			return nil, err
-		}
-	}
 	return stats, nil
 }
 

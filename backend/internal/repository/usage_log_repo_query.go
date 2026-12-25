@@ -202,15 +202,18 @@ func loomexDiscountSavedExpr(alias string) string {
 		uaCol = alias + ".user_agent"
 		actualCol = alias + ".actual_cost"
 	}
+	// 先用纯字符串子串短路跳过不含折扣标记的绝大多数请求，避免逐行触发正则引擎；
+	// 正则捕获组仅匹配 [0-9]+(?:\.[0-9]+)?，非空时无需二次 ~ 校验。
 	extracted := fmt.Sprintf(`SUBSTRING(COALESCE(%s, '') FROM '(?i)loomex-agent/discount=([0-9]+(?:\.[0-9]+)?)')`, uaCol)
 	return fmt.Sprintf(`CASE
 		WHEN %s > 0
-			AND %s ~ '^[0-9]+(\.[0-9]+)?$'
+			AND STRPOS(LOWER(COALESCE(%s, '')), 'loomex-agent/discount=') > 0
+			AND %s IS NOT NULL
 			AND CAST(%s AS DOUBLE PRECISION) > 0
 			AND CAST(%s AS DOUBLE PRECISION) < 1
 		THEN (%s / CAST(%s AS DOUBLE PRECISION)) - %s
 		ELSE 0
-	END`, actualCol, extracted, extracted, extracted, actualCol, extracted, actualCol)
+	END`, actualCol, uaCol, extracted, extracted, extracted, actualCol, extracted, actualCol)
 }
 
 func appendClientSourceWhereCondition(conditions []string, clientSource string, alias string) []string {
