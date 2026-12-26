@@ -20,7 +20,7 @@
             </span>
           </div>
           <p class="mt-1 text-xs text-gray-500">
-            每日一次由服务端统一聚合 HN / GitHub / RSS / Reddit / Telegram，经 AI 评分去重与深度拆解后下发至全站 Loomex Agent「消息中心」。
+            每日一次由服务端统一聚合 V2EX / 掘金 / B站 / 百度热搜 / 头条 / IT之家 / 虎嗅 / GitHub / HN 等信源，经 AI 筛选去重与网感锐评后下发至全站 Loomex Agent「消息中心」。
           </p>
         </div>
         <div class="flex items-center gap-2">
@@ -171,10 +171,38 @@
         />
       </label>
 
+      <!-- Style Presets Bar -->
+      <div class="rounded-xl border border-primary-200/70 bg-primary-50/40 p-3.5 dark:border-primary-800/50 dark:bg-primary-950/20">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div class="text-xs font-semibold text-gray-800 dark:text-gray-100">一键套用内容风格与信源预设</div>
+            <div class="mt-0.5 text-[11px] text-gray-500">不会改动你的 API Base URL、API Key 与模型配置，套用后点击底部「保存简讯配置」生效。</div>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <button type="button" class="btn btn-secondary px-2.5 py-1 text-xs" @click="applyStylePreset('balanced')">
+              🍉 摸鱼吃瓜 + AI 均衡双拼（50/50）
+            </button>
+            <button type="button" class="btn btn-secondary px-2.5 py-1 text-xs" @click="applyStylePreset('moyu')">
+              🍿 纯互联网摸鱼吃瓜
+            </button>
+            <button type="button" class="btn btn-secondary px-2.5 py-1 text-xs" @click="applyStylePreset('geek')">
+              ⚡ 纯硬核 AI / 极客
+            </button>
+          </div>
+        </div>
+        <div v-if="presetNotice" class="mt-2 text-xs font-medium text-primary-600 dark:text-primary-400">
+          {{ presetNotice }}
+        </div>
+      </div>
+
       <!-- Sources Grid -->
       <div class="space-y-3 rounded-xl border border-gray-200/80 p-4 dark:border-dark-700">
         <div class="text-sm font-medium">抓取信源开关</div>
         <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          <label class="flex items-center gap-2 text-sm font-medium text-primary-700 dark:text-primary-300">
+            <input v-model="form.sources.china_hot_enabled" type="checkbox" />
+            中文摸鱼热榜（已选 {{ form.sources.china_hot_sources.length }} 个）
+          </label>
           <label class="flex items-center gap-2 text-sm">
             <input v-model="form.sources.hackernews_enabled" type="checkbox" />
             Hacker News 热门（阈值 ≥ {{ form.sources.hackernews_min_score }} 分）
@@ -185,7 +213,7 @@
           </label>
           <label class="flex items-center gap-2 text-sm">
             <input v-model="form.sources.rss_enabled" type="checkbox" />
-            精选技术 / AI 官方 RSS（{{ form.sources.rss_feeds.filter((f) => f.enabled).length }} 个启用）
+            精选中文吃瓜 / 科技 RSS（{{ form.sources.rss_feeds.filter((f) => f.enabled).length }} 个启用）
           </label>
           <label class="flex items-center gap-2 text-sm">
             <input v-model="form.sources.reddit_enabled" type="checkbox" />
@@ -194,6 +222,29 @@
           <label class="flex items-center gap-2 text-sm">
             <input v-model="form.sources.telegram_enabled" type="checkbox" />
             Telegram 公开频道（{{ telegramText || '无' }}）
+          </label>
+        </div>
+
+        <!-- Chinese Hot-List Platform Chips -->
+        <div v-if="form.sources.china_hot_enabled" class="flex flex-wrap items-center gap-2 pt-1">
+          <span class="text-xs text-gray-500">热榜平台：</span>
+          <label
+            v-for="opt in chinaHotOptions"
+            :key="opt.key"
+            class="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs transition-colors"
+            :class="
+              form.sources.china_hot_sources.includes(opt.key)
+                ? 'border-primary-400 bg-primary-50 text-primary-700 dark:border-primary-600 dark:bg-primary-900/30 dark:text-primary-300'
+                : 'border-gray-200 text-gray-500 dark:border-dark-700 dark:text-gray-400'
+            "
+          >
+            <input
+              type="checkbox"
+              class="sr-only"
+              :checked="form.sources.china_hot_sources.includes(opt.key)"
+              @change="toggleChinaHotSource(opt.key)"
+            />
+            <span>{{ opt.label }}</span>
           </label>
         </div>
 
@@ -319,18 +370,29 @@ import {
   type LoomexDailyBriefingStatus
 } from '@/api/loomexAgent'
 
+const chinaHotOptions = [
+  { key: 'v2ex', label: 'V2EX 热门' },
+  { key: 'juejin', label: '掘金热榜' },
+  { key: 'bilibili', label: 'B站热门' },
+  { key: 'baidu', label: '百度热搜' },
+  { key: 'toutiao', label: '头条热榜' },
+  { key: 'zhihu_daily', label: '知乎日报' }
+]
+
 const defaultSources = () => ({
+  china_hot_enabled: true,
+  china_hot_sources: ['v2ex', 'juejin', 'bilibili', 'baidu', 'toutiao', 'zhihu_daily'] as string[],
   hackernews_enabled: true,
-  hackernews_limit: 25,
-  hackernews_min_score: 80,
+  hackernews_limit: 15,
+  hackernews_min_score: 120,
   github_enabled: true,
   github_repos: [] as string[],
   rss_enabled: true,
   rss_feeds: [] as Array<{ name: string; url: string; profile: string; enabled: boolean }>,
-  reddit_enabled: true,
+  reddit_enabled: false,
   reddit_subreddits: [] as string[],
-  telegram_enabled: false,
-  telegram_channels: [] as string[]
+  telegram_enabled: true,
+  telegram_channels: ['zaihuapd'] as string[]
 })
 
 const config = ref<LoomexDailyBriefingConfigView>({
@@ -369,6 +431,7 @@ const form = ref<LoomexDailyBriefingConfigUpdateReq>({
 
 const apiKeyInput = ref('')
 const showApiKey = ref(false)
+const presetNotice = ref('')
 const githubReposText = ref('')
 const redditText = ref('')
 const telegramText = ref('')
@@ -409,6 +472,102 @@ function addRssFeed() {
   })
 }
 
+function toggleChinaHotSource(key: string) {
+  const list = form.value.sources.china_hot_sources || []
+  if (list.includes(key)) {
+    form.value.sources.china_hot_sources = list.filter((k) => k !== key)
+  } else {
+    form.value.sources.china_hot_sources = [...list, key]
+  }
+}
+
+function applyStylePreset(preset: 'balanced' | 'moyu' | 'geek') {
+  if (preset === 'balanced') {
+    form.value.custom_prompt =
+      '50% 互联网摸鱼吃瓜（大厂八卦、职场热议、V2EX 神帖、数码翻车、游戏与全网热梗）+ 50% 精选 AI 大新闻与好玩实用的开源工具；过滤枯燥纯学术论文、官话通稿与营销水文。'
+    form.value.sources = {
+      china_hot_enabled: true,
+      china_hot_sources: ['v2ex', 'juejin', 'bilibili', 'baidu', 'toutiao', 'zhihu_daily'],
+      hackernews_enabled: true,
+      hackernews_limit: 15,
+      hackernews_min_score: 120,
+      github_enabled: true,
+      github_repos: ['openai/codex', 'anthropics/claude-code', 'astral-sh/uv'],
+      rss_enabled: true,
+      rss_feeds: [
+        { name: 'IT之家', url: 'https://www.ithome.com/rss/', profile: 'moyu', enabled: true },
+        { name: '虎嗅', url: 'https://www.huxiu.com/rss/0.xml', profile: 'moyu', enabled: true },
+        { name: '少数派', url: 'https://sspai.com/feed', profile: 'moyu', enabled: true },
+        { name: '爱范儿', url: 'https://www.ifanr.com/feed', profile: 'moyu', enabled: true },
+        { name: '机核', url: 'https://www.gcores.com/rss', profile: 'gaming', enabled: true },
+        { name: '阮一峰的网络日志', url: 'https://www.ruanyifeng.com/blog/atom.xml', profile: 'tech-blog', enabled: true },
+        { name: 'OpenAI News', url: 'https://openai.com/news/rss.xml', profile: 'tech-news', enabled: true },
+        { name: 'Simon Willison', url: 'https://simonwillison.net/atom/everything/', profile: 'tech-blog', enabled: true }
+      ],
+      reddit_enabled: false,
+      reddit_subreddits: ['LocalLLaMA'],
+      telegram_enabled: true,
+      telegram_channels: ['zaihuapd']
+    }
+    presetNotice.value = '已填入「🍉 摸鱼吃瓜 + AI 均衡双拼（50/50）」预设，点击下方「保存简讯配置」即可生效。'
+  } else if (preset === 'moyu') {
+    form.value.custom_prompt =
+      '主打互联网摸鱼吃瓜：大厂八卦与翻车、程序员职场吐槽、V2EX/B站高热讨论、数码游戏爆梗与全网热搜大事，轻松好读有神评，过滤枯燥论文与营销水文。'
+    form.value.sources = {
+      china_hot_enabled: true,
+      china_hot_sources: ['v2ex', 'juejin', 'bilibili', 'baidu', 'toutiao', 'zhihu_daily'],
+      hackernews_enabled: false,
+      hackernews_limit: 15,
+      hackernews_min_score: 120,
+      github_enabled: false,
+      github_repos: [],
+      rss_enabled: true,
+      rss_feeds: [
+        { name: 'IT之家', url: 'https://www.ithome.com/rss/', profile: 'moyu', enabled: true },
+        { name: '虎嗅', url: 'https://www.huxiu.com/rss/0.xml', profile: 'moyu', enabled: true },
+        { name: '少数派', url: 'https://sspai.com/feed', profile: 'moyu', enabled: true },
+        { name: '爱范儿', url: 'https://www.ifanr.com/feed', profile: 'moyu', enabled: true },
+        { name: '机核', url: 'https://www.gcores.com/rss', profile: 'gaming', enabled: true },
+        { name: 'Solidot', url: 'https://www.solidot.org/index.rss', profile: 'moyu', enabled: true }
+      ],
+      reddit_enabled: false,
+      reddit_subreddits: [],
+      telegram_enabled: true,
+      telegram_channels: ['zaihuapd']
+    }
+    presetNotice.value = '已填入「🍿 纯互联网摸鱼吃瓜」预设，点击下方「保存简讯配置」即可生效。'
+  } else {
+    form.value.custom_prompt =
+      '重点关注官方大模型发布、AI Coding Agent、工程实践、优质开源项目与效率工具，过滤水文与营销推广。'
+    form.value.sources = {
+      china_hot_enabled: false,
+      china_hot_sources: [],
+      hackernews_enabled: true,
+      hackernews_limit: 25,
+      hackernews_min_score: 80,
+      github_enabled: true,
+      github_repos: ['openai/codex', 'anthropics/claude-code', 'vllm-project/vllm', 'astral-sh/uv'],
+      rss_enabled: true,
+      rss_feeds: [
+        { name: 'Simon Willison', url: 'https://simonwillison.net/atom/everything/', profile: 'tech-blog', enabled: true },
+        { name: 'OpenAI News', url: 'https://openai.com/news/rss.xml', profile: 'tech-news', enabled: true },
+        { name: 'Hugging Face Blog', url: 'https://huggingface.co/blog/feed.xml', profile: 'tech-blog', enabled: true },
+        { name: 'vLLM Blog', url: 'https://blog.vllm.ai/feed.xml', profile: 'tech-blog', enabled: true },
+        { name: 'Cloudflare Blog', url: 'https://blog.cloudflare.com/rss/', profile: 'tech-blog', enabled: true },
+        { name: '阮一峰的网络日志', url: 'https://www.ruanyifeng.com/blog/atom.xml', profile: 'tech-blog', enabled: true }
+      ],
+      reddit_enabled: true,
+      reddit_subreddits: ['LocalLLaMA', 'MachineLearning'],
+      telegram_enabled: false,
+      telegram_channels: ['zaihuapd']
+    }
+    presetNotice.value = '已填入「⚡ 纯硬核 AI / 极客」预设，点击下方「保存简讯配置」即可生效。'
+  }
+  githubReposText.value = (form.value.sources.github_repos || []).join(', ')
+  redditText.value = (form.value.sources.reddit_subreddits || []).join(', ')
+  telegramText.value = (form.value.sources.telegram_channels || []).join(', ')
+}
+
 function applyConfigView(v: LoomexDailyBriefingConfigView) {
   config.value = v
   form.value = {
@@ -426,6 +585,8 @@ function applyConfigView(v: LoomexDailyBriefingConfigView) {
     custom_prompt: v.custom_prompt,
     sources: {
       ...v.sources,
+      china_hot_enabled: Boolean(v.sources.china_hot_enabled),
+      china_hot_sources: [...(v.sources.china_hot_sources || [])],
       rss_feeds: (v.sources.rss_feeds || []).map((f) => ({ ...f }))
     }
   }

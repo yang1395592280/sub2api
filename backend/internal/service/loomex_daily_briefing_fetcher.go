@@ -66,9 +66,10 @@ func isCompetitorOrRelayPromo(title, snippet, rawURL string) bool {
 
 type rawBriefingCandidate struct {
 	ID          string
-	SourceType  string // hackernews | rss | github | reddit | telegram
+	Bucket      string // moyu | ai-tech (used for balanced 50/50 selection when both are present)
+	SourceType  string // hackernews | rss | github | reddit | telegram | v2ex | juejin | bilibili | baidu | toutiao | zhihu
 	SourceName  string
-	Profile     string // tech-news | tech-blog | ai-creator
+	Profile     string // moyu | china-tech | tech-news | tech-blog | ai-creator
 	Title       string
 	URL         string
 	Snippet     string
@@ -101,7 +102,7 @@ func fetchBriefingBytes(ctx context.Context, client *http.Client, targetURL stri
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", "LoomexHorizonBot/1.0 (+https://www.loomex.lol)")
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 LoomexHorizonBot/1.0")
 	req.Header.Set("Accept", "application/json, application/xml, application/rss+xml, application/atom+xml, text/html, */*;q=0.8")
 	for k, v := range extraHeaders {
 		req.Header.Set(k, v)
@@ -173,6 +174,22 @@ func fetchAllBriefingCandidates(ctx context.Context, cfg LoomexDailyBriefingConf
 		fn   func(context.Context) ([]rawBriefingCandidate, error)
 	}
 	var jobs []fetchJob
+
+	if cfg.Sources.ChinaHotEnabled {
+		for _, src := range cfg.Sources.ChinaHotSources {
+			key := strings.ToLower(strings.TrimSpace(src))
+			if key == "" {
+				continue
+			}
+			k := key
+			jobs = append(jobs, fetchJob{
+				name: "ChinaHot:" + k,
+				fn: func(c context.Context) ([]rawBriefingCandidate, error) {
+					return fetchChinaHotSourceCandidates(c, client, k, cutoff)
+				},
+			})
+		}
+	}
 
 	if cfg.Sources.HackerNewsEnabled {
 		limit := cfg.Sources.HackerNewsLimit
@@ -301,15 +318,52 @@ func fetchAllBriefingCandidates(ctx context.Context, cfg LoomexDailyBriefingConf
 			continue
 		}
 		seenTitle[titleKey] = struct{}{}
-		it.ID = fmt.Sprintf("c%d", len(deduped)+1)
+		if it.Bucket == "" {
+			it.Bucket = "ai-tech"
+		}
 		deduped = append(deduped, it)
 	}
 
-	// Cap total candidates sent to LLM to keep token budget predictable
-	if len(deduped) > 90 {
-		deduped = deduped[:90]
+	// Balanced capping: when both moyu and ai-tech buckets are present, preserve up to 48 from each
+	// and interleave them so LLM scoring batches always see a healthy 50/50 mix.
+	var moyuList, techList []rawBriefingCandidate
+	for _, it := range deduped {
+		if it.Bucket == "moyu" {
+			moyuList = append(moyuList, it)
+		} else {
+			techList = append(techList, it)
+		}
 	}
-	return deduped, warnings
+
+	var balanced []rawBriefingCandidate
+	if len(moyuList) > 0 && len(techList) > 0 {
+		if len(moyuList) > 48 {
+			moyuList = moyuList[:48]
+		}
+		if len(techList) > 48 {
+			techList = techList[:48]
+		}
+		maxLen := max(len(moyuList), len(techList))
+		balanced = make([]rawBriefingCandidate, 0, len(moyuList)+len(techList))
+		for i := 0; i < maxLen; i++ {
+			if i < len(moyuList) {
+				balanced = append(balanced, moyuList[i])
+			}
+			if i < len(techList) {
+				balanced = append(balanced, techList[i])
+			}
+		}
+	} else {
+		balanced = deduped
+		if len(balanced) > 90 {
+			balanced = balanced[:90]
+		}
+	}
+
+	for i := range balanced {
+		balanced[i].ID = fmt.Sprintf("c%d", i+1)
+	}
+	return balanced, warnings
 }
 
 func fetchHackerNewsCandidates(
@@ -721,6 +775,20 @@ func fetchRSSFeedCandidates(
 		sourceName = "RSS"
 	}
 
+	bucket := "ai-tech"
+	switch strings.ToLower(profile) {
+	case "moyu", "china-tech", "gaming", "lifestyle":
+		bucket = "moyu"
+	default:
+		lowerName := strings.ToLower(sourceName)
+		for _, kw := range []string{"it之家", "虎嗅", "少数派", "爱范儿", "机核", "solidot", "摸鱼", "吃瓜"} {
+			if strings.Contains(lowerName, kw) {
+				bucket = "moyu"
+				break
+			}
+		}
+	}
+
 	var out []rawBriefingCandidate
 
 	// Try RSS 2.0 first
@@ -739,6 +807,7 @@ func fetchRSSFeedCandidates(
 				snippet = it.Content
 			}
 			out = append(out, rawBriefingCandidate{
+				Bucket:      bucket,
 				SourceType:  "rss",
 				SourceName:  sourceName,
 				Profile:     profile,
@@ -782,6 +851,7 @@ func fetchRSSFeedCandidates(
 			snippet = entry.Content
 		}
 		out = append(out, rawBriefingCandidate{
+			Bucket:      bucket,
 			SourceType:  "rss",
 			SourceName:  sourceName,
 			Profile:     profile,
@@ -888,13 +958,373 @@ func fetchTelegramCandidates(
 			title = string(runes[:64]) + "…"
 		}
 		out = append(out, rawBriefingCandidate{
+			Bucket:      "moyu",
 			SourceType:  "telegram",
 			SourceName:  "TG @" + channel,
-			Profile:     "tech-news",
+			Profile:     "moyu",
 			Title:       title,
 			URL:         strings.TrimSpace(m[2]),
 			Snippet:     text,
 			PublishedAt: pub,
+		})
+	}
+	return out, nil
+}
+
+func fetchChinaHotSourceCandidates(
+	ctx context.Context,
+	client *http.Client,
+	sourceKey string,
+	cutoff time.Time,
+) ([]rawBriefingCandidate, error) {
+	switch sourceKey {
+	case "v2ex":
+		return fetchV2EXHotCandidates(ctx, client, cutoff)
+	case "juejin":
+		return fetchJuejinHotCandidates(ctx, client)
+	case "bilibili":
+		return fetchBilibiliPopularCandidates(ctx, client, cutoff)
+	case "baidu":
+		return fetchBaiduHotCandidates(ctx, client)
+	case "toutiao":
+		return fetchToutiaoHotCandidates(ctx, client)
+	case "zhihu_daily", "zhihu":
+		return fetchZhihuDailyCandidates(ctx, client)
+	default:
+		return nil, nil
+	}
+}
+
+func fetchV2EXHotCandidates(ctx context.Context, client *http.Client, cutoff time.Time) ([]rawBriefingCandidate, error) {
+	raw, err := fetchBriefingBytes(ctx, client, "https://www.v2ex.com/api/topics/hot.json", map[string]string{
+		"Accept": "application/json",
+	})
+	if err != nil {
+		return nil, err
+	}
+	var topics []struct {
+		ID      int64  `json:"id"`
+		Title   string `json:"title"`
+		URL     string `json:"url"`
+		Content string `json:"content"`
+		Replies int    `json:"replies"`
+		Created int64  `json:"created"`
+		Node    struct {
+			Title string `json:"title"`
+		} `json:"node"`
+	}
+	if err := json.Unmarshal(raw, &topics); err != nil {
+		return nil, err
+	}
+	out := make([]rawBriefingCandidate, 0, min(12, len(topics)))
+	for _, t := range topics {
+		if len(out) >= 12 {
+			break
+		}
+		if strings.TrimSpace(t.Title) == "" {
+			continue
+		}
+		pub := time.Unix(t.Created, 0).UTC()
+		if !pub.IsZero() && pub.Before(cutoff) {
+			continue
+		}
+		link := strings.TrimSpace(t.URL)
+		if link == "" && t.ID > 0 {
+			link = fmt.Sprintf("https://www.v2ex.com/t/%d", t.ID)
+		}
+		eng := fmt.Sprintf("%d 条回复", t.Replies)
+		if t.Node.Title != "" {
+			eng = fmt.Sprintf("节点 %s · %d 条回复", t.Node.Title, t.Replies)
+		}
+		out = append(out, rawBriefingCandidate{
+			Bucket:      "moyu",
+			SourceType:  "v2ex",
+			SourceName:  "V2EX 热门",
+			Profile:     "moyu",
+			Title:       cleanBriefingText(t.Title, 180),
+			URL:         link,
+			Snippet:     cleanBriefingText(t.Content, briefingMaxSnippetRunes),
+			Engagement:  eng,
+			PublishedAt: pub,
+		})
+	}
+	return out, nil
+}
+
+func fetchJuejinHotCandidates(ctx context.Context, client *http.Client) ([]rawBriefingCandidate, error) {
+	raw, err := fetchBriefingBytes(ctx, client, "https://api.juejin.cn/content_api/v1/content/article_rank?category_id=1&type=hot", map[string]string{
+		"Accept": "application/json",
+	})
+	if err != nil {
+		return nil, err
+	}
+	var parsed struct {
+		Data []struct {
+			Content struct {
+				ContentID string `json:"content_id"`
+				Title     string `json:"title"`
+				Brief     string `json:"brief"`
+			} `json:"content"`
+			Counter struct {
+				View         int `json:"view"`
+				Like         int `json:"like"`
+				CommentCount int `json:"comment_count"`
+			} `json:"content_counter"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC()
+	out := make([]rawBriefingCandidate, 0, min(10, len(parsed.Data)))
+	for _, it := range parsed.Data {
+		if len(out) >= 10 {
+			break
+		}
+		title := cleanBriefingText(it.Content.Title, 180)
+		if title == "" || it.Content.ContentID == "" {
+			continue
+		}
+		out = append(out, rawBriefingCandidate{
+			Bucket:      "ai-tech",
+			SourceType:  "juejin",
+			SourceName:  "掘金热榜",
+			Profile:     "tech-blog",
+			Title:       title,
+			URL:         "https://juejin.cn/post/" + it.Content.ContentID,
+			Snippet:     cleanBriefingText(it.Content.Brief, briefingMaxSnippetRunes),
+			Engagement:  fmt.Sprintf("%d 浏览 · %d 点赞 · %d 评论", it.Counter.View, it.Counter.Like, it.Counter.CommentCount),
+			PublishedAt: now,
+		})
+	}
+	return out, nil
+}
+
+func fetchBilibiliPopularCandidates(ctx context.Context, client *http.Client, cutoff time.Time) ([]rawBriefingCandidate, error) {
+	raw, err := fetchBriefingBytes(ctx, client, "https://api.bilibili.com/x/web-interface/popular?ps=20&pn=1", map[string]string{
+		"Accept": "application/json",
+	})
+	if err != nil {
+		return nil, err
+	}
+	var parsed struct {
+		Data struct {
+			List []struct {
+				Title       string `json:"title"`
+				BVID        string `json:"bvid"`
+				Desc        string `json:"desc"`
+				TName       string `json:"tname"`
+				PubDate     int64  `json:"pubdate"`
+				ShortLinkV2 string `json:"short_link_v2"`
+				RcmdReason  struct {
+					Content string `json:"content"`
+				} `json:"rcmd_reason"`
+				Stat struct {
+					View    int `json:"view"`
+					Danmaku int `json:"danmaku"`
+					Reply   int `json:"reply"`
+				} `json:"stat"`
+			} `json:"list"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return nil, err
+	}
+	out := make([]rawBriefingCandidate, 0, 10)
+	for _, v := range parsed.Data.List {
+		if len(out) >= 10 {
+			break
+		}
+		if strings.TrimSpace(v.Title) == "" {
+			continue
+		}
+		// Skip pure serialized anime episodes so Bilibili items stay focused on tech/games/hot commentary.
+		if strings.Contains(v.TName, "动画") || strings.Contains(v.TName, "番剧") {
+			continue
+		}
+		pub := time.Unix(v.PubDate, 0).UTC()
+		if !pub.IsZero() && pub.Before(cutoff) {
+			continue
+		}
+		link := strings.TrimSpace(v.ShortLinkV2)
+		if link == "" && v.BVID != "" {
+			link = "https://www.bilibili.com/video/" + v.BVID
+		}
+		snippet := cleanBriefingText(v.Desc, 300)
+		if v.RcmdReason.Content != "" {
+			snippet = strings.TrimSpace("[" + v.RcmdReason.Content + "] " + snippet)
+		}
+		eng := fmt.Sprintf("%s · %.1f万播放 · %d 评论", v.TName, float64(v.Stat.View)/10000.0, v.Stat.Reply)
+		out = append(out, rawBriefingCandidate{
+			Bucket:      "moyu",
+			SourceType:  "bilibili",
+			SourceName:  "B站热门",
+			Profile:     "moyu",
+			Title:       cleanBriefingText(v.Title, 180),
+			URL:         link,
+			Snippet:     snippet,
+			Engagement:  eng,
+			PublishedAt: pub,
+		})
+	}
+	return out, nil
+}
+
+func fetchBaiduHotCandidates(ctx context.Context, client *http.Client) ([]rawBriefingCandidate, error) {
+	raw, err := fetchBriefingBytes(ctx, client, "https://top.baidu.com/api/board?platform=wise&tab=realtime", map[string]string{
+		"Accept": "application/json",
+	})
+	if err != nil {
+		return nil, err
+	}
+	var parsed struct {
+		Data struct {
+			Cards []struct {
+				Content []struct {
+					Content []struct {
+						IsTop    bool   `json:"isTop"`
+						Index    int    `json:"index"`
+						Word     string `json:"word"`
+						Desc     string `json:"desc"`
+						HotScore string `json:"hotScore"`
+						URL      string `json:"url"`
+					} `json:"content"`
+				} `json:"content"`
+			} `json:"cards"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC()
+	out := make([]rawBriefingCandidate, 0, 12)
+	for _, card := range parsed.Data.Cards {
+		for _, grp := range card.Content {
+			for _, item := range grp.Content {
+				if len(out) >= 12 {
+					return out, nil
+				}
+				if item.IsTop {
+					continue
+				}
+				word := cleanBriefingText(item.Word, 120)
+				if word == "" {
+					continue
+				}
+				link := "https://www.baidu.com/s?wd=" + url.QueryEscape(word)
+				eng := fmt.Sprintf("热搜榜 #%d", item.Index+1)
+				if item.HotScore != "" {
+					eng += " · 热度 " + item.HotScore
+				}
+				out = append(out, rawBriefingCandidate{
+					Bucket:      "moyu",
+					SourceType:  "baidu",
+					SourceName:  "百度热搜",
+					Profile:     "moyu",
+					Title:       word,
+					URL:         link,
+					Snippet:     cleanBriefingText(item.Desc, briefingMaxSnippetRunes),
+					Engagement:  eng,
+					PublishedAt: now,
+				})
+			}
+		}
+	}
+	return out, nil
+}
+
+func fetchToutiaoHotCandidates(ctx context.Context, client *http.Client) ([]rawBriefingCandidate, error) {
+	raw, err := fetchBriefingBytes(ctx, client, "https://www.toutiao.com/hot-event/hot-board/?origin=toutiao_pc", map[string]string{
+		"Accept": "application/json",
+	})
+	if err != nil {
+		return nil, err
+	}
+	var parsed struct {
+		Data []struct {
+			ClusterID string `json:"ClusterIdStr"`
+			Title     string `json:"Title"`
+			HotValue  string `json:"HotValue"`
+			Label     string `json:"Label"`
+			URL       string `json:"Url"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC()
+	out := make([]rawBriefingCandidate, 0, 12)
+	for idx, it := range parsed.Data {
+		if len(out) >= 12 {
+			break
+		}
+		title := cleanBriefingText(it.Title, 140)
+		if title == "" {
+			continue
+		}
+		link := strings.TrimSpace(it.URL)
+		if qIdx := strings.IndexByte(link, '?'); qIdx > 0 {
+			link = link[:qIdx]
+		}
+		if link == "" && it.ClusterID != "" {
+			link = "https://www.toutiao.com/trending/" + it.ClusterID + "/"
+		}
+		eng := fmt.Sprintf("热榜 #%d", idx+1)
+		if it.HotValue != "" {
+			eng += " · 热度 " + it.HotValue
+		}
+		out = append(out, rawBriefingCandidate{
+			Bucket:      "moyu",
+			SourceType:  "toutiao",
+			SourceName:  "头条热榜",
+			Profile:     "moyu",
+			Title:       title,
+			URL:         link,
+			Snippet:     "",
+			Engagement:  eng,
+			PublishedAt: now,
+		})
+	}
+	return out, nil
+}
+
+func fetchZhihuDailyCandidates(ctx context.Context, client *http.Client) ([]rawBriefingCandidate, error) {
+	raw, err := fetchBriefingBytes(ctx, client, "https://daily.zhihu.com/api/4/news/latest", map[string]string{
+		"Accept": "application/json",
+	})
+	if err != nil {
+		return nil, err
+	}
+	var parsed struct {
+		Stories []struct {
+			Title string `json:"title"`
+			URL   string `json:"url"`
+			Hint  string `json:"hint"`
+		} `json:"stories"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC()
+	out := make([]rawBriefingCandidate, 0, min(6, len(parsed.Stories)))
+	for _, st := range parsed.Stories {
+		if len(out) >= 6 {
+			break
+		}
+		title := cleanBriefingText(st.Title, 160)
+		if title == "" {
+			continue
+		}
+		out = append(out, rawBriefingCandidate{
+			Bucket:      "moyu",
+			SourceType:  "zhihu",
+			SourceName:  "知乎日报",
+			Profile:     "moyu",
+			Title:       title,
+			URL:         strings.TrimSpace(st.URL),
+			Snippet:     cleanBriefingText(st.Hint, 120),
+			Engagement:  st.Hint,
+			PublishedAt: now,
 		})
 	}
 	return out, nil

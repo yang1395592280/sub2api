@@ -31,6 +31,8 @@ export interface LoomexBriefingRSSFeed {
 }
 
 export interface LoomexBriefingSourcesConfig {
+  china_hot_enabled: boolean
+  china_hot_sources: string[]
   hackernews_enabled: boolean
   hackernews_limit: number
   hackernews_min_score: number

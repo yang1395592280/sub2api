@@ -21,7 +21,7 @@ const (
 
 	briefingDefaultScheduleTime  = "08:00"
 	briefingDefaultTimezone      = "Asia/Shanghai"
-	briefingDefaultAPIBaseURL    = "http://127.0.0.1:8080/v1"
+	briefingDefaultAPIBaseURL    = "http://127.0.0.1:8318/v1"
 	briefingDefaultFilterModel   = "gemini-2.5-flash"
 	briefingDefaultEnrichModel   = "deepseek-chat"
 	briefingDefaultMaxItems      = 10
@@ -48,6 +48,8 @@ type LoomexBriefingRSSFeed struct {
 }
 
 type LoomexBriefingSourcesConfig struct {
+	ChinaHotEnabled    bool                    `json:"china_hot_enabled"`
+	ChinaHotSources    []string                `json:"china_hot_sources"` // v2ex | juejin | bilibili | baidu | toutiao | zhihu_daily
 	HackerNewsEnabled  bool                    `json:"hackernews_enabled"`
 	HackerNewsLimit    int                     `json:"hackernews_limit"`
 	HackerNewsMinScore int                     `json:"hackernews_min_score"`
@@ -194,30 +196,33 @@ func DefaultLoomexDailyBriefingConfig() LoomexDailyBriefingConfig {
 		MinScore:      briefingDefaultMinScore,
 		RetentionDays: briefingDefaultRetentionDays,
 		LookbackHours: briefingDefaultLookbackHours,
-		CustomPrompt:  "重点关注官方大模型发布、AI Coding Agent、工程实践、优质开源项目与效率工具，过滤水文与营销推广。",
+		CustomPrompt:  "50% 互联网摸鱼吃瓜（大厂八卦、职场热议、V2EX 神帖、数码翻车、游戏与全网热梗）+ 50% 精选 AI 大新闻与好玩实用的开源工具；过滤枯燥纯学术论文、官话通稿与营销水文。",
 		Sources: LoomexBriefingSourcesConfig{
+			ChinaHotEnabled:    true,
+			ChinaHotSources:    []string{"v2ex", "juejin", "bilibili", "baidu", "toutiao", "zhihu_daily"},
 			HackerNewsEnabled:  true,
-			HackerNewsLimit:    25,
-			HackerNewsMinScore: 80,
+			HackerNewsLimit:    15,
+			HackerNewsMinScore: 120,
 			GitHubEnabled:      true,
 			GitHubRepos: []string{
 				"openai/codex",
 				"anthropics/claude-code",
-				"vllm-project/vllm",
 				"astral-sh/uv",
 			},
 			RSSEnabled: true,
 			RSSFeeds: []LoomexBriefingRSSFeed{
-				{Name: "Simon Willison", URL: "https://simonwillison.net/atom/everything/", Profile: "tech-blog", Enabled: true},
-				{Name: "OpenAI News", URL: "https://openai.com/news/rss.xml", Profile: "tech-news", Enabled: true},
-				{Name: "Hugging Face Blog", URL: "https://huggingface.co/blog/feed.xml", Profile: "tech-blog", Enabled: true},
-				{Name: "vLLM Blog", URL: "https://blog.vllm.ai/feed.xml", Profile: "tech-blog", Enabled: true},
-				{Name: "Cloudflare Blog", URL: "https://blog.cloudflare.com/rss/", Profile: "tech-blog", Enabled: true},
+				{Name: "IT之家", URL: "https://www.ithome.com/rss/", Profile: "moyu", Enabled: true},
+				{Name: "虎嗅", URL: "https://www.huxiu.com/rss/0.xml", Profile: "moyu", Enabled: true},
+				{Name: "少数派", URL: "https://sspai.com/feed", Profile: "moyu", Enabled: true},
+				{Name: "爱范儿", URL: "https://www.ifanr.com/feed", Profile: "moyu", Enabled: true},
+				{Name: "机核", URL: "https://www.gcores.com/rss", Profile: "gaming", Enabled: true},
 				{Name: "阮一峰的网络日志", URL: "https://www.ruanyifeng.com/blog/atom.xml", Profile: "tech-blog", Enabled: true},
+				{Name: "OpenAI News", URL: "https://openai.com/news/rss.xml", Profile: "tech-news", Enabled: true},
+				{Name: "Simon Willison", URL: "https://simonwillison.net/atom/everything/", Profile: "tech-blog", Enabled: true},
 			},
-			RedditEnabled:    true,
-			RedditSubreddits: []string{"LocalLLaMA", "MachineLearning"},
-			TelegramEnabled:  false,
+			RedditEnabled:    false,
+			RedditSubreddits: []string{"LocalLLaMA"},
+			TelegramEnabled:  true,
 			TelegramChannels: []string{"zaihuapd"},
 		},
 	}
@@ -289,6 +294,9 @@ func normalizeBriefingConfig(cfg LoomexDailyBriefingConfig) LoomexDailyBriefingC
 	}
 	if cfg.Sources.HackerNewsMinScore <= 0 {
 		cfg.Sources.HackerNewsMinScore = def.Sources.HackerNewsMinScore
+	}
+	if cfg.Sources.ChinaHotSources == nil {
+		cfg.Sources.ChinaHotSources = []string{}
 	}
 	if cfg.Sources.GitHubRepos == nil {
 		cfg.Sources.GitHubRepos = []string{}
@@ -633,7 +641,17 @@ func (s *LoomexAgentService) executeDailyBriefingPipeline(
 	// Stage 4: Render polished Markdown & persist
 	setStage("正在排版并发布今日简讯…")
 	tags := collectTopBriefingTags(items)
+	hasMoyu := false
+	for _, sc := range scored {
+		if sc.Candidate.Bucket == "moyu" {
+			hasMoyu = true
+			break
+		}
+	}
 	title := fmt.Sprintf("%s AI 与工程每日简讯", briefingDate)
+	if hasMoyu {
+		title = fmt.Sprintf("%s 摸鱼吃瓜与 AI 每日简讯", briefingDate)
+	}
 	markdown := renderBriefingMarkdown(title, briefingDate, overview, items)
 
 	modelUsed := cfg.FilterModel
@@ -704,13 +722,19 @@ func scoreAndDedupBriefingCandidates(
 		batches = append(batches, candidates[start:end])
 	}
 
-	systemPrompt := `你是 Horizon 资深科技与 AI 情报主编。请对以下候选资讯逐条打分（0~10分，支持小数）并归类，同时执行严格去重：
-1. 如果多条候选讲的是同一事件/同一项目，只保留信息量最丰富的一条，其余标记 duplicate=true；
-2. 过滤无实质内容的标题党、纯广告与低质水文；
-3. 【商业合规红线 · 必须严格遵守】严禁收录任何第三方 API 中转站、API 聚合代理平台、低价/免费 API 渠道、白嫖公益站、账号拼车合租、镜像站、返佣推广或竞品代充/优惠活动；仅允许收录模型原厂官方动态（OpenAI/Anthropic/Google/DeepSeek/Meta/Qwen 等）、纯技术开源项目与工程实践。命中红线的一律打 0 分并标 duplicate=true；
-4. 分类（category）仅限以下 4 项之一：「行业动态」「工程落地」「开源热榜」「模型与研究」；
-5. 仅输出严格 JSON，不要包含 Markdown 代码块之外的多余解释，格式为：
-{"items":[{"id":"c1","score":8.5,"category":"工程落地","duplicate":false,"reason":"一句话筛选理由"}]}`
+	systemPrompt := `你是懂技术也懂互联网热梗的资深主编，为上班喝咖啡刷手机的程序员和互联网人挑选「最下饭、最有聊、最值得一看」的每日简讯。
+请对以下候选逐条打分（0~10分，支持小数）并归类，同时严格去重：
+1. 【优先高分】：
+   - 互联网摸鱼吃瓜：大厂八卦/翻车/互撕、程序员职场热议与吐槽、V2EX/B站高热讨论、数码游戏爆梗、全网引发热议的社会与科技大事件；
+   - 精选 AI 与好玩工具：真正让人想试一试的 AI 新模型/新功能、爆火好玩开源项目、省时效率神器与一线踩坑干货；
+2. 【明确降权/过滤】：枯燥纯学术论文推导、官话套话通稿、无聊明星绯闻水贴、标题党软文一律打低分（<5 分）；
+3. 多条候选讲同一事件时，只保留信息量最全的一条，其余标记 duplicate=true；
+4. 【商业合规红线 · 必须严格遵守】严禁收录任何第三方 API 中转站、API 聚合代理平台、低价/免费 API 渠道、白嫖公益站、账号拼车合租、镜像站、返佣推广或竞品代充/优惠活动；命中红线一律打 0 分并标 duplicate=true；
+5. 分类（category）仅限以下 8 项之一：
+   - 摸鱼吃瓜向：「大厂吃瓜」「职场热议」「互联网热点」「数码与游戏」
+   - AI 与工具向：「AI 大新闻」「好玩开源」「效率工具」「工程实践」
+6. 仅输出严格 JSON，不要包含 Markdown 代码块之外的多余解释，格式为：
+{"items":[{"id":"c1","score":8.6,"category":"大厂吃瓜","duplicate":false,"reason":"一句话挑选理由"}]}`
 	if cfg.CustomPrompt != "" {
 		systemPrompt += "\n主编额外关注偏好：" + cfg.CustomPrompt
 	}
@@ -812,6 +836,46 @@ func scoreAndDedupBriefingCandidates(
 	sort.SliceStable(allScored, func(i, j int) bool {
 		return allScored[i].Score > allScored[j].Score
 	})
+
+	// Enforce 50/50 balanced selection when both moyu and ai-tech candidates pass the threshold.
+	var moyuScored, techScored []scoredCandidate
+	for _, sc := range allScored {
+		if sc.Candidate.Bucket == "moyu" {
+			moyuScored = append(moyuScored, sc)
+		} else {
+			techScored = append(techScored, sc)
+		}
+	}
+	if len(moyuScored) > 0 && len(techScored) > 0 && len(allScored) > cfg.MaxItems {
+		moyuQuota := cfg.MaxItems / 2
+		techQuota := cfg.MaxItems - moyuQuota
+		takeMoyu := min(len(moyuScored), moyuQuota)
+		takeTech := min(len(techScored), techQuota)
+		// Backfill remaining slots if one bucket had fewer items than its half-quota.
+		rem := cfg.MaxItems - (takeMoyu + takeTech)
+		if rem > 0 && takeMoyu < len(moyuScored) {
+			extra := min(rem, len(moyuScored)-takeMoyu)
+			takeMoyu += extra
+			rem -= extra
+		}
+		if rem > 0 && takeTech < len(techScored) {
+			extra := min(rem, len(techScored)-takeTech)
+			takeTech += extra
+		}
+		// Interleave moyu and ai-tech items so the reading flow alternates naturally.
+		mixed := make([]scoredCandidate, 0, takeMoyu+takeTech)
+		maxPick := max(takeMoyu, takeTech)
+		for i := 0; i < maxPick; i++ {
+			if i < takeMoyu {
+				mixed = append(mixed, moyuScored[i])
+			}
+			if i < takeTech {
+				mixed = append(mixed, techScored[i])
+			}
+		}
+		return mixed, int(promptTotal), int(completeTotal), nil
+	}
+
 	if len(allScored) > cfg.MaxItems {
 		allScored = allScored[:cfg.MaxItems]
 	}
@@ -826,29 +890,30 @@ func enrichBriefingItems(
 	selected []scoredCandidate,
 	onProgress func(doneCount, totalCount int),
 ) (string, []LoomexBriefingItem, int, int, error) {
-	systemPrompt := `你是 Horizon 深度情报分析师，负责为一线工程师与 AI 从业者撰写每日高质量中文简报。
-要求：
-1. 绝不敷衍缩写！不同类别区别拆解：
-   - 「行业动态 / 模型与研究」：讲清来龙去脉（summary），点破为什么重要（why_it_matters）；
-   - 「工程落地 / 开源热榜」：讲清解决什么问题（summary），榨干可借鉴/可落地的具体做法（takeaway）；
-2. 【商业合规红线】严禁在任何字段中推荐、提及或引导第三方 API 中转站、聚合代理商、低价渠道、白嫖公益站、账号拼车/镜像站或带返佣参数的链接；如发现某条素材实质为第三方 API 渠道/代理推广，直接丢弃不要输出该条；
-3. 每条补齐 community_buzz（社区关注点或争议点，如无明显评论则提炼行业关注焦点）与 ai_comment（1~2 句犀利克制的独立锐评）；
-4. 顶部给出一段 80~140 字的本批摘要（overview）；
-5. 仅输出严格 JSON，格式如下：
+	systemPrompt := `你是全网最懂互联网热梗、说话直爽接地气的「摸鱼吃瓜 + AI 科技课代表」，专门给上班喝咖啡的程序员和打工人写 2 分钟就能刷完的每日简讯。
+写作风格要求（非常重要）：
+1. 【轻松网感 + 说人话】：标题有网感、直击爽点或槽点（拒绝翻译腔、拒绝公文体、拒绝枯燥周报味，也不要低俗造谣）；
+2. 【分类对味拆解】：
+   - 摸鱼吃瓜类（「大厂吃瓜 / 职场热议 / 互联网热点 / 数码与游戏」）：summary 讲清这瓜怎么来的（2~3 句），why_it_matters 点破背后潜台词/为什么全网炸锅，takeaway 给打工人一句清醒建议或避坑提醒，community_buzz 提炼 V 友/评论区最扎心或最搞笑的网友神评；
+   - AI 与工具类（「AI 大新闻 / 好玩开源 / 效率工具 / 工程实践」）：summary 一句话说清它能干嘛/牛在哪，why_it_matters 说清值不值得追，takeaway 给出一句落地/尝鲜实操建议，community_buzz 提炼社区真实口碑与槽点；
+3. 【AI 毒舌锐评（ai_comment）】：每条必须写 1~2 句犀利、好笑、有记忆点、克制毒舌的一针见血神评，读完让人会心一笑；
+4. 【商业合规红线】严禁在任何字段中推荐、提及或引导第三方 API 中转站、聚合代理商、低价渠道、白嫖公益站、账号拼车/镜像站或带返佣参数的链接；如发现某条素材实质为第三方 API 渠道/代理推广，直接丢弃不要输出该条；
+5. 顶部给出一段 80~140 字轻松早报口吻的本批导语（overview）；
+6. 仅输出严格 JSON，格式如下：
 {
-  "overview": "本批核心速览...",
+  "overview": "早安打工人，今天这几个瓜和新玩具够喝两杯美式了……",
   "items": [
     {
       "id": "c1",
-      "title": "精炼有力的中文标题",
-      "category": "工程落地",
-      "score": 8.6,
-      "summary": "来龙去脉与核心事实（2~3 句）",
-      "why_it_matters": "为什么值得关注 / 行业影响",
-      "takeaway": "工程师可落地/可借鉴的实操要点",
-      "community_buzz": "社区热议与争议焦点",
-      "ai_comment": "AI 独立锐评",
-      "tags": ["Agent", "开源"]
+      "title": "说人话、有网感的精炼中文标题",
+      "category": "大厂吃瓜",
+      "score": 8.8,
+      "summary": "来龙去脉与核心事实（2~3 句，紧凑好读）",
+      "why_it_matters": "为什么火 / 吃瓜看点与行业潜台词",
+      "takeaway": "打工人参考 / 上手尝鲜建议",
+      "community_buzz": "网友神评与社区真实风向",
+      "ai_comment": "1~2 句犀利幽默的 AI 毒舌锐评",
+      "tags": ["大厂八卦", "职场"]
     }
   ]
 }`
@@ -1017,7 +1082,7 @@ func enrichBriefingItems(
 		for i, it := range items {
 			sumBuf.WriteString(fmt.Sprintf("%d. [%s] %s：%s\n", i+1, it.Category, it.Title, cleanBriefingText(it.Summary, 100)))
 		}
-		ovPrompt := "你是科技情报主编。请将以下今日精选情报串联成一段 120~180 字的中文「今日 3 分钟速览」导语，提炼今日最重要的 2~3 条主线。仅输出纯文本导语，不要加标题、不要分点、不要提及第三方 API 中转站或优惠渠道。"
+		ovPrompt := "你是全网最懂热梗的科技与摸鱼早报主编。请将以下今日精选条目串联成一段 120~180 字轻松好读、带点网感的中文「今日 2 分钟速览」早报导语，同时勾起读者对今天最炸裂的瓜和最值得一试的 AI 新工具的好奇心。仅输出纯文本导语，不要加标题、不要分点、不要提及第三方 API 中转站或优惠渠道。"
 		if synth, pTok, cTok, err := callBriefingLLM(ctx, cfg.APIBaseURL, cfg.APIKey, cfg.FilterModel, ovPrompt, sumBuf.String(), 400); err == nil {
 			atomic.AddInt64(&promptTotal, int64(pTok))
 			atomic.AddInt64(&completeTotal, int64(cTok))

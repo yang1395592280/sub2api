@@ -284,3 +284,66 @@ func TestParseGitHubTrendingHTMLAndReleasesAtom(t *testing.T) {
 		t.Fatalf("expected stable release to be preferred over alpha: %+v", cand)
 	}
 }
+
+func TestScoreAndDedupBalanced5050Mix(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var items []map[string]any
+		// 6 moyu items with scores 8.1..8.6 and 6 ai-tech items with scores 9.1..9.6
+		for i := 1; i <= 6; i++ {
+			items = append(items, map[string]any{
+				"id":        fmt.Sprintf("m%d", i),
+				"score":     8.0 + float64(i)*0.1,
+				"category":  "大厂吃瓜",
+				"duplicate": false,
+				"reason":    "热议瓜",
+			})
+			items = append(items, map[string]any{
+				"id":        fmt.Sprintf("t%d", i),
+				"score":     9.0 + float64(i)*0.1,
+				"category":  "AI 大新闻",
+				"duplicate": false,
+				"reason":    "重要发布",
+			})
+		}
+		replyJSON, _ := json.Marshal(map[string]any{"items": items})
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{"message": map[string]any{"content": string(replyJSON)}}},
+			"usage":   map[string]int{"prompt_tokens": 500, "completion_tokens": 200},
+		})
+	}))
+	defer srv.Close()
+
+	cfg := DefaultLoomexDailyBriefingConfig()
+	cfg.APIBaseURL = srv.URL
+	cfg.APIKey = "sk-test"
+	cfg.MaxItems = 6
+	cfg.MinScore = 6.5
+
+	var cands []rawBriefingCandidate
+	for i := 1; i <= 6; i++ {
+		cands = append(cands,
+			rawBriefingCandidate{ID: fmt.Sprintf("m%d", i), Bucket: "moyu", SourceName: "V2EX 热门", Title: fmt.Sprintf("摸鱼热帖 %d", i)},
+			rawBriefingCandidate{ID: fmt.Sprintf("t%d", i), Bucket: "ai-tech", SourceName: "GitHub Trending", Title: fmt.Sprintf("AI 工具 %d", i)},
+		)
+	}
+
+	scored, _, _, err := scoreAndDedupBriefingCandidates(context.Background(), cfg, cands)
+	if err != nil {
+		t.Fatalf("balanced score failed: %v", err)
+	}
+	if len(scored) != 6 {
+		t.Fatalf("expected 6 selected items, got %d", len(scored))
+	}
+	moyuCount, techCount := 0, 0
+	for _, sc := range scored {
+		if sc.Candidate.Bucket == "moyu" {
+			moyuCount++
+		} else {
+			techCount++
+		}
+	}
+	if moyuCount != 3 || techCount != 3 {
+		t.Fatalf("expected 3 moyu + 3 ai-tech (50/50 split), got moyu=%d tech=%d", moyuCount, techCount)
+	}
+}
