@@ -121,10 +121,15 @@ type LoomexDailyBriefingConfigUpdateReq struct {
 type LoomexBriefingItem struct {
 	ID            string   `json:"id"`
 	Title         string   `json:"title"`
-	Category      string   `json:"category"` // 行业动态 | 工程落地 | 开源热榜 | 模型与研究
+	Category      string   `json:"category"` // B站热片 | 文娱吃瓜 | 大厂吃瓜 | 知乎热议 | 神评段子 | 职场热议 | 互联网热点 | 数码与游戏 | AI 大新闻 | 好玩开源 | 效率工具 | 工程实践
 	Score         float64  `json:"score"`
 	SourceName    string   `json:"source_name"`
 	SourceURL     string   `json:"source_url"`
+	CoverURL      string   `json:"cover_url,omitempty"`
+	MediaType     string   `json:"media_type,omitempty"`
+	VideoDuration string   `json:"video_duration,omitempty"`
+	PlayCount     string   `json:"play_count,omitempty"`
+	AuthorName    string   `json:"author_name,omitempty"`
 	Summary       string   `json:"summary"`
 	WhyItMatters  string   `json:"why_it_matters"`
 	Takeaway      string   `json:"takeaway"`
@@ -196,10 +201,10 @@ func DefaultLoomexDailyBriefingConfig() LoomexDailyBriefingConfig {
 		MinScore:      briefingDefaultMinScore,
 		RetentionDays: briefingDefaultRetentionDays,
 		LookbackHours: briefingDefaultLookbackHours,
-		CustomPrompt:  "50% 劲爆民间吃瓜与神评段子（知乎热榜前十、微博热搜大瓜、虎扑步行街爆帖、贴吧老哥玩梗打分、V2EX 职场/大厂八卦与真实热评）+ 50% 真正好玩的 AI 大新闻与实用开源工具；彻底杜绝官媒通稿、会议口号、枯燥学术论文与 AI 播音腔套话。",
+		CustomPrompt:  "50% B站爆款热片（搞笑整活、AI短片、沙雕生活、娱乐吃瓜视频）+ 公开沙雕/文娱吃瓜与神评段子（知乎热榜、微博热搜、抖音热榜、虎扑步行街、贴吧、酷安、V2EX 真实热评）+ 50% 真正好玩的 AI 大新闻与实用开源工具；彻底杜绝官媒通稿、会议口号、枯燥学术论文与 AI 播音腔套话。",
 		Sources: LoomexBriefingSourcesConfig{
 			ChinaHotEnabled:    true,
-			ChinaHotSources:    []string{"zhihu_hot", "weibo", "hupu", "tieba", "v2ex", "bilibili", "juejin"},
+			ChinaHotSources:    []string{"bilibili", "zhihu_hot", "weibo", "douyin", "hupu", "tieba", "v2ex", "coolapk", "juejin"},
 			HackerNewsEnabled:  true,
 			HackerNewsLimit:    15,
 			HackerNewsMinScore: 120,
@@ -722,19 +727,20 @@ func scoreAndDedupBriefingCandidates(
 		batches = append(batches, candidates[start:end])
 	}
 
-	systemPrompt := `你是常年混迹知乎热榜、虎扑步行街、贴吧和 V2EX 的资深吃瓜老哥兼科技玩家，专门给上班摸鱼的程序员挑选「最劲爆、最下饭、最想点进去看评论区」的每日简讯。
+	systemPrompt := `你是常年混迹 B站、知乎热榜、微博、抖音、虎扑步行街、贴吧、酷安和 V2EX 的资深吃瓜老哥兼科技玩家，专门给上班摸鱼的程序员挑选「最劲爆、最沙雕下饭、最想点开原视频/评论区」的每日简讯。
 请对以下候选逐条打分（0~10分，支持小数）并归类，同时严格去重：
 1. 【优先打高分（8~10分）】：
-   - 劲爆吃瓜 & 神评段子：知乎热榜前十高热争议问答、微博/虎扑步行街大厂八卦与离谱事件、贴吧老哥整活玩梗打分、V2EX 扎心职场吐槽/高能翻车现场、B站爆梗吐槽；
+   - B站爆款视频（带 🎬 视频标记）：搞笑整活、沙雕神作、爆梗鬼畜/日常、高能文娱吃瓜、脑洞 AI 短片、硬核数码/游戏整活（播放量高或评论区有梗的优先给高分）；
+   - 公开文娱/沙雕吃瓜 & 神评段子：微博/抖音爆火文娱和社会沙雕瓜、知乎热榜前十争议问答、虎扑步行街离谱爆帖、贴吧老哥玩梗打分、酷安数码吐槽、V2EX 扎心职场八卦与真实神评；
    - 真香 AI & 好玩开源：让人忍不住马上去试的 AI 重磅发布、爆火好玩开源玩具、省事效率神器；
-2. 【坚决打低分/淘汰（<5分）】：一切官媒通稿、政务会议口号、宏大叙事正能量宣传、枯燥纯学术论文推导、无聊公关软文、没梗的流水账新闻；
+2. 【坚决打低分/淘汰（<5分）】：一切官媒通稿、政务会议口号、宏大叙事正能量宣传、饭圈纯打榜控评无梗水帖、枯燥纯学术论文推导、无聊公关软文、没梗的流水账新闻；
 3. 多条候选讲同一事件时，只保留信息量最全/最劲爆的一条，其余标记 duplicate=true；
 4. 【商业合规红线 · 必须严格遵守】严禁收录任何第三方 API 中转站、API 聚合代理平台、低价/免费 API 渠道、白嫖公益站、账号拼车合租、镜像站、返佣推广或竞品代充/优惠活动；命中红线一律打 0 分并标 duplicate=true；
-5. 分类（category）仅限以下 9 项之一：
-   - 吃瓜乐子向：「大厂吃瓜」「知乎热议」「神评段子」「职场热议」「互联网热点」「数码与游戏」
+5. 分类（category）仅限以下 11 项之一：
+   - 视频与吃瓜向：「B站热片」「文娱吃瓜」「大厂吃瓜」「知乎热议」「神评段子」「职场热议」「互联网热点」「数码与游戏」（B站视频素材优先归入「B站热片」）
    - AI 与工具向：「AI 大新闻」「好玩开源」「效率工具」「工程实践」
 6. 仅输出严格 JSON，不要包含 Markdown 代码块之外的多余解释，格式为：
-{"items":[{"id":"c1","score":8.8,"category":"知乎热议","duplicate":false,"reason":"一句话挑选理由"}]}`
+{"items":[{"id":"c1","score":8.8,"category":"B站热片","duplicate":false,"reason":"一句话挑选理由"}]}`
 	if cfg.CustomPrompt != "" {
 		systemPrompt += "\n主编额外关注偏好：" + cfg.CustomPrompt
 	}
@@ -764,7 +770,11 @@ func scoreAndDedupBriefingCandidates(
 			var sb strings.Builder
 			sb.WriteString("候选列表：\n")
 			for _, c := range batch {
-				sb.WriteString(fmt.Sprintf("- [%s] (%s | %s) %s\n", c.ID, c.SourceName, c.Engagement, c.Title))
+				mediaPrefix := ""
+				if c.MediaType == "video" {
+					mediaPrefix = "🎬视频 "
+				}
+				sb.WriteString(fmt.Sprintf("- [%s] (%s%s | %s) %s\n", c.ID, mediaPrefix, c.SourceName, c.Engagement, c.Title))
 				if c.Snippet != "" {
 					sb.WriteString("  摘要: " + cleanBriefingText(c.Snippet, 260) + "\n")
 				}
@@ -837,7 +847,8 @@ func scoreAndDedupBriefingCandidates(
 		return allScored[i].Score > allScored[j].Score
 	})
 
-	// Enforce 50/50 balanced selection when both moyu and ai-tech candidates pass the threshold.
+	// Enforce 50/50 balanced selection when both moyu and ai-tech candidates pass the threshold,
+	// and ensure high-scoring Bilibili video items get guaranteed representation inside the moyu slice.
 	var moyuScored, techScored []scoredCandidate
 	for _, sc := range allScored {
 		if sc.Candidate.Bucket == "moyu" {
@@ -846,34 +857,91 @@ func scoreAndDedupBriefingCandidates(
 			techScored = append(techScored, sc)
 		}
 	}
+	pickMoyuWithVideos := func(pool []scoredCandidate, quota int) []scoredCandidate {
+		if quota <= 0 || len(pool) == 0 {
+			return nil
+		}
+		if len(pool) <= quota {
+			return append([]scoredCandidate(nil), pool...)
+		}
+		var videos, texts []scoredCandidate
+		for _, sc := range pool {
+			if sc.Candidate.MediaType == "video" {
+				videos = append(videos, sc)
+			} else {
+				texts = append(texts, sc)
+			}
+		}
+		if len(videos) == 0 || len(texts) == 0 {
+			return append([]scoredCandidate(nil), pool[:quota]...)
+		}
+		// Reserve up to ~40% of the moyu slice (at least 2 when quota >= 4, capped at 3) for Bilibili video cards.
+		videoTarget := min(3, max(1, (quota*2)/5))
+		if quota >= 4 && videoTarget < 2 {
+			videoTarget = 2
+		}
+		takeV := min(len(videos), videoTarget)
+		takeT := min(len(texts), quota-takeV)
+		rem := quota - (takeV + takeT)
+		if rem > 0 && takeV < len(videos) {
+			extra := min(rem, len(videos)-takeV)
+			takeV += extra
+			rem -= extra
+		}
+		if rem > 0 && takeT < len(texts) {
+			extra := min(rem, len(texts)-takeT)
+			takeT += extra
+		}
+		// Interleave videos and text gossip so video cover cards spread nicely across the briefing.
+		out := make([]scoredCandidate, 0, takeV+takeT)
+		vIdx, tIdx := 0, 0
+		for len(out) < takeV+takeT {
+			if vIdx < takeV {
+				out = append(out, videos[vIdx])
+				vIdx++
+			}
+			if tIdx < takeT {
+				out = append(out, texts[tIdx])
+				tIdx++
+			}
+		}
+		return out
+	}
+
 	if len(moyuScored) > 0 && len(techScored) > 0 && len(allScored) > cfg.MaxItems {
 		moyuQuota := cfg.MaxItems / 2
 		techQuota := cfg.MaxItems - moyuQuota
-		takeMoyu := min(len(moyuScored), moyuQuota)
-		takeTech := min(len(techScored), techQuota)
+		takeMoyuCount := min(len(moyuScored), moyuQuota)
+		takeTechCount := min(len(techScored), techQuota)
 		// Backfill remaining slots if one bucket had fewer items than its half-quota.
-		rem := cfg.MaxItems - (takeMoyu + takeTech)
-		if rem > 0 && takeMoyu < len(moyuScored) {
-			extra := min(rem, len(moyuScored)-takeMoyu)
-			takeMoyu += extra
+		rem := cfg.MaxItems - (takeMoyuCount + takeTechCount)
+		if rem > 0 && takeMoyuCount < len(moyuScored) {
+			extra := min(rem, len(moyuScored)-takeMoyuCount)
+			takeMoyuCount += extra
 			rem -= extra
 		}
-		if rem > 0 && takeTech < len(techScored) {
-			extra := min(rem, len(techScored)-takeTech)
-			takeTech += extra
+		if rem > 0 && takeTechCount < len(techScored) {
+			extra := min(rem, len(techScored)-takeTechCount)
+			takeTechCount += extra
 		}
+		chosenMoyu := pickMoyuWithVideos(moyuScored, takeMoyuCount)
+		chosenTech := techScored[:takeTechCount]
 		// Interleave moyu and ai-tech items so the reading flow alternates naturally.
-		mixed := make([]scoredCandidate, 0, takeMoyu+takeTech)
-		maxPick := max(takeMoyu, takeTech)
+		mixed := make([]scoredCandidate, 0, len(chosenMoyu)+len(chosenTech))
+		maxPick := max(len(chosenMoyu), len(chosenTech))
 		for i := 0; i < maxPick; i++ {
-			if i < takeMoyu {
-				mixed = append(mixed, moyuScored[i])
+			if i < len(chosenMoyu) {
+				mixed = append(mixed, chosenMoyu[i])
 			}
-			if i < takeTech {
-				mixed = append(mixed, techScored[i])
+			if i < len(chosenTech) {
+				mixed = append(mixed, chosenTech[i])
 			}
 		}
 		return mixed, int(promptTotal), int(completeTotal), nil
+	}
+
+	if len(moyuScored) > 0 && len(techScored) == 0 && len(allScored) > cfg.MaxItems {
+		return pickMoyuWithVideos(moyuScored, cfg.MaxItems), int(promptTotal), int(completeTotal), nil
 	}
 
 	if len(allScored) > cfg.MaxItems {
@@ -894,10 +962,11 @@ func enrichBriefingItems(
 【去 AI 官腔死命令 · 违者重写】：
 - 严禁出现任何播音腔、公文体、公众号模板套话！禁用词汇黑名单：「值得关注」「引发广泛讨论」「业内人士认为」「折射出」「体现了」「综上所述」「未来可期」「令人深思」「对此你怎么看」；
 - 像真人在微信群里给兄弟甩瓜一样说话：短句、有梗、直奔最离谱/最扎心/最反转的细节，能一句讲爽绝不啰嗦两句；
-- 如果素材里带了【真实网友神评】，必须在 community_buzz 里原汁原味保留/提炼最炸裂的网友神回复，绝不要把好笑的原话洗成正经书面语！
+- 如果素材里带了【真实网友神评】或【B站真实热评】，必须在 community_buzz 里原汁原味保留/提炼最炸裂的网友神回复，绝不要把好笑的原话洗成正经书面语！
 - ai_comment 必须写成**内涵段子 / 扎心神评 / 反转辣评**（1~2 句让人会心一笑或想截图发群里的金句），不要端着架子讲大道理！
 - 分类拆解：
-  - 吃瓜/知乎/段子类：summary 一针见血交代瓜从哪爆出来的；why_it_matters 点破大家真正破防/看戏的点；takeaway 一句打工人清醒大实话（实在没啥建议就写句好玩的内涵补刀）；community_buzz 还原评论区高赞神评与撕逼焦点；
+  - B站热片类（带 🎬 视频标记）：category 优先填「B站热片」，summary 用 2 句剧透最爆笑/最炸裂的名场面钩子（勾起人点封面看原片的欲望）；why_it_matters 讲清为什么播放量和弹幕全炸了；takeaway 写一句摸鱼下饭观看提示（比如“配饭看小心笑喷”或“直接空降高能段”）；community_buzz 原味提炼 B站高赞热评与弹幕热梗；
+  - 吃瓜/文娱/知乎/段子类：summary 一针见血交代瓜从哪爆出来的；why_it_matters 点破大家真正破防/看戏的点；takeaway 一句打工人清醒大实话（实在没啥建议就写句好玩的内涵补刀）；community_buzz 还原评论区高赞神评与撕逼焦点；
   - AI/开源工具类：summary 说人话讲清这玩意能干嘛、爽点在哪；why_it_matters 说清是真革命还是又在画饼；takeaway 一句怎么白试/值不值得装；community_buzz 提炼极客圈真实夸点和吐槽；
 - 【商业合规红线】严禁在任何字段中推荐、提及或引导第三方 API 中转站、聚合代理商、低价渠道、白嫖公益站、账号拼车/镜像站或带返佣参数的链接；如发现某条素材实质为第三方 API 渠道/代理推广，直接丢弃不要输出该条；
 - 顶部 overview 用 80~120 字微信群口吻开场，直接甩出今天最炸裂的 2 个瓜 + 1 个最好玩的 AI 新东西；
@@ -962,12 +1031,17 @@ func enrichBriefingItems(
 			var sb strings.Builder
 			sb.WriteString(fmt.Sprintf("日期：%s\n本批入围素材（共 %d 条）：\n\n", briefingDate, len(batch)))
 			for _, sc := range batch {
+				mediaMeta := ""
+				if sc.Candidate.MediaType == "video" {
+					mediaMeta = fmt.Sprintf("\n- 媒体类型: 🎬 B站视频（UP主: %s · 时长: %s · 播放: %s）", sc.Candidate.AuthorName, sc.Candidate.VideoDuration, sc.Candidate.PlayCount)
+				}
 				sb.WriteString(fmt.Sprintf(
-					"### [%s] %s\n- 来源: %s (%s)\n- 链接: %s\n- 初评: %.1f 分 · %s · %s\n- 原文摘要: %s\n\n",
+					"### [%s] %s\n- 来源: %s (%s)%s\n- 链接: %s\n- 初评: %.1f 分 · %s · %s\n- 原文摘要: %s\n\n",
 					sc.Candidate.ID,
 					sc.Candidate.Title,
 					sc.Candidate.SourceName,
 					sc.Candidate.Engagement,
+					mediaMeta,
 					sc.Candidate.URL,
 					sc.Score,
 					sc.Category,
@@ -1016,6 +1090,13 @@ func enrichBriefingItems(
 					if it.Category == "" {
 						it.Category = sc.Category
 					}
+					// Always backfill verified media metadata deterministically from the original candidate
+					// so cover URLs and video stats can never be hallucinated or altered by the LLM.
+					it.CoverURL = sc.Candidate.CoverURL
+					it.MediaType = sc.Candidate.MediaType
+					it.VideoDuration = sc.Candidate.VideoDuration
+					it.PlayCount = sc.Candidate.PlayCount
+					it.AuthorName = sc.Candidate.AuthorName
 				}
 				if it.ID == "" {
 					it.ID = fmt.Sprintf("item-%d-%d", idx+1, j+1)
@@ -1305,8 +1386,27 @@ func renderBriefingMarkdown(title, briefingDate, overview string, items []Loomex
 	for idx, it := range items {
 		sb.WriteString(fmt.Sprintf("## %d. %s\n\n", idx+1, it.Title))
 		meta := fmt.Sprintf("`%s` · 评分 **%.1f/10** · 来源：**%s**", it.Category, it.Score, it.SourceName)
+		if it.MediaType == "video" {
+			var vParts []string
+			if it.AuthorName != "" {
+				vParts = append(vParts, "UP主："+it.AuthorName)
+			}
+			if it.PlayCount != "" {
+				vParts = append(vParts, it.PlayCount)
+			}
+			if it.VideoDuration != "" {
+				vParts = append(vParts, "时长 "+it.VideoDuration)
+			}
+			if len(vParts) > 0 {
+				meta += " · 🎬 " + strings.Join(vParts, " · ")
+			}
+		}
 		if it.SourceURL != "" {
-			meta += fmt.Sprintf(" · [查看原文](%s)", it.SourceURL)
+			linkLabel := "查看原文"
+			if it.MediaType == "video" {
+				linkLabel = "去 B站看原片"
+			}
+			meta += fmt.Sprintf(" · [%s](%s)", linkLabel, it.SourceURL)
 		}
 		sb.WriteString(meta + "\n\n")
 		if it.Summary != "" {

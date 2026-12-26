@@ -89,6 +89,11 @@ export interface LoomexBriefingItem {
   score: number
   source_name: string
   source_url: string
+  cover_url?: string
+  media_type?: string
+  video_duration?: string
+  play_count?: string
+  author_name?: string
   summary: string
   why_it_matters: string
   takeaway: string

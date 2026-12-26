@@ -347,3 +347,64 @@ func TestScoreAndDedupBalanced5050Mix(t *testing.T) {
 		t.Fatalf("expected 3 moyu + 3 ai-tech (50/50 split), got moyu=%d tech=%d", moyuCount, techCount)
 	}
 }
+
+func TestBilibiliCoverNormalizationAndVideoSlotMetadata(t *testing.T) {
+	if got := normalizeBilibiliCoverURL("http://i1.hdslb.com/bfs/archive/abc123.jpg"); got != "https://i1.hdslb.com/bfs/archive/abc123.jpg@672w_378h_1c.webp" {
+		t.Fatalf("unexpected normalized bilibili cover: %s", got)
+	}
+	if got := normalizeBilibiliCoverURL("https://evil.example.com/pic.jpg"); got != "" {
+		t.Fatalf("expected non-bilibili host to be rejected, got: %s", got)
+	}
+	if got := formatVideoDuration(262); got != "04:22" {
+		t.Fatalf("unexpected duration: %s", got)
+	}
+	if got := formatVideoDuration(3725); got != "1:02:05" {
+		t.Fatalf("unexpected hour duration: %s", got)
+	}
+	if got := formatChinesePlayCount(1036000); got != "103.6万播放" {
+		t.Fatalf("unexpected play count: %s", got)
+	}
+
+	// Verify that enrichBriefingItems deterministically backfills video cover & stats from candidate.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reply := `{"overview":"今天 B站热片直接把人笑喷。","items":[{"id":"v1","title":"这节体育课太离谱了","category":"B站热片","score":8.9,"summary":"笑点密集","why_it_matters":"弹幕全炸了","takeaway":"配饭小心笑喷","community_buzz":"热评都在玩梗","ai_comment":"建议申遗","tags":["B站热片"]}]}`
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{"message": map[string]string{"content": reply}}},
+			"usage":   map[string]int{"prompt_tokens": 300, "completion_tokens": 120},
+		})
+	}))
+	defer srv.Close()
+
+	cfg := DefaultLoomexDailyBriefingConfig()
+	cfg.APIBaseURL = srv.URL
+	cfg.APIKey = "sk-test"
+
+	scored := []scoredCandidate{
+		{
+			Candidate: rawBriefingCandidate{
+				ID:            "v1",
+				Bucket:        "moyu",
+				SourceType:    "bilibili",
+				SourceName:    "B站热门",
+				Title:         "这节体育课，咱们上体育！！！",
+				URL:           "https://www.bilibili.com/video/BV1test",
+				CoverURL:      "https://i0.hdslb.com/bfs/archive/test.jpg@672w_378h_1c.webp",
+				MediaType:     "video",
+				VideoDuration: "01:43",
+				PlayCount:     "92.2万播放",
+				AuthorName:    "某沙雕UP主",
+			},
+			Score:    8.9,
+			Category: "B站热片",
+		},
+	}
+
+	_, items, _, _, err := enrichBriefingItems(context.Background(), cfg, cfg.EnrichModel, "2026-12-26", scored, nil)
+	if err != nil {
+		t.Fatalf("enrich failed: %v", err)
+	}
+	if len(items) != 1 || items[0].MediaType != "video" || items[0].CoverURL != "https://i0.hdslb.com/bfs/archive/test.jpg@672w_378h_1c.webp" || items[0].VideoDuration != "01:43" || items[0].PlayCount != "92.2万播放" || items[0].AuthorName != "某沙雕UP主" {
+		t.Fatalf("expected deterministic video metadata backfill, got: %+v", items)
+	}
+}

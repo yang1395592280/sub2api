@@ -371,12 +371,14 @@ import {
 } from '@/api/loomexAgent'
 
 const chinaHotOptions = [
+  { key: 'bilibili', label: 'B站视频热榜(封面+热评)' },
   { key: 'zhihu_hot', label: '知乎热榜 Top15' },
   { key: 'weibo', label: '微博热搜' },
+  { key: 'douyin', label: '抖音热榜' },
   { key: 'hupu', label: '虎扑步行街' },
   { key: 'tieba', label: '贴吧热议' },
   { key: 'v2ex', label: 'V2EX 热门(含热评)' },
-  { key: 'bilibili', label: 'B站热门' },
+  { key: 'coolapk', label: '酷安热榜' },
   { key: 'juejin', label: '掘金热榜' },
   { key: 'baidu', label: '百度热搜' },
   { key: 'toutiao', label: '头条热榜' },
@@ -385,7 +387,7 @@ const chinaHotOptions = [
 
 const defaultSources = () => ({
   china_hot_enabled: true,
-  china_hot_sources: ['zhihu_hot', 'weibo', 'hupu', 'tieba', 'v2ex', 'bilibili', 'juejin'] as string[],
+  china_hot_sources: ['bilibili', 'zhihu_hot', 'weibo', 'douyin', 'hupu', 'tieba', 'v2ex', 'coolapk', 'juejin'] as string[],
   hackernews_enabled: true,
   hackernews_limit: 15,
   hackernews_min_score: 120,
@@ -488,10 +490,10 @@ function toggleChinaHotSource(key: string) {
 function applyStylePreset(preset: 'balanced' | 'moyu' | 'geek') {
   if (preset === 'balanced') {
     form.value.custom_prompt =
-      '50% 劲爆民间吃瓜与神评段子（知乎热榜前十、微博热搜大瓜、虎扑步行街爆帖、贴吧老哥玩梗打分、V2EX 职场/大厂八卦与真实热评）+ 50% 真正好玩的 AI 大新闻与实用开源工具；彻底杜绝官媒通稿、会议口号、枯燥学术论文与 AI 播音腔套话。'
+      '50% B站爆款热片（搞笑整活、AI短片、沙雕生活、娱乐吃瓜视频）+ 公开沙雕/文娱吃瓜与神评段子（知乎热榜、微博热搜、抖音热榜、虎扑步行街、贴吧、酷安、V2EX 真实热评）+ 50% 真正好玩的 AI 大新闻与实用开源工具；彻底杜绝官媒通稿、会议口号、枯燥学术论文与 AI 播音腔套话。'
     form.value.sources = {
       china_hot_enabled: true,
-      china_hot_sources: ['zhihu_hot', 'weibo', 'hupu', 'tieba', 'v2ex', 'bilibili', 'juejin'],
+      china_hot_sources: ['bilibili', 'zhihu_hot', 'weibo', 'douyin', 'hupu', 'tieba', 'v2ex', 'coolapk', 'juejin'],
       hackernews_enabled: true,
       hackernews_limit: 15,
       hackernews_min_score: 120,
@@ -513,13 +515,13 @@ function applyStylePreset(preset: 'balanced' | 'moyu' | 'geek') {
       telegram_enabled: true,
       telegram_channels: ['zaihuapd']
     }
-    presetNotice.value = '已填入「🍉 知乎榜/微博/虎扑/贴吧/V2EX 吃瓜 + AI 均衡双拼（50/50）」预设，点击下方「保存简讯配置」即可生效。'
+    presetNotice.value = '已填入「🎬 B站视频热榜 + 文娱沙雕吃瓜 + AI 均衡双拼（50/50）」预设，点击下方「保存简讯配置」即可生效。'
   } else if (preset === 'moyu') {
     form.value.custom_prompt =
-      '主打劲爆吃瓜、神评与内涵段子：知乎热榜前十、微博热搜、虎扑步行街爆帖、贴吧老哥玩梗、V2EX 真实神评与大厂职场八卦，口语化说人话、保留爆笑热评，彻底过滤官媒通稿、会议口号与 AI 腔套话。'
+      '主打 B站搞笑/沙雕/娱乐热片（带封面与真实热评）+ 公开文娱/社会吃瓜与内涵段子：微博热搜、抖音热榜、知乎热榜、虎扑步行街、贴吧老哥玩梗、酷安吐槽与 V2EX 真实神评，口语化说人话，彻底过滤官媒通稿与 AI 腔套话。'
     form.value.sources = {
       china_hot_enabled: true,
-      china_hot_sources: ['zhihu_hot', 'weibo', 'hupu', 'tieba', 'v2ex', 'bilibili'],
+      china_hot_sources: ['bilibili', 'zhihu_hot', 'weibo', 'douyin', 'hupu', 'tieba', 'v2ex', 'coolapk'],
       hackernews_enabled: false,
       hackernews_limit: 15,
       hackernews_min_score: 120,

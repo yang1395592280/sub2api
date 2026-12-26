@@ -65,16 +65,21 @@ func isCompetitorOrRelayPromo(title, snippet, rawURL string) bool {
 }
 
 type rawBriefingCandidate struct {
-	ID          string
-	Bucket      string // moyu | ai-tech (used for balanced 50/50 selection when both are present)
-	SourceType  string // hackernews | rss | github | reddit | telegram | v2ex | juejin | bilibili | baidu | toutiao | zhihu
-	SourceName  string
-	Profile     string // moyu | china-tech | tech-news | tech-blog | ai-creator
-	Title       string
-	URL         string
-	Snippet     string
-	Engagement  string
-	PublishedAt time.Time
+	ID            string
+	Bucket        string // moyu | ai-tech (used for balanced 50/50 selection when both are present)
+	SourceType    string // hackernews | rss | github | reddit | telegram | v2ex | juejin | bilibili | douyin | coolapk | baidu | toutiao | zhihu
+	SourceName    string
+	Profile       string // moyu | china-tech | tech-news | tech-blog | ai-creator
+	Title         string
+	URL           string
+	CoverURL      string // Verified HTTPS cover image URL (e.g., Bilibili 16:9 WebP cover)
+	MediaType     string // "video" | ""
+	VideoDuration string // e.g. "04:22"
+	PlayCount     string // e.g. "103.6万播放"
+	AuthorName    string // e.g. Bilibili UP name
+	Snippet       string
+	Engagement    string
+	PublishedAt   time.Time
 }
 
 func newBriefingHTTPClient(proxyRaw string) *http.Client {
@@ -992,6 +997,10 @@ func fetchChinaHotSourceCandidates(
 		return fetchJuejinHotCandidates(ctx, client)
 	case "bilibili":
 		return fetchBilibiliPopularCandidates(ctx, client, cutoff)
+	case "douyin":
+		return fetchDouyinHotCandidates(ctx, client)
+	case "coolapk":
+		return fetchCoolapkHotCandidates(ctx, client)
 	case "baidu":
 		return fetchBaiduHotCandidates(ctx, client)
 	case "toutiao":
@@ -1416,72 +1425,349 @@ func fetchJuejinHotCandidates(ctx context.Context, client *http.Client) ([]rawBr
 	return out, nil
 }
 
-func fetchBilibiliPopularCandidates(ctx context.Context, client *http.Client, cutoff time.Time) ([]rawBriefingCandidate, error) {
-	raw, err := fetchBriefingBytes(ctx, client, "https://api.bilibili.com/x/web-interface/popular?ps=20&pn=1", map[string]string{
+func fetchDouyinHotCandidates(ctx context.Context, client *http.Client) ([]rawBriefingCandidate, error) {
+	return fetchNewsNowFeed(ctx, client, "douyin", "douyin", "抖音热榜", 12)
+}
+
+func fetchCoolapkHotCandidates(ctx context.Context, client *http.Client) ([]rawBriefingCandidate, error) {
+	return fetchNewsNowFeed(ctx, client, "coolapk", "coolapk", "酷安热榜", 10)
+}
+
+func normalizeBilibiliCoverURL(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if strings.HasPrefix(s, "//") {
+		s = "https:" + s
+	} else if strings.HasPrefix(s, "http://") {
+		s = "https://" + strings.TrimPrefix(s, "http://")
+	}
+	parsed, err := url.Parse(s)
+	if err != nil || parsed.Scheme != "https" {
+		return ""
+	}
+	host := strings.ToLower(parsed.Hostname())
+	if !strings.HasSuffix(host, ".hdslb.com") && host != "archive.biliimg.com" {
+		return ""
+	}
+	// Strip existing @... resize suffix if any, then append a crisp 16:9 WebP thumbnail suffix.
+	base := s
+	if atIdx := strings.IndexByte(base, '@'); atIdx > 0 {
+		base = base[:atIdx]
+	}
+	return base + "@672w_378h_1c.webp"
+}
+
+func formatVideoDuration(seconds int) string {
+	if seconds <= 0 {
+		return ""
+	}
+	h := seconds / 3600
+	m := (seconds % 3600) / 60
+	s := seconds % 60
+	if h > 0 {
+		return fmt.Sprintf("%d:%02d:%02d", h, m, s)
+	}
+	return fmt.Sprintf("%02d:%02d", m, s)
+}
+
+func formatChinesePlayCount(views int) string {
+	if views <= 0 {
+		return ""
+	}
+	if views >= 100000000 {
+		return fmt.Sprintf("%.1f亿播放", float64(views)/100000000.0)
+	}
+	if views >= 10000 {
+		return fmt.Sprintf("%.1f万播放", float64(views)/10000.0)
+	}
+	return fmt.Sprintf("%d播放", views)
+}
+
+func isSkippedBilibiliPartition(tname string) bool {
+	s := strings.TrimSpace(tname)
+	for _, kw := range []string{"番剧", "国产动画", "国创", "连载动画", "完结动画", "布袋戏", "资讯", "新闻"} {
+		if strings.Contains(s, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func isLowSignalBilibiliReply(text string) bool {
+	s := strings.TrimSpace(text)
+	runes := []rune(s)
+	if len(runes) < 8 {
+		return true
+	}
+	lower := strings.ToLower(s)
+	for _, noise := range []string{"三连", "催更", "第一", "热乎", "前排", "打卡", "来晚了", "已三连", "抽奖", "桌游已上线", "周边已上线", "优惠券", "领券", "淘宝", "拼多多", "京东"} {
+		if strings.Contains(lower, noise) {
+			return true
+		}
+	}
+	return false
+}
+
+func fetchBilibiliTopReplies(ctx context.Context, client *http.Client, aid int64) string {
+	if aid <= 0 {
+		return ""
+	}
+	target := fmt.Sprintf("https://api.bilibili.com/x/v2/reply?type=1&oid=%d&sort=2&ps=5", aid)
+	raw, err := fetchBriefingBytes(ctx, client, target, map[string]string{
+		"Accept": "application/json",
+	})
+	if err != nil {
+		return ""
+	}
+	var parsed struct {
+		Code int `json:"code"`
+		Data struct {
+			Replies []struct {
+				Like    int `json:"like"`
+				Content struct {
+					Message string `json:"message"`
+				} `json:"content"`
+				Member struct {
+					Uname string `json:"uname"`
+				} `json:"member"`
+			} `json:"replies"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil || parsed.Code != 0 || len(parsed.Data.Replies) == 0 {
+		return ""
+	}
+	picked := make([]string, 0, 2)
+	for _, r := range parsed.Data.Replies {
+		if len(picked) >= 2 {
+			break
+		}
+		clean := cleanBriefingText(r.Content.Message, 110)
+		if isLowSignalBilibiliReply(clean) {
+			continue
+		}
+		uname := strings.TrimSpace(r.Member.Uname)
+		if uname != "" && r.Like >= 50 {
+			picked = append(picked, fmt.Sprintf("@%s(%d赞)：%s", uname, r.Like, clean))
+		} else if uname != "" {
+			picked = append(picked, fmt.Sprintf("@%s：%s", uname, clean))
+		} else {
+			picked = append(picked, clean)
+		}
+	}
+	if len(picked) == 0 {
+		return ""
+	}
+	return "【B站真实热评】" + strings.Join(picked, " / ")
+}
+
+type bilibiliRawVideo struct {
+	AID         int64  `json:"aid"`
+	Title       string `json:"title"`
+	BVID        string `json:"bvid"`
+	Pic         string `json:"pic"`
+	Desc        string `json:"desc"`
+	TName       string `json:"tname"`
+	Duration    int    `json:"duration"`
+	PubDate     int64  `json:"pubdate"`
+	ShortLinkV2 string `json:"short_link_v2"`
+	Owner       struct {
+		Name string `json:"name"`
+	} `json:"owner"`
+	RcmdReason struct {
+		Content string `json:"content"`
+	} `json:"rcmd_reason"`
+	Stat struct {
+		View    int `json:"view"`
+		Danmaku int `json:"danmaku"`
+		Reply   int `json:"reply"`
+		Like    int `json:"like"`
+	} `json:"stat"`
+}
+
+func fetchBilibiliVideoFeed(ctx context.Context, client *http.Client, endpoint string) ([]bilibiliRawVideo, error) {
+	raw, err := fetchBriefingBytes(ctx, client, endpoint, map[string]string{
 		"Accept": "application/json",
 	})
 	if err != nil {
 		return nil, err
 	}
 	var parsed struct {
+		Code int `json:"code"`
 		Data struct {
-			List []struct {
-				Title       string `json:"title"`
-				BVID        string `json:"bvid"`
-				Desc        string `json:"desc"`
-				TName       string `json:"tname"`
-				PubDate     int64  `json:"pubdate"`
-				ShortLinkV2 string `json:"short_link_v2"`
-				RcmdReason  struct {
-					Content string `json:"content"`
-				} `json:"rcmd_reason"`
-				Stat struct {
-					View    int `json:"view"`
-					Danmaku int `json:"danmaku"`
-					Reply   int `json:"reply"`
-				} `json:"stat"`
-			} `json:"list"`
+			List []bilibiliRawVideo `json:"list"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(raw, &parsed); err != nil {
 		return nil, err
 	}
-	out := make([]rawBriefingCandidate, 0, 10)
-	for _, v := range parsed.Data.List {
-		if len(out) >= 10 {
-			break
-		}
-		if strings.TrimSpace(v.Title) == "" {
+	if parsed.Code != 0 {
+		return nil, fmt.Errorf("bilibili api code %d", parsed.Code)
+	}
+	return parsed.Data.List, nil
+}
+
+func fetchBilibiliPopularCandidates(ctx context.Context, client *http.Client, cutoff time.Time) ([]rawBriefingCandidate, error) {
+	// Fetch 4 complementary Bilibili video feeds concurrently:
+	// 1) 综合热门 (fresh trending), 2) 全站热榜, 3) 生活搞笑榜 (rid=160), 4) 娱乐吃瓜榜 (rid=5).
+	type feedSpec struct {
+		label string
+		url   string
+		cap   int
+	}
+	specs := []feedSpec{
+		{label: "B站热门", url: "https://api.bilibili.com/x/web-interface/popular?ps=25&pn=1", cap: 6},
+		{label: "B站热榜", url: "https://api.bilibili.com/x/web-interface/ranking/v2?rid=0&type=all", cap: 4},
+		{label: "B站生活搞笑", url: "https://api.bilibili.com/x/web-interface/ranking/v2?rid=160&type=all", cap: 3},
+		{label: "B站娱乐吃瓜", url: "https://api.bilibili.com/x/web-interface/ranking/v2?rid=5&type=all", cap: 3},
+	}
+
+	type feedRes struct {
+		spec   feedSpec
+		videos []bilibiliRawVideo
+		err    error
+	}
+	results := make([]feedRes, len(specs))
+	var wg sync.WaitGroup
+	for i, sp := range specs {
+		wg.Add(1)
+		go func(idx int, s feedSpec) {
+			defer wg.Done()
+			vids, err := fetchBilibiliVideoFeed(ctx, client, s.url)
+			results[idx] = feedRes{spec: s, videos: vids, err: err}
+		}(i, sp)
+	}
+	wg.Wait()
+
+	type pickedVideo struct {
+		aid  int64
+		cand rawBriefingCandidate
+	}
+	seenBVID := make(map[string]struct{})
+	picked := make([]pickedVideo, 0, 14)
+	var firstErr error
+
+	// Allow slightly wider lookback (72h) for ranking charts since viral videos stay hot for 2-3 days.
+	videoCutoff := cutoff.Add(-36 * time.Hour)
+
+	for _, res := range results {
+		if res.err != nil {
+			if firstErr == nil {
+				firstErr = res.err
+			}
 			continue
 		}
-		// Skip pure serialized anime episodes so Bilibili items stay focused on tech/games/hot commentary.
-		if strings.Contains(v.TName, "动画") || strings.Contains(v.TName, "番剧") {
+		taken := 0
+		for _, v := range res.videos {
+			if taken >= res.spec.cap || len(picked) >= 14 {
+				break
+			}
+			title := cleanBriefingText(v.Title, 180)
+			if title == "" || isOfficialPropagandaHeadline(title) || isSkippedBilibiliPartition(v.TName) {
+				continue
+			}
+			key := strings.TrimSpace(v.BVID)
+			if key == "" {
+				key = title
+			}
+			if _, ok := seenBVID[key]; ok {
+				continue
+			}
+			pub := time.Unix(v.PubDate, 0).UTC()
+			if !pub.IsZero() && pub.Before(videoCutoff) {
+				continue
+			}
+			// Skip ultra-long full movies/livestream VODs (> 45 min) to keep briefing videos snackable.
+			if v.Duration > 45*60 {
+				continue
+			}
+			seenBVID[key] = struct{}{}
+
+			link := strings.TrimSpace(v.ShortLinkV2)
+			if link == "" && v.BVID != "" {
+				link = "https://www.bilibili.com/video/" + v.BVID
+			}
+			coverURL := normalizeBilibiliCoverURL(v.Pic)
+			durStr := formatVideoDuration(v.Duration)
+			playStr := formatChinesePlayCount(v.Stat.View)
+			author := cleanBriefingText(v.Owner.Name, 40)
+
+			snippet := cleanBriefingText(v.Desc, 260)
+			if v.RcmdReason.Content != "" {
+				snippet = strings.TrimSpace("[" + v.RcmdReason.Content + "] " + snippet)
+			}
+			engParts := make([]string, 0, 4)
+			if v.TName != "" {
+				engParts = append(engParts, v.TName)
+			}
+			if playStr != "" {
+				engParts = append(engParts, playStr)
+			}
+			if durStr != "" {
+				engParts = append(engParts, durStr)
+			}
+			if v.Stat.Reply > 0 {
+				engParts = append(engParts, fmt.Sprintf("%d 评论", v.Stat.Reply))
+			}
+
+			picked = append(picked, pickedVideo{
+				aid: v.AID,
+				cand: rawBriefingCandidate{
+					Bucket:        "moyu",
+					SourceType:    "bilibili",
+					SourceName:    res.spec.label,
+					Profile:       "moyu",
+					Title:         title,
+					URL:           link,
+					CoverURL:      coverURL,
+					MediaType:     "video",
+					VideoDuration: durStr,
+					PlayCount:     playStr,
+					AuthorName:    author,
+					Snippet:       snippet,
+					Engagement:    strings.Join(engParts, " · "),
+					PublishedAt:   pub,
+				},
+			})
+			taken++
+		}
+	}
+
+	if len(picked) == 0 && firstErr != nil {
+		return nil, firstErr
+	}
+
+	// Concurrently enrich the top 8 picked Bilibili videos with real high-like viewer comments.
+	var replyWG sync.WaitGroup
+	sem := make(chan struct{}, 4)
+	for i := 0; i < min(8, len(picked)); i++ {
+		if picked[i].aid <= 0 {
 			continue
 		}
-		pub := time.Unix(v.PubDate, 0).UTC()
-		if !pub.IsZero() && pub.Before(cutoff) {
-			continue
-		}
-		link := strings.TrimSpace(v.ShortLinkV2)
-		if link == "" && v.BVID != "" {
-			link = "https://www.bilibili.com/video/" + v.BVID
-		}
-		snippet := cleanBriefingText(v.Desc, 300)
-		if v.RcmdReason.Content != "" {
-			snippet = strings.TrimSpace("[" + v.RcmdReason.Content + "] " + snippet)
-		}
-		eng := fmt.Sprintf("%s · %.1f万播放 · %d 评论", v.TName, float64(v.Stat.View)/10000.0, v.Stat.Reply)
-		out = append(out, rawBriefingCandidate{
-			Bucket:      "moyu",
-			SourceType:  "bilibili",
-			SourceName:  "B站热门",
-			Profile:     "moyu",
-			Title:       cleanBriefingText(v.Title, 180),
-			URL:         link,
-			Snippet:     snippet,
-			Engagement:  eng,
-			PublishedAt: pub,
-		})
+		replyWG.Add(1)
+		go func(idx int) {
+			defer replyWG.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				return
+			}
+			if commentSnip := fetchBilibiliTopReplies(ctx, client, picked[idx].aid); commentSnip != "" {
+				if picked[idx].cand.Snippet != "" {
+					picked[idx].cand.Snippet += " | " + commentSnip
+				} else {
+					picked[idx].cand.Snippet = commentSnip
+				}
+			}
+		}(i)
+	}
+	replyWG.Wait()
+
+	out := make([]rawBriefingCandidate, 0, len(picked))
+	for _, p := range picked {
+		out = append(out, p.cand)
 	}
 	return out, nil
 }
