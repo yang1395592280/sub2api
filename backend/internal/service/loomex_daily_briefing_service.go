@@ -1081,6 +1081,9 @@ func callBriefingLLM(
 		if len(msg) > 280 {
 			msg = msg[:280] + "…"
 		}
+		if resp.StatusCode == http.StatusUnauthorized && strings.Contains(msg, "INVALID_API_KEY") {
+			return "", 0, 0, fmt.Errorf("LLM HTTP 401: %s（请确认 API Key 为当前中转站有效的 sk-... 密钥并在下方重新粘贴保存）", msg)
+		}
 		return "", 0, 0, fmt.Errorf("LLM HTTP %d: %s", resp.StatusCode, msg)
 	}
 

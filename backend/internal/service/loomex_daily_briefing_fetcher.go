@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"regexp"
 	"strings"
 	"sync"
@@ -23,10 +24,17 @@ const (
 )
 
 var (
-	briefingHTMLTagRe    = regexp.MustCompile(`<[^>]+>`)
-	briefingMultiSpaceRe = regexp.MustCompile(`\s+`)
-	briefingTGMsgRe      = regexp.MustCompile(`(?s)<div class="tgme_widget_message_wrap[^"]*".*?<div class="tgme_widget_message_text[^"]*"[^>]*>(.*?)</div>.*?<a class="tgme_widget_message_date" href="([^"]+)"[^>]*>.*?datetime="([^"]+)"`)
-	briefingRefParamRe   = regexp.MustCompile(`(?i)[?&](?:aff|ref|invite|referral|promo|coupon)=`)
+	briefingHTMLTagRe          = regexp.MustCompile(`<[^>]+>`)
+	briefingMultiSpaceRe       = regexp.MustCompile(`\s+`)
+	briefingTGMsgRe            = regexp.MustCompile(`(?s)<div class="tgme_widget_message_wrap[^"]*".*?<div class="tgme_widget_message_text[^"]*"[^>]*>(.*?)</div>.*?<a class="tgme_widget_message_date" href="([^"]+)"[^>]*>.*?datetime="([^"]+)"`)
+	briefingRefParamRe         = regexp.MustCompile(`(?i)[?&](?:aff|ref|invite|referral|promo|coupon)=`)
+	briefingGHTrendingCardRe   = regexp.MustCompile(`(?s)<article class="Box-row"[^>]*>(.*?)</article>`)
+	briefingGHTrendingRepoRe   = regexp.MustCompile(`(?s)<h2[^>]*>.*?<a[^>]+href="/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)"`)
+	briefingGHTrendingDescRe   = regexp.MustCompile(`(?s)<p[^>]*>(.*?)</p>`)
+	briefingGHTrendingLangRe   = regexp.MustCompile(`(?s)<span[^>]*itemprop="programmingLanguage"[^>]*>(.*?)</span>`)
+	briefingGHTrendingStarsRe  = regexp.MustCompile(`(?s)href="/[^"]+/stargazers"[^>]*>.*?([0-9][0-9,]*)</a>`)
+	briefingGHTrendingTodayRe  = regexp.MustCompile(`(?i)([0-9][0-9,]*)\s+stars\s+today`)
+	briefingPrereleaseTagRe    = regexp.MustCompile(`(?i)(?:^|[-._])(alpha|beta|rc|nightly|canary|dev|preview|pre)[0-9._-]*$`)
 )
 
 // competitorRelayBlockedKeywords blocks third-party API relay/proxy/group-buy/free-tier promo content
@@ -395,96 +403,276 @@ func fetchHackerNewsCandidates(
 	return out, nil
 }
 
+func resolveOptionalGitHubToken() string {
+	for _, key := range []string{"GITHUB_TOKEN", "UPDATE_GITHUB_TOKEN", "GH_TOKEN"} {
+		if val := strings.TrimSpace(os.Getenv(key)); val != "" {
+			return val
+		}
+	}
+	return ""
+}
+
+func parseGitHubTrendingHTML(raw []byte, limit int) []rawBriefingCandidate {
+	if limit <= 0 {
+		limit = 12
+	}
+	cards := briefingGHTrendingCardRe.FindAllStringSubmatch(string(raw), -1)
+	if len(cards) == 0 {
+		return nil
+	}
+	now := time.Now().UTC()
+	out := make([]rawBriefingCandidate, 0, min(limit, len(cards)))
+	for _, card := range cards {
+		if len(out) >= limit {
+			break
+		}
+		block := card[1]
+		repoMatch := briefingGHTrendingRepoRe.FindStringSubmatch(block)
+		if len(repoMatch) < 2 {
+			continue
+		}
+		fullName := strings.TrimSpace(repoMatch[1])
+		if fullName == "" {
+			continue
+		}
+		desc := ""
+		if m := briefingGHTrendingDescRe.FindStringSubmatch(block); len(m) >= 2 {
+			desc = cleanBriefingText(m[1], briefingMaxSnippetRunes)
+		}
+		lang := ""
+		if m := briefingGHTrendingLangRe.FindStringSubmatch(block); len(m) >= 2 {
+			lang = cleanBriefingText(m[1], 40)
+		}
+		totalStars := ""
+		if m := briefingGHTrendingStarsRe.FindStringSubmatch(block); len(m) >= 2 {
+			totalStars = strings.TrimSpace(m[1])
+		}
+		todayStars := ""
+		if m := briefingGHTrendingTodayRe.FindStringSubmatch(block); len(m) >= 2 {
+			todayStars = strings.TrimSpace(m[1])
+		}
+
+		metaParts := make([]string, 0, 3)
+		if totalStars != "" {
+			metaParts = append(metaParts, totalStars+"★")
+		}
+		if todayStars != "" {
+			metaParts = append(metaParts, "+"+todayStars+" today")
+		}
+		if lang != "" {
+			metaParts = append(metaParts, lang)
+		}
+		title := fullName
+		if len(metaParts) > 0 {
+			title = fmt.Sprintf("%s (%s)", fullName, strings.Join(metaParts, " · "))
+		}
+		engagement := ""
+		if todayStars != "" && totalStars != "" {
+			engagement = fmt.Sprintf("%s stars (+%s today)", totalStars, todayStars)
+		} else if totalStars != "" {
+			engagement = totalStars + " stars"
+		} else if todayStars != "" {
+			engagement = "+" + todayStars + " stars today"
+		}
+		out = append(out, rawBriefingCandidate{
+			SourceType:  "github",
+			SourceName:  "GitHub Trending",
+			Profile:     "tech-blog",
+			Title:       title,
+			URL:         "https://github.com/" + fullName,
+			Snippet:     desc,
+			Engagement:  engagement,
+			PublishedAt: now,
+		})
+	}
+	return out
+}
+
+func parseGitHubReleasesAtom(repo string, raw []byte, cutoff time.Time) *rawBriefingCandidate {
+	var atom atomDocument
+	if err := xml.Unmarshal(raw, &atom); err != nil || len(atom.Entries) == 0 {
+		return nil
+	}
+
+	var fallbackCandidate *rawBriefingCandidate
+	for _, entry := range atom.Entries {
+		pub := parseFlexibleTime(entry.Published)
+		if pub.IsZero() {
+			pub = parseFlexibleTime(entry.Updated)
+		}
+		if !pub.IsZero() && pub.Before(cutoff) {
+			continue
+		}
+
+		link := ""
+		for _, l := range entry.Links {
+			if l.Href != "" && (l.Rel == "" || l.Rel == "alternate") {
+				link = l.Href
+				break
+			}
+		}
+		if link == "" && len(entry.Links) > 0 {
+			link = entry.Links[0].Href
+		}
+		link = strings.TrimSpace(link)
+		if link == "" {
+			link = "https://github.com/" + repo + "/releases"
+		}
+
+		rawTitle := cleanBriefingText(entry.Title, 120)
+		tagFromURL := ""
+		if idx := strings.Index(link, "/releases/tag/"); idx >= 0 {
+			tagFromURL = strings.TrimSpace(link[idx+len("/releases/tag/"):])
+			if q := strings.IndexAny(tagFromURL, "?#"); q >= 0 {
+				tagFromURL = tagFromURL[:q]
+			}
+		}
+		if rawTitle == "" {
+			rawTitle = tagFromURL
+		}
+		if rawTitle == "" {
+			continue
+		}
+
+		title := fmt.Sprintf("%s 发布 %s", repo, rawTitle)
+		if strings.Contains(strings.ToLower(rawTitle), strings.ToLower(repo)) {
+			title = rawTitle
+		}
+		snippet := entry.Content
+		if snippet == "" {
+			snippet = entry.Summary
+		}
+
+		cand := &rawBriefingCandidate{
+			SourceType:  "github",
+			SourceName:  "GitHub Release",
+			Profile:     "tech-news",
+			Title:       title,
+			URL:         link,
+			Snippet:     cleanBriefingText(snippet, briefingMaxSnippetRunes),
+			Engagement:  "New Release",
+			PublishedAt: pub,
+		}
+
+		// Prefer the latest stable release within cutoff; fall back to newest pre-release if none.
+		isPre := briefingPrereleaseTagRe.MatchString(rawTitle) || briefingPrereleaseTagRe.MatchString(tagFromURL)
+		if !isPre {
+			return cand
+		}
+		if fallbackCandidate == nil {
+			fallbackCandidate = cand
+		}
+	}
+	return fallbackCandidate
+}
+
 func fetchGitHubCandidates(
 	ctx context.Context,
 	client *http.Client,
 	repos []string,
 	cutoff time.Time,
 ) ([]rawBriefingCandidate, error) {
-	headers := map[string]string{
-		"Accept": "application/vnd.github+json",
-	}
-	var out []rawBriefingCandidate
-
-	// 1. Recently created fast-rising AI / dev repos (last 7 days, sorted by stars)
-	since := time.Now().UTC().AddDate(0, 0, -7).Format("2006-01-02")
-	searchURL := fmt.Sprintf(
-		"https://api.github.com/search/repositories?q=%s&sort=stars&order=desc&per_page=10",
-		url.QueryEscape(fmt.Sprintf("created:>%s stars:>120", since)),
+	var (
+		mu  sync.Mutex
+		out []rawBriefingCandidate
+		wg  sync.WaitGroup
 	)
-	if raw, err := fetchBriefingBytes(ctx, client, searchURL, headers); err == nil {
-		var parsed struct {
-			Items []struct {
-				FullName    string   `json:"full_name"`
-				HTMLURL     string   `json:"html_url"`
-				Description string   `json:"description"`
-				Stars       int      `json:"stargazers_count"`
-				Language    string   `json:"language"`
-				Topics      []string `json:"topics"`
-				CreatedAt   string   `json:"created_at"`
-			} `json:"items"`
+
+	// 1. Daily GitHub Trending via zero-quota github.com HTML (completely immune to api.github.com rate limit).
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		var trendingItems []rawBriefingCandidate
+		if raw, err := fetchBriefingBytes(ctx, client, "https://github.com/trending?since=daily", map[string]string{
+			"Accept": "text/html,application/xhtml+xml",
+		}); err == nil {
+			trendingItems = parseGitHubTrendingHTML(raw, 12)
 		}
-		if json.Unmarshal(raw, &parsed) == nil {
-			for _, repo := range parsed.Items {
-				desc := cleanBriefingText(repo.Description, briefingMaxSnippetRunes)
-				if len(repo.Topics) > 0 {
-					desc = strings.TrimSpace(desc + " | Topics: " + strings.Join(repo.Topics[:min(6, len(repo.Topics))], ", "))
+
+		// Optional authenticated API fallback only if Trending HTML returned nothing and a GitHub token is configured.
+		if len(trendingItems) == 0 {
+			if token := resolveOptionalGitHubToken(); token != "" {
+				since := time.Now().UTC().AddDate(0, 0, -7).Format("2006-01-02")
+				searchURL := fmt.Sprintf(
+					"https://api.github.com/search/repositories?q=%s&sort=stars&order=desc&per_page=10",
+					url.QueryEscape(fmt.Sprintf("created:>%s stars:>120", since)),
+				)
+				if raw, err := fetchBriefingBytes(ctx, client, searchURL, map[string]string{
+					"Accept":        "application/vnd.github+json",
+					"Authorization": "Bearer " + token,
+				}); err == nil {
+					var parsed struct {
+						Items []struct {
+							FullName    string   `json:"full_name"`
+							HTMLURL     string   `json:"html_url"`
+							Description string   `json:"description"`
+							Stars       int      `json:"stargazers_count"`
+							Language    string   `json:"language"`
+							Topics      []string `json:"topics"`
+							CreatedAt   string   `json:"created_at"`
+						} `json:"items"`
+					}
+					if json.Unmarshal(raw, &parsed) == nil {
+						for _, repo := range parsed.Items {
+							desc := cleanBriefingText(repo.Description, briefingMaxSnippetRunes)
+							if len(repo.Topics) > 0 {
+								desc = strings.TrimSpace(desc + " | Topics: " + strings.Join(repo.Topics[:min(6, len(repo.Topics))], ", "))
+							}
+							trendingItems = append(trendingItems, rawBriefingCandidate{
+								SourceType:  "github",
+								SourceName:  "GitHub Trending",
+								Profile:     "tech-blog",
+								Title:       fmt.Sprintf("%s (%d★ · %s)", repo.FullName, repo.Stars, repo.Language),
+								URL:         repo.HTMLURL,
+								Snippet:     desc,
+								Engagement:  fmt.Sprintf("%d stars", repo.Stars),
+								PublishedAt: parseFlexibleTime(repo.CreatedAt),
+							})
+						}
+					}
 				}
-				out = append(out, rawBriefingCandidate{
-					SourceType:  "github",
-					SourceName:  "GitHub Trending",
-					Profile:     "tech-blog",
-					Title:       fmt.Sprintf("%s (%d★ · %s)", repo.FullName, repo.Stars, repo.Language),
-					URL:         repo.HTMLURL,
-					Snippet:     desc,
-					Engagement:  fmt.Sprintf("%d stars", repo.Stars),
-					PublishedAt: parseFlexibleTime(repo.CreatedAt),
-				})
 			}
 		}
-	}
 
-	// 2. Watched repo latest releases within lookback window
+		if len(trendingItems) > 0 {
+			mu.Lock()
+			out = append(out, trendingItems...)
+			mu.Unlock()
+		}
+	}()
+
+	// 2. Watched repo latest releases via zero-quota releases.atom feeds (fetched concurrently).
+	sem := make(chan struct{}, 6)
 	for _, repo := range repos {
-		trimmed := strings.TrimSpace(repo)
+		trimmed := strings.TrimSpace(strings.Trim(repo, "/"))
 		if !strings.Contains(trimmed, "/") {
 			continue
 		}
-		relURL := fmt.Sprintf("https://api.github.com/repos/%s/releases/latest", trimmed)
-		raw, err := fetchBriefingBytes(ctx, client, relURL, headers)
-		if err != nil {
-			continue
-		}
-		var rel struct {
-			TagName     string `json:"tag_name"`
-			Name        string `json:"name"`
-			HTMLURL     string `json:"html_url"`
-			Body        string `json:"body"`
-			PublishedAt string `json:"published_at"`
-		}
-		if json.Unmarshal(raw, &rel) != nil || rel.TagName == "" {
-			continue
-		}
-		pub := parseFlexibleTime(rel.PublishedAt)
-		if !pub.IsZero() && pub.Before(cutoff) {
-			continue
-		}
-		title := fmt.Sprintf("%s 发布 %s", trimmed, rel.TagName)
-		if rel.Name != "" && rel.Name != rel.TagName {
-			title = fmt.Sprintf("%s %s", trimmed, cleanBriefingText(rel.Name, 120))
-		}
-		out = append(out, rawBriefingCandidate{
-			SourceType:  "github",
-			SourceName:  "GitHub Release",
-			Profile:     "tech-news",
-			Title:       title,
-			URL:         rel.HTMLURL,
-			Snippet:     cleanBriefingText(rel.Body, briefingMaxSnippetRunes),
-			Engagement:  "New Release",
-			PublishedAt: pub,
-		})
+		wg.Add(1)
+		go func(targetRepo string) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				return
+			}
+			atomURL := fmt.Sprintf("https://github.com/%s/releases.atom", targetRepo)
+			raw, err := fetchBriefingBytes(ctx, client, atomURL, map[string]string{
+				"Accept": "application/atom+xml, application/xml, text/xml",
+			})
+			if err != nil {
+				return
+			}
+			if cand := parseGitHubReleasesAtom(targetRepo, raw, cutoff); cand != nil {
+				mu.Lock()
+				out = append(out, *cand)
+				mu.Unlock()
+			}
+		}(trimmed)
 	}
 
+	wg.Wait()
 	return out, nil
 }
 

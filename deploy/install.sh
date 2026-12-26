@@ -531,7 +531,26 @@ github_api_curl() {
 # Get latest release version
 get_latest_version() {
     print_info "$(msg 'fetching_version')"
-    LATEST_VERSION=$(github_api_curl -s --connect-timeout 10 --max-time 30 "https://api.github.com/repos/${GITHUB_REPO}/releases/latest" 2>/dev/null | grep '"tag_name"' | sed -E 's/.*"([^"]+)".*/\1/')
+
+    # Prefer zero-quota github.com HTTP 302 redirect (immune to api.github.com 60/hr rate limit).
+    LATEST_VERSION=$(curl -fsSI --connect-timeout 10 --max-time 30 "https://github.com/${GITHUB_REPO}/releases/latest" 2>/dev/null \
+        | grep -i '^location:' \
+        | tail -n 1 \
+        | tr -d '\r' \
+        | sed -nE 's#.*/tag/([^/?[:space:]]+).*#\1#p')
+
+    # Fallback 1: zero-quota releases.atom feed.
+    if [ -z "$LATEST_VERSION" ]; then
+        LATEST_VERSION=$(curl -fsSL --connect-timeout 10 --max-time 30 "https://github.com/${GITHUB_REPO}/releases.atom" 2>/dev/null \
+            | grep -oE '/releases/tag/[^"<>[:space:]]+' \
+            | head -n 1 \
+            | sed 's#^/releases/tag/##')
+    fi
+
+    # Fallback 2: GitHub REST API (supports UPDATE_GITHUB_TOKEN for private/restricted environments).
+    if [ -z "$LATEST_VERSION" ]; then
+        LATEST_VERSION=$(github_api_curl -s --connect-timeout 10 --max-time 30 "https://api.github.com/repos/${GITHUB_REPO}/releases/latest" 2>/dev/null | grep '"tag_name"' | sed -E 's/.*"([^"]+)".*/\1/')
+    fi
 
     if [ -z "$LATEST_VERSION" ]; then
         print_error "$(msg 'failed_get_version')"
@@ -547,7 +566,16 @@ list_versions() {
     print_info "$(msg 'fetching_versions')"
 
     local versions
-    versions=$(github_api_curl -s --connect-timeout 10 --max-time 30 "https://api.github.com/repos/${GITHUB_REPO}/releases" 2>/dev/null | grep '"tag_name"' | sed -E 's/.*"([^"]+)".*/\1/' | head -20)
+    # Prefer zero-quota releases.atom feed (immune to api.github.com 60/hr rate limit).
+    versions=$(curl -fsSL --connect-timeout 10 --max-time 30 "https://github.com/${GITHUB_REPO}/releases.atom" 2>/dev/null \
+        | grep -oE '/releases/tag/[^"<>[:space:]]+' \
+        | sed 's#^/releases/tag/##' \
+        | awk '!seen[$0]++' \
+        | head -20)
+
+    if [ -z "$versions" ]; then
+        versions=$(github_api_curl -s --connect-timeout 10 --max-time 30 "https://api.github.com/repos/${GITHUB_REPO}/releases" 2>/dev/null | grep '"tag_name"' | sed -E 's/.*"([^"]+)".*/\1/' | head -20)
+    fi
 
     if [ -z "$versions" ]; then
         print_error "$(msg 'failed_get_version')"
@@ -582,9 +610,14 @@ validate_version() {
 
     print_info "$(msg 'validating_version') $version" >&2
 
-    # Check if the release exists
+    # Prefer zero-quota github.com tag page HEAD/GET check first.
     local http_code
-    http_code=$(github_api_curl -s -o /dev/null -w "%{http_code}" --connect-timeout 10 --max-time 30 "https://api.github.com/repos/${GITHUB_REPO}/releases/tags/${version}" 2>/dev/null)
+    http_code=$(curl -s -o /dev/null -w "%{http_code}" --connect-timeout 10 --max-time 30 "https://github.com/${GITHUB_REPO}/releases/tag/${version}" 2>/dev/null)
+
+    # Fallback to GitHub REST API if web check failed or returned a non-200/404 status.
+    if [ "$http_code" != "200" ] && [ "$http_code" != "404" ]; then
+        http_code=$(github_api_curl -s -o /dev/null -w "%{http_code}" --connect-timeout 10 --max-time 30 "https://api.github.com/repos/${GITHUB_REPO}/releases/tags/${version}" 2>/dev/null)
+    fi
 
     # Check for network errors (empty or non-numeric response)
     if [ -z "$http_code" ] || ! [[ "$http_code" =~ ^[0-9]+$ ]]; then

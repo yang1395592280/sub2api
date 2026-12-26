@@ -103,11 +103,42 @@
       <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <label class="block text-sm sm:col-span-2">
           OpenAI 兼容 API Base URL（默认直连本机中转站）
-          <input v-model.trim="form.api_base_url" class="input mt-1 font-mono text-xs" type="text" placeholder="http://127.0.0.1:8080/v1" />
+          <input
+            v-model.trim="form.api_base_url"
+            class="input mt-1 font-mono text-xs"
+            type="text"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="http://127.0.0.1:8318/v1"
+          />
         </label>
         <label class="block text-sm sm:col-span-2">
-          API Key（{{ config.has_api_key ? `已配置：${config.api_key_masked}，留空保持不变` : '未配置' }}）
-          <input v-model.trim="apiKeyInput" class="input mt-1 font-mono text-xs" type="password" placeholder="输入新的 sk-... 以更新，留空不修改" />
+          <span class="flex items-center justify-between gap-2">
+            <span>API Key（{{ config.has_api_key ? `已配置：${config.api_key_masked}，留空保持不变` : '未配置' }}）</span>
+            <button
+              v-if="apiKeyInput"
+              type="button"
+              class="text-xs font-normal text-primary-600 hover:underline dark:text-primary-400"
+              @click="showApiKey = !showApiKey"
+            >
+              {{ showApiKey ? '隐藏' : '明文核对' }}
+            </button>
+          </span>
+          <!-- Use type="text" + text-security mask instead of type="password" so browsers never autofill admin login passwords into the API Key field -->
+          <input
+            v-model.trim="apiKeyInput"
+            name="loomex_briefing_api_key_manual"
+            class="input mt-1 font-mono text-xs"
+            type="text"
+            autocomplete="off"
+            autocapitalize="off"
+            autocorrect="off"
+            spellcheck="false"
+            data-lpignore="true"
+            data-1p-ignore="true"
+            :style="showApiKey ? undefined : ({ WebkitTextSecurity: 'disc' } as any)"
+            placeholder="输入当前中转站有效的 sk-... 以更新，留空不修改"
+          />
         </label>
       </div>
 
@@ -136,7 +167,7 @@
           v-model="form.custom_prompt"
           rows="2"
           class="input mt-1 text-xs"
-          placeholder="例如：重点关注 AI Coding Agent、大模型发布与降价、工程实践与优质开源项目"
+          placeholder="例如：重点关注 AI Coding Agent、大模型发布、工程实践与优质开源项目"
         />
       </label>
 
@@ -337,6 +368,7 @@ const form = ref<LoomexDailyBriefingConfigUpdateReq>({
 })
 
 const apiKeyInput = ref('')
+const showApiKey = ref(false)
 const githubReposText = ref('')
 const redditText = ref('')
 const telegramText = ref('')

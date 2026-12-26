@@ -3,18 +3,35 @@ package repository
 import (
 	"context"
 	"encoding/json"
+	"encoding/xml"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/httpclient"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
+
+var githubReleasePrereleaseRe = regexp.MustCompile(`(?i)(?:^|[-._])(alpha|beta|rc|nightly|canary|dev|preview|pre)[0-9._-]*$`)
+
+type githubReleasesAtomFeed struct {
+	Entries []struct {
+		Title   string `xml:"title"`
+		Links   []struct {
+			Href string `xml:"href,attr"`
+			Rel  string `xml:"rel,attr"`
+		} `xml:"link"`
+		Content   string `xml:"content"`
+		Updated   string `xml:"updated"`
+		Published string `xml:"published"`
+	} `xml:"entry"`
+}
 
 type githubReleaseClient struct {
 	httpClient         *http.Client
@@ -134,6 +151,12 @@ func (c *githubReleaseClient) FetchLatestRelease(ctx context.Context, repo strin
 	}
 	defer func() { _ = resp.Body.Close() }()
 
+	if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests {
+		if fallback, fbErr := c.fetchLatestReleaseViaAtomFallback(ctx, repo); fbErr == nil && fallback != nil {
+			return fallback, nil
+		}
+	}
+
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("GitHub API returned %d", resp.StatusCode)
 	}
@@ -166,6 +189,12 @@ func (c *githubReleaseClient) FetchRecentReleases(ctx context.Context, repo stri
 	}
 	defer func() { _ = resp.Body.Close() }()
 
+	if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests {
+		if fallback, fbErr := c.fetchRecentReleasesViaAtom(ctx, repo, perPage); fbErr == nil && len(fallback) > 0 {
+			return fallback, nil
+		}
+	}
+
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("GitHub API returned %d", resp.StatusCode)
 	}
@@ -176,6 +205,121 @@ func (c *githubReleaseClient) FetchRecentReleases(ctx context.Context, repo stri
 	}
 
 	return releases, nil
+}
+
+// fetchRecentReleasesViaAtom parses GitHub's zero-quota releases.atom feed when api.github.com is rate-limited (403/429).
+func (c *githubReleaseClient) fetchRecentReleasesViaAtom(ctx context.Context, repo string, perPage int) ([]*service.GitHubRelease, error) {
+	atomURL := fmt.Sprintf("https://github.com/%s/releases.atom", strings.Trim(strings.TrimSpace(repo), "/"))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, atomURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/atom+xml, application/xml, text/xml")
+	req.Header.Set("User-Agent", "Sub2API-Updater")
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("GitHub Atom returned %d", resp.StatusCode)
+	}
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
+	if err != nil {
+		return nil, err
+	}
+	var feed githubReleasesAtomFeed
+	if err := xml.Unmarshal(body, &feed); err != nil {
+		return nil, err
+	}
+
+	if perPage <= 0 {
+		perPage = 10
+	}
+	out := make([]*service.GitHubRelease, 0, min(perPage, len(feed.Entries)))
+	for _, entry := range feed.Entries {
+		if len(out) >= perPage {
+			break
+		}
+		link := ""
+		for _, l := range entry.Links {
+			if l.Href != "" && (l.Rel == "" || l.Rel == "alternate") {
+				link = strings.TrimSpace(l.Href)
+				break
+			}
+		}
+		tag := ""
+		if idx := strings.Index(link, "/releases/tag/"); idx >= 0 {
+			tag = strings.TrimSpace(link[idx+len("/releases/tag/"):])
+			if q := strings.IndexAny(tag, "?#"); q >= 0 {
+				tag = tag[:q]
+			}
+		}
+		if tag == "" {
+			tag = strings.TrimSpace(entry.Title)
+		}
+		if tag == "" {
+			continue
+		}
+		pub := strings.TrimSpace(entry.Published)
+		if pub == "" {
+			pub = strings.TrimSpace(entry.Updated)
+		}
+		rel := &service.GitHubRelease{
+			TagName:     tag,
+			Name:        strings.TrimSpace(entry.Title),
+			HTMLURL:     link,
+			PublishedAt: pub,
+			Prerelease:  githubReleasePrereleaseRe.MatchString(tag),
+			Assets:      buildSub2APIFallbackAssets(repo, tag),
+		}
+		out = append(out, rel)
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("no releases found in Atom feed")
+	}
+	return out, nil
+}
+
+func (c *githubReleaseClient) fetchLatestReleaseViaAtomFallback(ctx context.Context, repo string) (*service.GitHubRelease, error) {
+	releases, err := c.fetchRecentReleasesViaAtom(ctx, repo, 15)
+	if err != nil {
+		return nil, err
+	}
+	for _, rel := range releases {
+		if !rel.Prerelease {
+			return rel, nil
+		}
+	}
+	return releases[0], nil
+}
+
+func buildSub2APIFallbackAssets(repo, tag string) []service.GitHubAsset {
+	if !strings.HasSuffix(strings.ToLower(strings.TrimSpace(repo)), "/sub2api") {
+		return nil
+	}
+	versionNum := strings.TrimPrefix(strings.TrimSpace(tag), "v")
+	if versionNum == "" {
+		return nil
+	}
+	base := fmt.Sprintf("https://github.com/%s/releases/download/%s", strings.Trim(strings.TrimSpace(repo), "/"), tag)
+	names := []string{
+		fmt.Sprintf("sub2api_%s_linux_amd64.tar.gz", versionNum),
+		fmt.Sprintf("sub2api_%s_linux_arm64.tar.gz", versionNum),
+		fmt.Sprintf("sub2api_%s_darwin_amd64.tar.gz", versionNum),
+		fmt.Sprintf("sub2api_%s_darwin_arm64.tar.gz", versionNum),
+		"checksums.txt",
+	}
+	assets := make([]service.GitHubAsset, 0, len(names))
+	for _, name := range names {
+		assets = append(assets, service.GitHubAsset{
+			Name:               name,
+			BrowserDownloadURL: base + "/" + name,
+		})
+	}
+	return assets
 }
 
 func (c *githubReleaseClient) DownloadFile(ctx context.Context, url, dest string, maxSize int64) error {

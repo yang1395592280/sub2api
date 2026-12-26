@@ -3,10 +3,12 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestBriefingConfigNormalizationAndMasking(t *testing.T) {
@@ -235,5 +237,50 @@ func TestCompetitorRelayPromoHardFilter(t *testing.T) {
 		if isCompetitorOrRelayPromo(tc.title, tc.snippet, tc.url) {
 			t.Fatalf("expected normal engineering news to be allowed: %+v", tc)
 		}
+	}
+}
+
+func TestParseGitHubTrendingHTMLAndReleasesAtom(t *testing.T) {
+	sampleHTML := `
+	<article class="Box-row">
+	  <h2 class="h3 lh-condensed"><a href="/Thysrael/Horizon">Thysrael / Horizon</a></h2>
+	  <p class="col-9 color-fg-muted">AI-powered news radar &amp; daily briefings.</p>
+	  <div class="f6">
+	    <span itemprop="programmingLanguage">Python</span>
+	    <a href="/Thysrael/Horizon/stargazers">18,594</a>
+	    <span>950 stars today</span>
+	  </div>
+	</article>`
+	items := parseGitHubTrendingHTML([]byte(sampleHTML), 5)
+	if len(items) != 1 {
+		t.Fatalf("expected 1 trending repo, got %d", len(items))
+	}
+	if items[0].URL != "https://github.com/Thysrael/Horizon" || !strings.Contains(items[0].Title, "18,594★") || !strings.Contains(items[0].Title, "+950 today") || !strings.Contains(items[0].Snippet, "AI-powered news radar & daily briefings.") {
+		t.Fatalf("unexpected trending candidate: %+v", items[0])
+	}
+
+	now := time.Now().UTC()
+	atomXML := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
+	<feed xmlns="http://www.w3.org/2005/Atom">
+	  <entry>
+	    <updated>%s</updated>
+	    <link rel="alternate" type="text/html" href="https://github.com/openai/codex/releases/tag/rust-v0.181.0-alpha.22"/>
+	    <title>0.181.0-alpha.22</title>
+	    <content type="html">&lt;p&gt;Alpha build&lt;/p&gt;</content>
+	  </entry>
+	  <entry>
+	    <updated>%s</updated>
+	    <link rel="alternate" type="text/html" href="https://github.com/openai/codex/releases/tag/v0.181.0"/>
+	    <title>v0.181.0</title>
+	    <content type="html">&lt;p&gt;Stable release notes&lt;/p&gt;</content>
+	  </entry>
+	</feed>`, now.Add(-1*time.Hour).Format(time.RFC3339), now.Add(-2*time.Hour).Format(time.RFC3339))
+
+	cand := parseGitHubReleasesAtom("openai/codex", []byte(atomXML), now.Add(-24*time.Hour))
+	if cand == nil {
+		t.Fatal("expected parsed release candidate, got nil")
+	}
+	if cand.URL != "https://github.com/openai/codex/releases/tag/v0.181.0" || !strings.Contains(cand.Title, "v0.181.0") {
+		t.Fatalf("expected stable release to be preferred over alpha: %+v", cand)
 	}
 }

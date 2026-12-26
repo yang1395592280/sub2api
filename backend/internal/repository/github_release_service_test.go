@@ -477,6 +477,49 @@ func (s *GitHubReleaseServiceSuite) TestFetchChecksumFile_ContextCancel() {
 	require.Error(s.T(), err)
 }
 
+func (s *GitHubReleaseServiceSuite) TestFetchLatestAndRecentReleases_AtomFallbackOnRateLimit() {
+	s.srv = newLocalTestServer(s.T(), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/releases.atom") {
+			w.Header().Set("Content-Type", "application/atom+xml")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?>
+			<feed xmlns="http://www.w3.org/2005/Atom">
+			  <entry>
+			    <updated>2026-12-26T09:00:00Z</updated>
+			    <link rel="alternate" type="text/html" href="https://github.com/yang1395592280/sub2api/releases/tag/v0.2.32.7-rc.1"/>
+			    <title>Sub2API 0.2.32.7-rc.1</title>
+			  </entry>
+			  <entry>
+			    <updated>2026-12-26T08:45:36Z</updated>
+			    <link rel="alternate" type="text/html" href="https://github.com/yang1395592280/sub2api/releases/tag/v0.2.32.6"/>
+			    <title>Sub2API 0.2.32.6</title>
+			  </entry>
+			</feed>`))
+			return
+		}
+		w.WriteHeader(http.StatusForbidden)
+	}))
+
+	s.client = &githubReleaseClient{
+		httpClient: &http.Client{
+			Transport: &testTransport{testServerURL: s.srv.URL},
+		},
+		downloadHTTPClient: &http.Client{},
+	}
+
+	latest, err := s.client.FetchLatestRelease(context.Background(), "yang1395592280/sub2api")
+	require.NoError(s.T(), err)
+	require.Equal(s.T(), "v0.2.32.6", latest.TagName)
+	require.False(s.T(), latest.Prerelease)
+	require.NotEmpty(s.T(), latest.Assets)
+
+	recent, err := s.client.FetchRecentReleases(context.Background(), "yang1395592280/sub2api", 5)
+	require.NoError(s.T(), err)
+	require.Len(s.T(), recent, 2)
+	require.True(s.T(), recent[0].Prerelease)
+	require.Equal(s.T(), "v0.2.32.6", recent[1].TagName)
+}
+
 func TestGitHubReleaseServiceSuite(t *testing.T) {
 	suite.Run(t, new(GitHubReleaseServiceSuite))
 }
