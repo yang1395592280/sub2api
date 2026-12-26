@@ -109,12 +109,98 @@ func TestScoreAndEnrichWithMockLLMServer(t *testing.T) {
 		t.Fatalf("unexpected scored result: %+v (%d/%d)", scored, p1, c1)
 	}
 
-	overview, items, p2, c2, err := enrichBriefingItems(context.Background(), cfg, cfg.EnrichModel, "2026-12-26", scored)
+	overview, items, p2, c2, err := enrichBriefingItems(context.Background(), cfg, cfg.EnrichModel, "2026-12-26", scored, nil)
 	if err != nil {
 		t.Fatalf("enrich failed: %v", err)
 	}
 	if overview == "" || len(items) != 1 || items[0].SourceURL != "https://example.com/1" || p2 != 1200 || c2 != 350 {
 		t.Fatalf("unexpected enrich result: overview=%q items=%+v (%d/%d)", overview, items, p2, c2)
+	}
+}
+
+func TestBriefingSSEStreamingAndMultiBatchEnrich(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		userMsg := ""
+		if len(req.Messages) > 1 {
+			userMsg = req.Messages[1].Content
+		}
+
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher, _ := w.(http.Flusher)
+
+		var payload string
+		if strings.Contains(userMsg, "精选 7 条情报标题") {
+			payload = "今日聚焦开源推理引擎与编码 Agent 工程实践两条主线。"
+		} else if strings.Contains(userMsg, "[c6]") {
+			payload = `{"overview":"第二批概览","items":[{"id":"c6","title":"条目六","category":"开源热榜","score":7.8,"summary":"摘要6","why_it_matters":"价值6","takeaway":"启发6","tags":["Go"]},{"id":"c7","title":"条目七","category":"工程落地","score":7.5,"summary":"摘要7","why_it_matters":"价值7","takeaway":"启发7","tags":["Rust"]}]}`
+		} else {
+			payload = `{"overview":"第一批概览","items":[{"id":"c1","title":"条目一","category":"模型与研究","score":9.1,"summary":"摘要1","why_it_matters":"价值1","takeaway":"启发1","tags":["LLM"]},{"id":"c2","title":"条目二","category":"工程落地","score":8.8,"summary":"摘要2","why_it_matters":"价值2","takeaway":"启发2","tags":["Agent"]},{"id":"c3","title":"条目三","category":"开源热榜","score":8.5,"summary":"摘要3","why_it_matters":"价值3","takeaway":"启发3","tags":["UI"]},{"id":"c4","title":"条目四","category":"行业动态","score":8.2,"summary":"摘要4","why_it_matters":"价值4","takeaway":"启发4","tags":["AI"]},{"id":"c5","title":"条目五","category":"工程落地","score":8.0,"summary":"摘要5","why_it_matters":"价值5","takeaway":"启发5","tags":["DB"]}]}`
+		}
+
+		// Split payload across two SSE data chunks + final usage chunk
+		mid := len(payload) / 2
+		for _, part := range []string{payload[:mid], payload[mid:]} {
+			chunk, _ := json.Marshal(map[string]any{
+				"choices": []map[string]any{{"delta": map[string]string{"content": part}}},
+			})
+			_, _ = w.Write([]byte("data: " + string(chunk) + "\n\n"))
+			if flusher != nil {
+				flusher.Flush()
+			}
+		}
+		usageChunk, _ := json.Marshal(map[string]any{
+			"choices": []any{},
+			"usage":   map[string]int{"prompt_tokens": 500, "completion_tokens": 200},
+		})
+		_, _ = w.Write([]byte("data: " + string(usageChunk) + "\n\n"))
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer srv.Close()
+
+	cfg := DefaultLoomexDailyBriefingConfig()
+	cfg.APIBaseURL = srv.URL
+	cfg.APIKey = "sk-test"
+
+	scored := make([]scoredCandidate, 0, 7)
+	for i := 1; i <= 7; i++ {
+		scored = append(scored, scoredCandidate{
+			Candidate: rawBriefingCandidate{
+				ID:         "c" + string(rune('0'+i)),
+				SourceName: "Hacker News",
+				Title:      "Story",
+				URL:        "https://example.com/item",
+			},
+			Score:    9.2 - float64(i)*0.2,
+			Category: "工程落地",
+		})
+	}
+
+	var progressCalls int
+	overview, items, pTok, cTok, err := enrichBriefingItems(
+		context.Background(),
+		cfg,
+		cfg.EnrichModel,
+		"2026-12-26",
+		scored,
+		func(done, total int) {
+			progressCalls++
+		},
+	)
+	if err != nil {
+		t.Fatalf("SSE multi-batch enrich failed: %v", err)
+	}
+	if len(items) != 7 || progressCalls != 2 || !strings.Contains(overview, "今日聚焦") {
+		t.Fatalf("unexpected SSE multi-batch result: items=%d progress=%d overview=%q", len(items), progressCalls, overview)
+	}
+	if pTok != 1500 || cTok != 600 {
+		t.Fatalf("unexpected aggregated SSE usage: %d/%d", pTok, cTok)
 	}
 }
 

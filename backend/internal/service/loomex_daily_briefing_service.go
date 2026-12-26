@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -11,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -26,7 +28,10 @@ const (
 	briefingDefaultMinScore      = 6.5
 	briefingDefaultRetentionDays = 30
 	briefingDefaultLookbackHours = 36
-	briefingLLMTimeout           = 120 * time.Second
+	briefingLLMTimeout           = 240 * time.Second
+	briefingFilterConcurrency    = 3
+	briefingEnrichBatchSize      = 5
+	briefingEnrichConcurrency    = 3
 )
 
 var (
@@ -602,13 +607,22 @@ func (s *LoomexAgentService) executeDailyBriefingPipeline(
 		return
 	}
 
-	// Stage 3: Deep Horizon-style enrichment + daily overview (enrich_model)
-	setStage(fmt.Sprintf("已入围 %d 条高价值情报，正在生成深度拆解与每日导语…", len(scored)))
+	// Stage 3: Deep Horizon-style enrichment in concurrent 5-item batches + daily overview (enrich_model)
+	setStage(fmt.Sprintf("已入围 %d 条高价值情报，正在并发深度拆解（0/%d）…", len(scored), len(scored)))
 	enrichModel := cfg.EnrichModel
 	if enrichModel == "" {
 		enrichModel = cfg.FilterModel
 	}
-	overview, items, pTok2, cTok2, err := enrichBriefingItems(ctx, cfg, enrichModel, briefingDate, scored)
+	overview, items, pTok2, cTok2, err := enrichBriefingItems(
+		ctx,
+		cfg,
+		enrichModel,
+		briefingDate,
+		scored,
+		func(doneCount, totalCount int) {
+			setStage(fmt.Sprintf("正在并发深度拆解情报（已完成 %d/%d）…", doneCount, totalCount))
+		},
+	)
 	totalPromptTokens += pTok2
 	totalCompletionTokens += cTok2
 	if err != nil {
@@ -684,11 +698,11 @@ func scoreAndDedupBriefingCandidates(
 	}
 
 	const batchSize = 30
-	var (
-		allScored     []scoredCandidate
-		promptTotal   int
-		completeTotal int
-	)
+	var batches [][]rawBriefingCandidate
+	for start := 0; start < len(candidates); start += batchSize {
+		end := min(start+batchSize, len(candidates))
+		batches = append(batches, candidates[start:end])
+	}
 
 	systemPrompt := `你是 Horizon 资深科技与 AI 情报主编。请对以下候选资讯逐条打分（0~10分，支持小数）并归类，同时执行严格去重：
 1. 如果多条候选讲的是同一事件/同一项目，只保留信息量最丰富的一条，其余标记 duplicate=true；
@@ -701,58 +715,98 @@ func scoreAndDedupBriefingCandidates(
 		systemPrompt += "\n主编额外关注偏好：" + cfg.CustomPrompt
 	}
 
-	for start := 0; start < len(candidates); start += batchSize {
-		end := min(start+batchSize, len(candidates))
-		batch := candidates[start:end]
+	var (
+		mu            sync.Mutex
+		allScored     []scoredCandidate
+		promptTotal   int64
+		completeTotal int64
+		firstErr      error
+		successCount  int
+		wg            sync.WaitGroup
+		sem           = make(chan struct{}, briefingFilterConcurrency)
+	)
 
-		var sb strings.Builder
-		sb.WriteString("候选列表：\n")
-		for _, c := range batch {
-			sb.WriteString(fmt.Sprintf("- [%s] (%s | %s) %s\n", c.ID, c.SourceName, c.Engagement, c.Title))
-			if c.Snippet != "" {
-				sb.WriteString("  摘要: " + cleanBriefingText(c.Snippet, 260) + "\n")
+	for _, b := range batches {
+		wg.Add(1)
+		go func(batch []rawBriefingCandidate) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				return
 			}
-		}
 
-		reply, pTok, cTok, err := callBriefingLLM(ctx, cfg.APIBaseURL, cfg.APIKey, cfg.FilterModel, systemPrompt, sb.String(), 2200)
-		promptTotal += pTok
-		completeTotal += cTok
-		if err != nil {
-			return nil, promptTotal, completeTotal, err
-		}
+			var sb strings.Builder
+			sb.WriteString("候选列表：\n")
+			for _, c := range batch {
+				sb.WriteString(fmt.Sprintf("- [%s] (%s | %s) %s\n", c.ID, c.SourceName, c.Engagement, c.Title))
+				if c.Snippet != "" {
+					sb.WriteString("  摘要: " + cleanBriefingText(c.Snippet, 260) + "\n")
+				}
+			}
 
-		var parsed struct {
-			Items []struct {
-				ID        string  `json:"id"`
-				Score     float64 `json:"score"`
-				Category  string  `json:"category"`
-				Duplicate bool    `json:"duplicate"`
-				Reason    string  `json:"reason"`
-			} `json:"items"`
-		}
-		if err := json.Unmarshal([]byte(extractJSONObject(reply)), &parsed); err != nil {
-			return nil, promptTotal, completeTotal, fmt.Errorf("解析筛选 JSON 失败: %w", err)
-		}
+			reply, pTok, cTok, err := callBriefingLLM(ctx, cfg.APIBaseURL, cfg.APIKey, cfg.FilterModel, systemPrompt, sb.String(), 2400)
+			atomic.AddInt64(&promptTotal, int64(pTok))
+			atomic.AddInt64(&completeTotal, int64(cTok))
+			if err != nil {
+				mu.Lock()
+				if firstErr == nil {
+					firstErr = err
+				}
+				mu.Unlock()
+				return
+			}
 
-		for _, it := range parsed.Items {
-			if it.Duplicate || it.Score < cfg.MinScore {
-				continue
+			var parsed struct {
+				Items []struct {
+					ID        string  `json:"id"`
+					Score     float64 `json:"score"`
+					Category  string  `json:"category"`
+					Duplicate bool    `json:"duplicate"`
+					Reason    string  `json:"reason"`
+				} `json:"items"`
 			}
-			orig, ok := byID[it.ID]
-			if !ok {
-				continue
+			if err := json.Unmarshal([]byte(extractJSONObject(reply)), &parsed); err != nil {
+				mu.Lock()
+				if firstErr == nil {
+					firstErr = fmt.Errorf("解析筛选 JSON 失败: %w", err)
+				}
+				mu.Unlock()
+				return
 			}
-			cat := strings.TrimSpace(it.Category)
-			if cat == "" {
-				cat = "行业动态"
+
+			localScored := make([]scoredCandidate, 0, len(parsed.Items))
+			for _, it := range parsed.Items {
+				if it.Duplicate || it.Score < cfg.MinScore {
+					continue
+				}
+				orig, ok := byID[it.ID]
+				if !ok {
+					continue
+				}
+				cat := strings.TrimSpace(it.Category)
+				if cat == "" {
+					cat = "行业动态"
+				}
+				localScored = append(localScored, scoredCandidate{
+					Candidate: orig,
+					Score:     it.Score,
+					Category:  cat,
+					Reason:    strings.TrimSpace(it.Reason),
+				})
 			}
-			allScored = append(allScored, scoredCandidate{
-				Candidate: orig,
-				Score:     it.Score,
-				Category:  cat,
-				Reason:    strings.TrimSpace(it.Reason),
-			})
-		}
+
+			mu.Lock()
+			successCount++
+			allScored = append(allScored, localScored...)
+			mu.Unlock()
+		}(b)
+	}
+	wg.Wait()
+
+	if successCount == 0 && firstErr != nil {
+		return nil, int(promptTotal), int(completeTotal), firstErr
 	}
 
 	sort.SliceStable(allScored, func(i, j int) bool {
@@ -761,7 +815,7 @@ func scoreAndDedupBriefingCandidates(
 	if len(allScored) > cfg.MaxItems {
 		allScored = allScored[:cfg.MaxItems]
 	}
-	return allScored, promptTotal, completeTotal, nil
+	return allScored, int(promptTotal), int(completeTotal), nil
 }
 
 func enrichBriefingItems(
@@ -770,6 +824,7 @@ func enrichBriefingItems(
 	model string,
 	briefingDate string,
 	selected []scoredCandidate,
+	onProgress func(doneCount, totalCount int),
 ) (string, []LoomexBriefingItem, int, int, error) {
 	systemPrompt := `你是 Horizon 深度情报分析师，负责为一线工程师与 AI 从业者撰写每日高质量中文简报。
 要求：
@@ -778,10 +833,10 @@ func enrichBriefingItems(
    - 「工程落地 / 开源热榜」：讲清解决什么问题（summary），榨干可借鉴/可落地的具体做法（takeaway）；
 2. 【商业合规红线】严禁在任何字段中推荐、提及或引导第三方 API 中转站、聚合代理商、低价渠道、白嫖公益站、账号拼车/镜像站或带返佣参数的链接；如发现某条素材实质为第三方 API 渠道/代理推广，直接丢弃不要输出该条；
 3. 每条补齐 community_buzz（社区关注点或争议点，如无明显评论则提炼行业关注焦点）与 ai_comment（1~2 句犀利克制的独立锐评）；
-4. 顶部给出一段 120~180 字的「今日速览（overview）」，串联今日最重要的 2~3 条主线；
+4. 顶部给出一段 80~140 字的本批摘要（overview）；
 5. 仅输出严格 JSON，格式如下：
 {
-  "overview": "今日 3 分钟速览...",
+  "overview": "本批核心速览...",
   "items": [
     {
       "id": "c1",
@@ -799,76 +854,183 @@ func enrichBriefingItems(
 }`
 
 	byID := make(map[string]scoredCandidate, len(selected))
-	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("日期：%s\n入围精选素材（共 %d 条）：\n\n", briefingDate, len(selected)))
 	for _, sc := range selected {
 		byID[sc.Candidate.ID] = sc
-		sb.WriteString(fmt.Sprintf(
-			"### [%s] %s\n- 来源: %s (%s)\n- 链接: %s\n- 初评: %.1f 分 · %s · %s\n- 原文摘要: %s\n\n",
-			sc.Candidate.ID,
-			sc.Candidate.Title,
-			sc.Candidate.SourceName,
-			sc.Candidate.Engagement,
-			sc.Candidate.URL,
-			sc.Score,
-			sc.Category,
-			sc.Reason,
-			sc.Candidate.Snippet,
-		))
 	}
 
-	reply, pTok, cTok, err := callBriefingLLM(ctx, cfg.APIBaseURL, cfg.APIKey, model, systemPrompt, sb.String(), 4096)
-	if err != nil {
-		return "", nil, pTok, cTok, err
+	var batches [][]scoredCandidate
+	for start := 0; start < len(selected); start += briefingEnrichBatchSize {
+		end := min(start+briefingEnrichBatchSize, len(selected))
+		batches = append(batches, selected[start:end])
 	}
 
-	var parsed struct {
-		Overview string               `json:"overview"`
-		Items    []LoomexBriefingItem `json:"items"`
+	type batchOut struct {
+		overview string
+		items    []LoomexBriefingItem
 	}
-	if err := json.Unmarshal([]byte(extractJSONObject(reply)), &parsed); err != nil {
-		return "", nil, pTok, cTok, fmt.Errorf("解析深度拆解 JSON 失败: %w", err)
+	results := make([]batchOut, len(batches))
+
+	var (
+		mu            sync.Mutex
+		promptTotal   int64
+		completeTotal int64
+		doneItems     int64
+		firstErr      error
+		successCount  int
+		wg            sync.WaitGroup
+		sem           = make(chan struct{}, briefingEnrichConcurrency)
+	)
+
+	for batchIdx, b := range batches {
+		wg.Add(1)
+		go func(idx int, batch []scoredCandidate) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				return
+			}
+
+			var sb strings.Builder
+			sb.WriteString(fmt.Sprintf("日期：%s\n本批入围素材（共 %d 条）：\n\n", briefingDate, len(batch)))
+			for _, sc := range batch {
+				sb.WriteString(fmt.Sprintf(
+					"### [%s] %s\n- 来源: %s (%s)\n- 链接: %s\n- 初评: %.1f 分 · %s · %s\n- 原文摘要: %s\n\n",
+					sc.Candidate.ID,
+					sc.Candidate.Title,
+					sc.Candidate.SourceName,
+					sc.Candidate.Engagement,
+					sc.Candidate.URL,
+					sc.Score,
+					sc.Category,
+					sc.Reason,
+					sc.Candidate.Snippet,
+				))
+			}
+
+			reply, pTok, cTok, err := callBriefingLLM(ctx, cfg.APIBaseURL, cfg.APIKey, model, systemPrompt, sb.String(), 4096)
+			atomic.AddInt64(&promptTotal, int64(pTok))
+			atomic.AddInt64(&completeTotal, int64(cTok))
+			if err != nil {
+				mu.Lock()
+				if firstErr == nil {
+					firstErr = err
+				}
+				mu.Unlock()
+				return
+			}
+
+			var parsed struct {
+				Overview string               `json:"overview"`
+				Items    []LoomexBriefingItem `json:"items"`
+			}
+			if err := json.Unmarshal([]byte(extractJSONObject(reply)), &parsed); err != nil {
+				mu.Lock()
+				if firstErr == nil {
+					firstErr = fmt.Errorf("解析深度拆解 JSON 失败: %w", err)
+				}
+				mu.Unlock()
+				return
+			}
+
+			cleaned := make([]LoomexBriefingItem, 0, len(parsed.Items))
+			for j, it := range parsed.Items {
+				if sc, ok := byID[it.ID]; ok {
+					if it.SourceName == "" {
+						it.SourceName = sc.Candidate.SourceName
+					}
+					if it.SourceURL == "" {
+						it.SourceURL = sc.Candidate.URL
+					}
+					if it.Score <= 0 {
+						it.Score = sc.Score
+					}
+					if it.Category == "" {
+						it.Category = sc.Category
+					}
+				}
+				if it.ID == "" {
+					it.ID = fmt.Sprintf("item-%d-%d", idx+1, j+1)
+				}
+				if it.Tags == nil {
+					it.Tags = []string{}
+				}
+				// Final safety guard: strip any output item mentioning competing API relays / cheap proxy channels
+				combinedOut := strings.Join([]string{
+					it.Summary,
+					it.WhyItMatters,
+					it.Takeaway,
+					it.CommunityBuzz,
+					it.AIComment,
+				}, " ")
+				if isCompetitorOrRelayPromo(it.Title, combinedOut, it.SourceURL) {
+					continue
+				}
+				cleaned = append(cleaned, it)
+			}
+
+			mu.Lock()
+			successCount++
+			results[idx] = batchOut{
+				overview: strings.TrimSpace(parsed.Overview),
+				items:    cleaned,
+			}
+			mu.Unlock()
+
+			completed := int(atomic.AddInt64(&doneItems, int64(len(batch))))
+			if onProgress != nil {
+				onProgress(min(completed, len(selected)), len(selected))
+			}
+		}(batchIdx, b)
+	}
+	wg.Wait()
+
+	if successCount == 0 && firstErr != nil {
+		return "", nil, int(promptTotal), int(completeTotal), firstErr
 	}
 
-	items := make([]LoomexBriefingItem, 0, len(parsed.Items))
-	for idx, it := range parsed.Items {
-		if sc, ok := byID[it.ID]; ok {
-			if it.SourceName == "" {
-				it.SourceName = sc.Candidate.SourceName
-			}
-			if it.SourceURL == "" {
-				it.SourceURL = sc.Candidate.URL
-			}
-			if it.Score <= 0 {
-				it.Score = sc.Score
-			}
-			if it.Category == "" {
-				it.Category = sc.Category
-			}
+	items := make([]LoomexBriefingItem, 0, len(selected))
+	var batchOverviews []string
+	for _, r := range results {
+		if r.overview != "" {
+			batchOverviews = append(batchOverviews, r.overview)
 		}
-		if it.ID == "" {
-			it.ID = fmt.Sprintf("item-%d", idx+1)
-		}
-		if it.Tags == nil {
-			it.Tags = []string{}
-		}
-		// Final safety guard: strip any output item mentioning competing API relays / cheap proxy channels
-		combinedOut := strings.Join([]string{
-			it.Summary,
-			it.WhyItMatters,
-			it.Takeaway,
-			it.CommunityBuzz,
-			it.AIComment,
-		}, " ")
-		if isCompetitorOrRelayPromo(it.Title, combinedOut, it.SourceURL) {
-			continue
-		}
-		items = append(items, it)
+		items = append(items, r.items...)
 	}
 	if len(items) == 0 {
-		return "", nil, pTok, cTok, errors.New("深度拆解未返回有效情报条目")
+		return "", nil, int(promptTotal), int(completeTotal), errors.New("深度拆解未返回有效情报条目")
 	}
-	return strings.TrimSpace(parsed.Overview), items, pTok, cTok, nil
+
+	// Sort final items by score descending for consistent top-headline presentation
+	sort.SliceStable(items, func(i, j int) bool {
+		return items[i].Score > items[j].Score
+	})
+
+	overview := ""
+	if len(batches) == 1 && len(batchOverviews) > 0 {
+		overview = batchOverviews[0]
+	} else {
+		// Synthesize a crisp 120~180-char unified daily overview using the fast filter model
+		var sumBuf strings.Builder
+		sumBuf.WriteString(fmt.Sprintf("今日（%s）精选 %d 条情报标题与摘要：\n", briefingDate, len(items)))
+		for i, it := range items {
+			sumBuf.WriteString(fmt.Sprintf("%d. [%s] %s：%s\n", i+1, it.Category, it.Title, cleanBriefingText(it.Summary, 100)))
+		}
+		ovPrompt := "你是科技情报主编。请将以下今日精选情报串联成一段 120~180 字的中文「今日 3 分钟速览」导语，提炼今日最重要的 2~3 条主线。仅输出纯文本导语，不要加标题、不要分点、不要提及第三方 API 中转站或优惠渠道。"
+		if synth, pTok, cTok, err := callBriefingLLM(ctx, cfg.APIBaseURL, cfg.APIKey, cfg.FilterModel, ovPrompt, sumBuf.String(), 400); err == nil {
+			atomic.AddInt64(&promptTotal, int64(pTok))
+			atomic.AddInt64(&completeTotal, int64(cTok))
+			if cleanSynth := strings.TrimSpace(synth); cleanSynth != "" && !isCompetitorOrRelayPromo(cleanSynth, "", "") {
+				overview = cleanSynth
+			}
+		}
+		if overview == "" && len(batchOverviews) > 0 {
+			overview = batchOverviews[0]
+		}
+	}
+
+	return strings.TrimSpace(overview), items, int(promptTotal), int(completeTotal), nil
 }
 
 func callBriefingLLM(
@@ -880,11 +1042,14 @@ func callBriefingLLM(
 	userPrompt string,
 	maxTokens int,
 ) (string, int, int, error) {
-	endpoint := strings.TrimRight(strings.TrimSpace(apiBaseURL), "/") + "/chat/completions"
+	base := strings.TrimRight(strings.TrimSpace(apiBaseURL), "/")
+	endpoint := base + "/chat/completions"
 	payload := map[string]any{
-		"model":       model,
-		"temperature": 0.3,
-		"max_tokens":  maxTokens,
+		"model":          model,
+		"temperature":    0.3,
+		"max_tokens":     maxTokens,
+		"stream":         true,
+		"stream_options": map[string]any{"include_usage": true},
 		"messages": []map[string]string{
 			{"role": "system", "content": systemPrompt},
 			{"role": "user", "content": userPrompt},
@@ -900,6 +1065,7 @@ func callBriefingLLM(
 		return "", 0, 0, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "text/event-stream, application/json")
 	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(apiKey))
 
 	client := &http.Client{Timeout: briefingLLMTimeout}
@@ -909,11 +1075,8 @@ func callBriefingLLM(
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024))
-	if err != nil {
-		return "", 0, 0, err
-	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
 		msg := strings.TrimSpace(string(raw))
 		if len(msg) > 280 {
 			msg = msg[:280] + "…"
@@ -921,6 +1084,72 @@ func callBriefingLLM(
 		return "", 0, 0, fmt.Errorf("LLM HTTP %d: %s", resp.StatusCode, msg)
 	}
 
+	ct := strings.ToLower(resp.Header.Get("Content-Type"))
+	if strings.Contains(ct, "text/event-stream") {
+		var (
+			contentBuf       strings.Builder
+			promptTokens     int
+			completionTokens int
+		)
+		scanner := bufio.NewScanner(io.LimitReader(resp.Body, 8*1024*1024))
+		scanner.Buffer(make([]byte, 64*1024), 1024*1024)
+		for scanner.Scan() {
+			line := strings.TrimSpace(scanner.Text())
+			if line == "" || strings.HasPrefix(line, ":") || !strings.HasPrefix(line, "data:") {
+				continue
+			}
+			dataStr := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+			if dataStr == "" || dataStr == "[DONE]" {
+				continue
+			}
+			var chunk struct {
+				Choices []struct {
+					Delta struct {
+						Content string `json:"content"`
+					} `json:"delta"`
+					Message struct {
+						Content string `json:"content"`
+					} `json:"message"`
+				} `json:"choices"`
+				Usage *struct {
+					PromptTokens     int `json:"prompt_tokens"`
+					CompletionTokens int `json:"completion_tokens"`
+				} `json:"usage"`
+			}
+			if err := json.Unmarshal([]byte(dataStr), &chunk); err != nil {
+				continue
+			}
+			if chunk.Usage != nil {
+				if chunk.Usage.PromptTokens > 0 {
+					promptTokens = chunk.Usage.PromptTokens
+				}
+				if chunk.Usage.CompletionTokens > 0 {
+					completionTokens = chunk.Usage.CompletionTokens
+				}
+			}
+			for _, ch := range chunk.Choices {
+				if ch.Delta.Content != "" {
+					contentBuf.WriteString(ch.Delta.Content)
+				} else if ch.Message.Content != "" {
+					contentBuf.WriteString(ch.Message.Content)
+				}
+			}
+		}
+		if scanErr := scanner.Err(); scanErr != nil && contentBuf.Len() == 0 {
+			return "", promptTokens, completionTokens, scanErr
+		}
+		finalText := strings.TrimSpace(contentBuf.String())
+		if finalText == "" {
+			return "", promptTokens, completionTokens, errors.New("LLM 流式返回空内容")
+		}
+		return finalText, promptTokens, completionTokens, nil
+	}
+
+	// Fallback: standard non-streaming JSON response
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024))
+	if err != nil {
+		return "", 0, 0, err
+	}
 	var parsed struct {
 		Choices []struct {
 			Message struct {
