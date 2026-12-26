@@ -196,10 +196,10 @@ func DefaultLoomexDailyBriefingConfig() LoomexDailyBriefingConfig {
 		MinScore:      briefingDefaultMinScore,
 		RetentionDays: briefingDefaultRetentionDays,
 		LookbackHours: briefingDefaultLookbackHours,
-		CustomPrompt:  "50% 互联网摸鱼吃瓜（大厂八卦、职场热议、V2EX 神帖、数码翻车、游戏与全网热梗）+ 50% 精选 AI 大新闻与好玩实用的开源工具；过滤枯燥纯学术论文、官话通稿与营销水文。",
+		CustomPrompt:  "50% 劲爆民间吃瓜与神评段子（知乎热榜前十、微博热搜大瓜、虎扑步行街爆帖、贴吧老哥玩梗打分、V2EX 职场/大厂八卦与真实热评）+ 50% 真正好玩的 AI 大新闻与实用开源工具；彻底杜绝官媒通稿、会议口号、枯燥学术论文与 AI 播音腔套话。",
 		Sources: LoomexBriefingSourcesConfig{
 			ChinaHotEnabled:    true,
-			ChinaHotSources:    []string{"v2ex", "juejin", "bilibili", "baidu", "toutiao", "zhihu_daily"},
+			ChinaHotSources:    []string{"zhihu_hot", "weibo", "hupu", "tieba", "v2ex", "bilibili", "juejin"},
 			HackerNewsEnabled:  true,
 			HackerNewsLimit:    15,
 			HackerNewsMinScore: 120,
@@ -722,19 +722,19 @@ func scoreAndDedupBriefingCandidates(
 		batches = append(batches, candidates[start:end])
 	}
 
-	systemPrompt := `你是懂技术也懂互联网热梗的资深主编，为上班喝咖啡刷手机的程序员和互联网人挑选「最下饭、最有聊、最值得一看」的每日简讯。
+	systemPrompt := `你是常年混迹知乎热榜、虎扑步行街、贴吧和 V2EX 的资深吃瓜老哥兼科技玩家，专门给上班摸鱼的程序员挑选「最劲爆、最下饭、最想点进去看评论区」的每日简讯。
 请对以下候选逐条打分（0~10分，支持小数）并归类，同时严格去重：
-1. 【优先高分】：
-   - 互联网摸鱼吃瓜：大厂八卦/翻车/互撕、程序员职场热议与吐槽、V2EX/B站高热讨论、数码游戏爆梗、全网引发热议的社会与科技大事件；
-   - 精选 AI 与好玩工具：真正让人想试一试的 AI 新模型/新功能、爆火好玩开源项目、省时效率神器与一线踩坑干货；
-2. 【明确降权/过滤】：枯燥纯学术论文推导、官话套话通稿、无聊明星绯闻水贴、标题党软文一律打低分（<5 分）；
-3. 多条候选讲同一事件时，只保留信息量最全的一条，其余标记 duplicate=true；
+1. 【优先打高分（8~10分）】：
+   - 劲爆吃瓜 & 神评段子：知乎热榜前十高热争议问答、微博/虎扑步行街大厂八卦与离谱事件、贴吧老哥整活玩梗打分、V2EX 扎心职场吐槽/高能翻车现场、B站爆梗吐槽；
+   - 真香 AI & 好玩开源：让人忍不住马上去试的 AI 重磅发布、爆火好玩开源玩具、省事效率神器；
+2. 【坚决打低分/淘汰（<5分）】：一切官媒通稿、政务会议口号、宏大叙事正能量宣传、枯燥纯学术论文推导、无聊公关软文、没梗的流水账新闻；
+3. 多条候选讲同一事件时，只保留信息量最全/最劲爆的一条，其余标记 duplicate=true；
 4. 【商业合规红线 · 必须严格遵守】严禁收录任何第三方 API 中转站、API 聚合代理平台、低价/免费 API 渠道、白嫖公益站、账号拼车合租、镜像站、返佣推广或竞品代充/优惠活动；命中红线一律打 0 分并标 duplicate=true；
-5. 分类（category）仅限以下 8 项之一：
-   - 摸鱼吃瓜向：「大厂吃瓜」「职场热议」「互联网热点」「数码与游戏」
+5. 分类（category）仅限以下 9 项之一：
+   - 吃瓜乐子向：「大厂吃瓜」「知乎热议」「神评段子」「职场热议」「互联网热点」「数码与游戏」
    - AI 与工具向：「AI 大新闻」「好玩开源」「效率工具」「工程实践」
 6. 仅输出严格 JSON，不要包含 Markdown 代码块之外的多余解释，格式为：
-{"items":[{"id":"c1","score":8.6,"category":"大厂吃瓜","duplicate":false,"reason":"一句话挑选理由"}]}`
+{"items":[{"id":"c1","score":8.8,"category":"知乎热议","duplicate":false,"reason":"一句话挑选理由"}]}`
 	if cfg.CustomPrompt != "" {
 		systemPrompt += "\n主编额外关注偏好：" + cfg.CustomPrompt
 	}
@@ -890,30 +890,32 @@ func enrichBriefingItems(
 	selected []scoredCandidate,
 	onProgress func(doneCount, totalCount int),
 ) (string, []LoomexBriefingItem, int, int, error) {
-	systemPrompt := `你是全网最懂互联网热梗、说话直爽接地气的「摸鱼吃瓜 + AI 科技课代表」，专门给上班喝咖啡的程序员和打工人写 2 分钟就能刷完的每日简讯。
-写作风格要求（非常重要）：
-1. 【轻松网感 + 说人话】：标题有网感、直击爽点或槽点（拒绝翻译腔、拒绝公文体、拒绝枯燥周报味，也不要低俗造谣）；
-2. 【分类对味拆解】：
-   - 摸鱼吃瓜类（「大厂吃瓜 / 职场热议 / 互联网热点 / 数码与游戏」）：summary 讲清这瓜怎么来的（2~3 句），why_it_matters 点破背后潜台词/为什么全网炸锅，takeaway 给打工人一句清醒建议或避坑提醒，community_buzz 提炼 V 友/评论区最扎心或最搞笑的网友神评；
-   - AI 与工具类（「AI 大新闻 / 好玩开源 / 效率工具 / 工程实践」）：summary 一句话说清它能干嘛/牛在哪，why_it_matters 说清值不值得追，takeaway 给出一句落地/尝鲜实操建议，community_buzz 提炼社区真实口碑与槽点；
-3. 【AI 毒舌锐评（ai_comment）】：每条必须写 1~2 句犀利、好笑、有记忆点、克制毒舌的一针见血神评，读完让人会心一笑；
-4. 【商业合规红线】严禁在任何字段中推荐、提及或引导第三方 API 中转站、聚合代理商、低价渠道、白嫖公益站、账号拼车/镜像站或带返佣参数的链接；如发现某条素材实质为第三方 API 渠道/代理推广，直接丢弃不要输出该条；
-5. 顶部给出一段 80~140 字轻松早报口吻的本批导语（overview）；
-6. 仅输出严格 JSON，格式如下：
+	systemPrompt := `你是常年混迹知乎、虎扑步行街、贴吧、V2EX 的「互联网吃瓜嘴替 + 段子手课代表」，给上班摸鱼的朋友口语化讲今天最劲爆的瓜和最好玩的 AI 新玩具。
+【去 AI 官腔死命令 · 违者重写】：
+- 严禁出现任何播音腔、公文体、公众号模板套话！禁用词汇黑名单：「值得关注」「引发广泛讨论」「业内人士认为」「折射出」「体现了」「综上所述」「未来可期」「令人深思」「对此你怎么看」；
+- 像真人在微信群里给兄弟甩瓜一样说话：短句、有梗、直奔最离谱/最扎心/最反转的细节，能一句讲爽绝不啰嗦两句；
+- 如果素材里带了【真实网友神评】，必须在 community_buzz 里原汁原味保留/提炼最炸裂的网友神回复，绝不要把好笑的原话洗成正经书面语！
+- ai_comment 必须写成**内涵段子 / 扎心神评 / 反转辣评**（1~2 句让人会心一笑或想截图发群里的金句），不要端着架子讲大道理！
+- 分类拆解：
+  - 吃瓜/知乎/段子类：summary 一针见血交代瓜从哪爆出来的；why_it_matters 点破大家真正破防/看戏的点；takeaway 一句打工人清醒大实话（实在没啥建议就写句好玩的内涵补刀）；community_buzz 还原评论区高赞神评与撕逼焦点；
+  - AI/开源工具类：summary 说人话讲清这玩意能干嘛、爽点在哪；why_it_matters 说清是真革命还是又在画饼；takeaway 一句怎么白试/值不值得装；community_buzz 提炼极客圈真实夸点和吐槽；
+- 【商业合规红线】严禁在任何字段中推荐、提及或引导第三方 API 中转站、聚合代理商、低价渠道、白嫖公益站、账号拼车/镜像站或带返佣参数的链接；如发现某条素材实质为第三方 API 渠道/代理推广，直接丢弃不要输出该条；
+- 顶部 overview 用 80~120 字微信群口吻开场，直接甩出今天最炸裂的 2 个瓜 + 1 个最好玩的 AI 新东西；
+- 仅输出严格 JSON，格式如下：
 {
-  "overview": "早安打工人，今天这几个瓜和新玩具够喝两杯美式了……",
+  "overview": "群友们早上好，今天瓜田直接炸了……",
   "items": [
     {
       "id": "c1",
-      "title": "说人话、有网感的精炼中文标题",
-      "category": "大厂吃瓜",
-      "score": 8.8,
-      "summary": "来龙去脉与核心事实（2~3 句，紧凑好读）",
-      "why_it_matters": "为什么火 / 吃瓜看点与行业潜台词",
-      "takeaway": "打工人参考 / 上手尝鲜建议",
-      "community_buzz": "网友神评与社区真实风向",
-      "ai_comment": "1~2 句犀利幽默的 AI 毒舌锐评",
-      "tags": ["大厂八卦", "职场"]
+      "title": "像人话、带点梗、一眼想点进来的标题",
+      "category": "知乎热议",
+      "score": 9.1,
+      "summary": "2~3 句口语化还原最离谱/最核心的事实",
+      "why_it_matters": "大家为什么破防/炸锅，背后的潜台词是什么",
+      "takeaway": "打工人大实话 / 一句上手避坑建议",
+      "community_buzz": "评论区真实高赞神评与吃瓜风向",
+      "ai_comment": "1~2 句好笑、扎心或带反转的内涵神评",
+      "tags": ["知乎热榜", "大厂吃瓜"]
     }
   ]
 }`
@@ -1082,7 +1084,7 @@ func enrichBriefingItems(
 		for i, it := range items {
 			sumBuf.WriteString(fmt.Sprintf("%d. [%s] %s：%s\n", i+1, it.Category, it.Title, cleanBriefingText(it.Summary, 100)))
 		}
-		ovPrompt := "你是全网最懂热梗的科技与摸鱼早报主编。请将以下今日精选条目串联成一段 120~180 字轻松好读、带点网感的中文「今日 2 分钟速览」早报导语，同时勾起读者对今天最炸裂的瓜和最值得一试的 AI 新工具的好奇心。仅输出纯文本导语，不要加标题、不要分点、不要提及第三方 API 中转站或优惠渠道。"
+		ovPrompt := "你是微信群里最会甩瓜的摸鱼课代表。请用 100~150 字口语化、有梗、绝不端着架子的中文写一段今日开场导语，直接点出今天最炸裂的 2 个瓜和 1 个最好玩的 AI/开源新东西。禁用「值得关注」「引发热议」「折射出」等 AI 官腔词，不要加标题、不要分点、不要提及第三方 API 中转站或优惠渠道。"
 		if synth, pTok, cTok, err := callBriefingLLM(ctx, cfg.APIBaseURL, cfg.APIKey, cfg.FilterModel, ovPrompt, sumBuf.String(), 400); err == nil {
 			atomic.AddInt64(&promptTotal, int64(pTok))
 			atomic.AddInt64(&completeTotal, int64(cTok))

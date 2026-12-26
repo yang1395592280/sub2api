@@ -978,6 +978,14 @@ func fetchChinaHotSourceCandidates(
 	cutoff time.Time,
 ) ([]rawBriefingCandidate, error) {
 	switch sourceKey {
+	case "zhihu_hot":
+		return fetchZhihuHotCandidates(ctx, client)
+	case "weibo":
+		return fetchWeiboHotCandidates(ctx, client)
+	case "hupu":
+		return fetchHupuHotCandidates(ctx, client)
+	case "tieba":
+		return fetchTiebaHotCandidates(ctx, client)
 	case "v2ex":
 		return fetchV2EXHotCandidates(ctx, client, cutoff)
 	case "juejin":
@@ -993,6 +1001,275 @@ func fetchChinaHotSourceCandidates(
 	default:
 		return nil, nil
 	}
+}
+
+// isOfficialPropagandaHeadline strips dry official press-release slogans from public hot lists
+// so the moyu/gossip bucket stays focused on real internet discussions, workplace drama, and viral memes.
+func isOfficialPropagandaHeadline(title string) bool {
+	s := strings.TrimSpace(title)
+	if s == "" {
+		return true
+	}
+	blocked := []string{
+		"中纪委", "中央纪委", "习近平", "国务院常务", "全国人大", "全国政协",
+		"外交部回应", "外交部发言人", "国新办", "贯彻落实", "高质量发展",
+		"重要讲话", "民生为要", "步履不停", "中国式现代化", "牢记嘱托",
+		"奋进新征程", "主题教育", "党中央", "两会", "新华社评", "人民日报评",
+	}
+	for _, kw := range blocked {
+		if strings.Contains(s, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+type newsNowResponse struct {
+	Items []struct {
+		ID    any    `json:"id"`
+		Title string `json:"title"`
+		URL   string `json:"url"`
+		Extra struct {
+			Info  string `json:"info"`
+			Hover string `json:"hover"`
+		} `json:"extra"`
+	} `json:"items"`
+}
+
+func fetchNewsNowFeed(
+	ctx context.Context,
+	client *http.Client,
+	feedID string,
+	sourceType string,
+	sourceName string,
+	limit int,
+) ([]rawBriefingCandidate, error) {
+	target := "https://newsnow.busiyi.world/api/s?id=" + url.QueryEscape(feedID)
+	raw, err := fetchBriefingBytes(ctx, client, target, map[string]string{
+		"Accept": "application/json",
+	})
+	if err != nil {
+		return nil, err
+	}
+	var parsed newsNowResponse
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC()
+	out := make([]rawBriefingCandidate, 0, min(limit, len(parsed.Items)))
+	for idx, it := range parsed.Items {
+		if len(out) >= limit {
+			break
+		}
+		title := cleanBriefingText(it.Title, 160)
+		if title == "" || isOfficialPropagandaHeadline(title) {
+			continue
+		}
+		eng := fmt.Sprintf("热榜 #%d", idx+1)
+		if info := strings.TrimSpace(it.Extra.Info); info != "" {
+			eng += " · " + info
+		}
+		out = append(out, rawBriefingCandidate{
+			Bucket:      "moyu",
+			SourceType:  sourceType,
+			SourceName:  sourceName,
+			Profile:     "moyu",
+			Title:       title,
+			URL:         strings.TrimSpace(it.URL),
+			Snippet:     cleanBriefingText(it.Extra.Hover, briefingMaxSnippetRunes),
+			Engagement:  eng,
+			PublishedAt: now,
+		})
+	}
+	return out, nil
+}
+
+func fetchZhihuHotCandidates(ctx context.Context, client *http.Client) ([]rawBriefingCandidate, error) {
+	// Primary: official Zhihu v4 hot-list API (no auth required, returns top 15 with full excerpt + heat + answer count).
+	raw, err := fetchBriefingBytes(ctx, client, "https://api.zhihu.com/topstory/hot-list?limit=15", map[string]string{
+		"Accept": "application/json",
+	})
+	if err == nil {
+		var parsed struct {
+			Data []struct {
+				DetailText string `json:"detail_text"`
+				Target     struct {
+					ID          int64  `json:"id"`
+					Title       string `json:"title"`
+					Excerpt     string `json:"excerpt"`
+					AnswerCount int    `json:"answer_count"`
+				} `json:"target"`
+			} `json:"data"`
+		}
+		if json.Unmarshal(raw, &parsed) == nil && len(parsed.Data) > 0 {
+			now := time.Now().UTC()
+			out := make([]rawBriefingCandidate, 0, min(12, len(parsed.Data)))
+			for idx, item := range parsed.Data {
+				if len(out) >= 12 {
+					break
+				}
+				title := cleanBriefingText(item.Target.Title, 160)
+				if title == "" || isOfficialPropagandaHeadline(title) {
+					continue
+				}
+				link := ""
+				if item.Target.ID > 0 {
+					link = fmt.Sprintf("https://www.zhihu.com/question/%d", item.Target.ID)
+				}
+				engParts := []string{fmt.Sprintf("知乎榜 #%d", idx+1)}
+				if d := strings.TrimSpace(item.DetailText); d != "" {
+					engParts = append(engParts, d)
+				}
+				if item.Target.AnswerCount > 0 {
+					engParts = append(engParts, fmt.Sprintf("%d 回答", item.Target.AnswerCount))
+				}
+				out = append(out, rawBriefingCandidate{
+					Bucket:      "moyu",
+					SourceType:  "zhihu_hot",
+					SourceName:  "知乎热榜",
+					Profile:     "moyu",
+					Title:       title,
+					URL:         link,
+					Snippet:     cleanBriefingText(item.Target.Excerpt, briefingMaxSnippetRunes),
+					Engagement:  strings.Join(engParts, " · "),
+					PublishedAt: now,
+				})
+			}
+			if len(out) > 0 {
+				return out, nil
+			}
+		}
+	}
+	// Fallback: NewsNow cached Zhihu hot list.
+	return fetchNewsNowFeed(ctx, client, "zhihu", "zhihu_hot", "知乎热榜", 12)
+}
+
+func fetchWeiboHotCandidates(ctx context.Context, client *http.Client) ([]rawBriefingCandidate, error) {
+	return fetchNewsNowFeed(ctx, client, "weibo", "weibo", "微博热搜", 12)
+}
+
+func fetchHupuHotCandidates(ctx context.Context, client *http.Client) ([]rawBriefingCandidate, error) {
+	return fetchNewsNowFeed(ctx, client, "hupu", "hupu", "虎扑步行街", 12)
+}
+
+func fetchTiebaHotCandidates(ctx context.Context, client *http.Client) ([]rawBriefingCandidate, error) {
+	raw, err := fetchBriefingBytes(ctx, client, "https://tieba.baidu.com/hottopic/browse/topicList", map[string]string{
+		"Accept": "application/json",
+	})
+	if err == nil {
+		var parsed struct {
+			Data struct {
+				BangTopic struct {
+					TopicList []struct {
+						TopicID    int64  `json:"topic_id"`
+						TopicName  string `json:"topic_name"`
+						TopicDesc  string `json:"topic_desc"`
+						Abstract   string `json:"abstract"`
+						TopicURL   string `json:"topic_url"`
+						DiscussNum int64  `json:"discuss_num"`
+					} `json:"topic_list"`
+				} `json:"bang_topic"`
+			} `json:"data"`
+		}
+		if json.Unmarshal(raw, &parsed) == nil && len(parsed.Data.BangTopic.TopicList) > 0 {
+			now := time.Now().UTC()
+			out := make([]rawBriefingCandidate, 0, 12)
+			for idx, tp := range parsed.Data.BangTopic.TopicList {
+				if len(out) >= 12 {
+					break
+				}
+				title := cleanBriefingText(tp.TopicName, 140)
+				if title == "" || isOfficialPropagandaHeadline(title) {
+					continue
+				}
+				desc := tp.TopicDesc
+				if desc == "" {
+					desc = tp.Abstract
+				}
+				link := strings.TrimSpace(tp.TopicURL)
+				if link == "" && tp.TopicID > 0 {
+					link = fmt.Sprintf("https://tieba.baidu.com/hottopic/browse/hottopic?topic_id=%d", tp.TopicID)
+				}
+				eng := fmt.Sprintf("贴吧热议 #%d", idx+1)
+				if tp.DiscussNum > 10000 {
+					eng += fmt.Sprintf(" · %.1f万讨论", float64(tp.DiscussNum)/10000.0)
+				} else if tp.DiscussNum > 0 {
+					eng += fmt.Sprintf(" · %d 讨论", tp.DiscussNum)
+				}
+				out = append(out, rawBriefingCandidate{
+					Bucket:      "moyu",
+					SourceType:  "tieba",
+					SourceName:  "贴吧热议",
+					Profile:     "moyu",
+					Title:       title,
+					URL:         link,
+					Snippet:     cleanBriefingText(desc, briefingMaxSnippetRunes),
+					Engagement:  eng,
+					PublishedAt: now,
+				})
+			}
+			if len(out) > 0 {
+				return out, nil
+			}
+		}
+	}
+	return fetchNewsNowFeed(ctx, client, "tieba", "tieba", "贴吧热议", 10)
+}
+
+func isLowSignalV2EXReply(text string) bool {
+	s := strings.TrimSpace(text)
+	runes := []rune(s)
+	if len(runes) < 8 {
+		return true
+	}
+	lower := strings.ToLower(s)
+	for _, noise := range []string{"分母", "中奖", "站楼", "占楼", "拉低中奖", "分子", "感谢分享", "支持一下", "已star", "插眼", "mark", "@gmail", "@qq.com", "@163.com"} {
+		if strings.Contains(lower, noise) {
+			return true
+		}
+	}
+	return false
+}
+
+func fetchV2EXTopReplies(ctx context.Context, client *http.Client, topicID int64) string {
+	if topicID <= 0 {
+		return ""
+	}
+	raw, err := fetchBriefingBytes(ctx, client, fmt.Sprintf("https://www.v2ex.com/api/replies/show.json?topic_id=%d", topicID), map[string]string{
+		"Accept": "application/json",
+	})
+	if err != nil {
+		return ""
+	}
+	var replies []struct {
+		Content string `json:"content"`
+		Member  struct {
+			Username string `json:"username"`
+		} `json:"member"`
+	}
+	if err := json.Unmarshal(raw, &replies); err != nil || len(replies) == 0 {
+		return ""
+	}
+	picked := make([]string, 0, 3)
+	for _, r := range replies {
+		if len(picked) >= 3 {
+			break
+		}
+		clean := cleanBriefingText(r.Content, 110)
+		if isLowSignalV2EXReply(clean) {
+			continue
+		}
+		user := strings.TrimSpace(r.Member.Username)
+		if user != "" {
+			picked = append(picked, fmt.Sprintf("@%s：%s", user, clean))
+		} else {
+			picked = append(picked, clean)
+		}
+	}
+	if len(picked) == 0 {
+		return ""
+	}
+	return "【真实网友神评】" + strings.Join(picked, " / ")
 }
 
 func fetchV2EXHotCandidates(ctx context.Context, client *http.Client, cutoff time.Time) ([]rawBriefingCandidate, error) {
@@ -1016,9 +1293,13 @@ func fetchV2EXHotCandidates(ctx context.Context, client *http.Client, cutoff tim
 	if err := json.Unmarshal(raw, &topics); err != nil {
 		return nil, err
 	}
-	out := make([]rawBriefingCandidate, 0, min(12, len(topics)))
+	type v2exPicked struct {
+		topicID int64
+		cand    rawBriefingCandidate
+	}
+	picked := make([]v2exPicked, 0, min(12, len(topics)))
 	for _, t := range topics {
-		if len(out) >= 12 {
+		if len(picked) >= 12 {
 			break
 		}
 		if strings.TrimSpace(t.Title) == "" {
@@ -1036,17 +1317,52 @@ func fetchV2EXHotCandidates(ctx context.Context, client *http.Client, cutoff tim
 		if t.Node.Title != "" {
 			eng = fmt.Sprintf("节点 %s · %d 条回复", t.Node.Title, t.Replies)
 		}
-		out = append(out, rawBriefingCandidate{
-			Bucket:      "moyu",
-			SourceType:  "v2ex",
-			SourceName:  "V2EX 热门",
-			Profile:     "moyu",
-			Title:       cleanBriefingText(t.Title, 180),
-			URL:         link,
-			Snippet:     cleanBriefingText(t.Content, briefingMaxSnippetRunes),
-			Engagement:  eng,
-			PublishedAt: pub,
+		picked = append(picked, v2exPicked{
+			topicID: t.ID,
+			cand: rawBriefingCandidate{
+				Bucket:      "moyu",
+				SourceType:  "v2ex",
+				SourceName:  "V2EX 热门",
+				Profile:     "moyu",
+				Title:       cleanBriefingText(t.Title, 180),
+				URL:         link,
+				Snippet:     cleanBriefingText(t.Content, 360),
+				Engagement:  eng,
+				PublishedAt: pub,
+			},
 		})
+	}
+
+	// Concurrently enrich the top 6 hottest V2EX threads with real human replies so LLM quotes genuine spicy comments.
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 4)
+	for i := 0; i < min(6, len(picked)); i++ {
+		if picked[i].topicID <= 0 {
+			continue
+		}
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				return
+			}
+			if commentSnip := fetchV2EXTopReplies(ctx, client, picked[idx].topicID); commentSnip != "" {
+				if picked[idx].cand.Snippet != "" {
+					picked[idx].cand.Snippet += " | " + commentSnip
+				} else {
+					picked[idx].cand.Snippet = commentSnip
+				}
+			}
+		}(i)
+	}
+	wg.Wait()
+
+	out := make([]rawBriefingCandidate, 0, len(picked))
+	for _, p := range picked {
+		out = append(out, p.cand)
 	}
 	return out, nil
 }
@@ -1208,7 +1524,7 @@ func fetchBaiduHotCandidates(ctx context.Context, client *http.Client) ([]rawBri
 					continue
 				}
 				word := cleanBriefingText(item.Word, 120)
-				if word == "" {
+				if word == "" || isOfficialPropagandaHeadline(word) {
 					continue
 				}
 				link := "https://www.baidu.com/s?wd=" + url.QueryEscape(word)
@@ -1259,7 +1575,7 @@ func fetchToutiaoHotCandidates(ctx context.Context, client *http.Client) ([]rawB
 			break
 		}
 		title := cleanBriefingText(it.Title, 140)
-		if title == "" {
+		if title == "" || isOfficialPropagandaHeadline(title) {
 			continue
 		}
 		link := strings.TrimSpace(it.URL)
