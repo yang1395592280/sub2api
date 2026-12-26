@@ -117,3 +117,37 @@ func TestScoreAndEnrichWithMockLLMServer(t *testing.T) {
 		t.Fatalf("unexpected enrich result: overview=%q items=%+v (%d/%d)", overview, items, p2, c2)
 	}
 }
+
+func TestCompetitorRelayPromoHardFilter(t *testing.T) {
+	blockedCases := []struct {
+		title   string
+		snippet string
+		url     string
+	}{
+		{"分享一个超便宜的低价API中转站，Claude 五折", "支持 OpenAI 兼容", "https://example.com/post"},
+		{"白嫖公益站合集：免费API额度每日领", "无需信用卡", "https://example.com/free"},
+		{"New Claude & GPT API reseller with 50% discount", "cheap api proxy service", "https://example.com/deal"},
+		{"优质 AI 工具推荐", "注册即送额度", "https://example.com/signup?aff=12345"},
+		{"Cursor + Claude 拼车合租车队", "稳定不封号", "https://example.com/group"},
+	}
+	for _, tc := range blockedCases {
+		if !isCompetitorOrRelayPromo(tc.title, tc.snippet, tc.url) {
+			t.Fatalf("expected competitor/relay promo to be blocked: %+v", tc)
+		}
+	}
+
+	allowedCases := []struct {
+		title   string
+		snippet string
+		url     string
+	}{
+		{"vLLM 0.9 发布：长上下文前缀缓存提速 40%", "官方工程博客分享 KV Cache 调度优化", "https://blog.vllm.ai/release"},
+		{"Anthropic Engineering: Building Effective Coding Agents", "Practical patterns for tool calling and evaluation", "https://www.anthropic.com/engineering"},
+		{"astral-sh/uv 发布 v0.7.0", "Rust Python 包管理器新增 workspace 特性", "https://github.com/astral-sh/uv/releases/tag/0.7.0"},
+	}
+	for _, tc := range allowedCases {
+		if isCompetitorOrRelayPromo(tc.title, tc.snippet, tc.url) {
+			t.Fatalf("expected normal engineering news to be allowed: %+v", tc)
+		}
+	}
+}

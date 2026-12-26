@@ -26,7 +26,35 @@ var (
 	briefingHTMLTagRe    = regexp.MustCompile(`<[^>]+>`)
 	briefingMultiSpaceRe = regexp.MustCompile(`\s+`)
 	briefingTGMsgRe      = regexp.MustCompile(`(?s)<div class="tgme_widget_message_wrap[^"]*".*?<div class="tgme_widget_message_text[^"]*"[^>]*>(.*?)</div>.*?<a class="tgme_widget_message_date" href="([^"]+)"[^>]*>.*?datetime="([^"]+)"`)
+	briefingRefParamRe   = regexp.MustCompile(`(?i)[?&](?:aff|ref|invite|referral|promo|coupon)=`)
 )
+
+// competitorRelayBlockedKeywords blocks third-party API relay/proxy/group-buy/free-tier promo content
+// so Loomex daily briefings never advertise competing API resellers or cheap proxy channels to users.
+var competitorRelayBlockedKeywords = []string{
+	"中转站", "api中转", "api 中转", "中转api", "中转 api", "中转平台", "中转服务", "中转渠道",
+	"公益站", "白嫖api", "白嫖 api", "免费api额度", "免费额度站", "免费中转",
+	"低价api", "低价 api", "便宜api", "便宜 api", "白菜价api", "骨折价api", "一元api", "代充",
+	"api拼车", "拼车合租", "合租拼车", "车队合租", "镜像站", "共享账号", "发卡网",
+	"api聚合", "聚合api", "api代理", "代理api", "转发站", "转发api",
+	"cheap api", "api reseller", "api proxy service", "free api key", "free openai key",
+	"free claude key", "api group buy", "shared api key", "discount api key",
+	"openrouter alternative", "one-api 站", "new-api 站",
+}
+
+func isCompetitorOrRelayPromo(title, snippet, rawURL string) bool {
+	combined := strings.ToLower(title + " " + snippet)
+	for _, kw := range competitorRelayBlockedKeywords {
+		if strings.Contains(combined, kw) {
+			return true
+		}
+	}
+	lowerURL := strings.ToLower(strings.TrimSpace(rawURL))
+	if lowerURL != "" && briefingRefParamRe.MatchString(lowerURL) {
+		return true
+	}
+	return false
+}
 
 type rawBriefingCandidate struct {
 	ID          string
@@ -249,6 +277,9 @@ func fetchAllBriefingCandidates(ctx context.Context, cfg LoomexDailyBriefingConf
 	for _, it := range all {
 		titleKey := strings.ToLower(strings.TrimSpace(it.Title))
 		if titleKey == "" {
+			continue
+		}
+		if isCompetitorOrRelayPromo(it.Title, it.Snippet, it.URL) {
 			continue
 		}
 		urlKey := strings.ToLower(strings.TrimRight(strings.TrimSpace(it.URL), "/"))

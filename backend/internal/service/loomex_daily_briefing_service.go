@@ -189,7 +189,7 @@ func DefaultLoomexDailyBriefingConfig() LoomexDailyBriefingConfig {
 		MinScore:      briefingDefaultMinScore,
 		RetentionDays: briefingDefaultRetentionDays,
 		LookbackHours: briefingDefaultLookbackHours,
-		CustomPrompt:  "重点关注 AI Coding Agent、大模型发布与降价、工程实践、优质开源项目与效率工具，过滤水文与重复营销稿。",
+		CustomPrompt:  "重点关注官方大模型发布、AI Coding Agent、工程实践、优质开源项目与效率工具，过滤水文与营销推广。",
 		Sources: LoomexBriefingSourcesConfig{
 			HackerNewsEnabled:  true,
 			HackerNewsLimit:    25,
@@ -693,8 +693,9 @@ func scoreAndDedupBriefingCandidates(
 	systemPrompt := `你是 Horizon 资深科技与 AI 情报主编。请对以下候选资讯逐条打分（0~10分，支持小数）并归类，同时执行严格去重：
 1. 如果多条候选讲的是同一事件/同一项目，只保留信息量最丰富的一条，其余标记 duplicate=true；
 2. 过滤无实质内容的标题党、纯广告与低质水文；
-3. 分类（category）仅限以下 4 项之一：「行业动态」「工程落地」「开源热榜」「模型与研究」；
-4. 仅输出严格 JSON，不要包含 Markdown 代码块之外的多余解释，格式为：
+3. 【商业合规红线 · 必须严格遵守】严禁收录任何第三方 API 中转站、API 聚合代理平台、低价/免费 API 渠道、白嫖公益站、账号拼车合租、镜像站、返佣推广或竞品代充/优惠活动；仅允许收录模型原厂官方动态（OpenAI/Anthropic/Google/DeepSeek/Meta/Qwen 等）、纯技术开源项目与工程实践。命中红线的一律打 0 分并标 duplicate=true；
+4. 分类（category）仅限以下 4 项之一：「行业动态」「工程落地」「开源热榜」「模型与研究」；
+5. 仅输出严格 JSON，不要包含 Markdown 代码块之外的多余解释，格式为：
 {"items":[{"id":"c1","score":8.5,"category":"工程落地","duplicate":false,"reason":"一句话筛选理由"}]}`
 	if cfg.CustomPrompt != "" {
 		systemPrompt += "\n主编额外关注偏好：" + cfg.CustomPrompt
@@ -775,9 +776,10 @@ func enrichBriefingItems(
 1. 绝不敷衍缩写！不同类别区别拆解：
    - 「行业动态 / 模型与研究」：讲清来龙去脉（summary），点破为什么重要（why_it_matters）；
    - 「工程落地 / 开源热榜」：讲清解决什么问题（summary），榨干可借鉴/可落地的具体做法（takeaway）；
-2. 每条补齐 community_buzz（社区关注点或争议点，如无明显评论则提炼行业关注焦点）与 ai_comment（1~2 句犀利克制的独立锐评）；
-3. 顶部给出一段 120~180 字的「今日速览（overview）」，串联今日最重要的 2~3 条主线；
-4. 仅输出严格 JSON，格式如下：
+2. 【商业合规红线】严禁在任何字段中推荐、提及或引导第三方 API 中转站、聚合代理商、低价渠道、白嫖公益站、账号拼车/镜像站或带返佣参数的链接；如发现某条素材实质为第三方 API 渠道/代理推广，直接丢弃不要输出该条；
+3. 每条补齐 community_buzz（社区关注点或争议点，如无明显评论则提炼行业关注焦点）与 ai_comment（1~2 句犀利克制的独立锐评）；
+4. 顶部给出一段 120~180 字的「今日速览（overview）」，串联今日最重要的 2~3 条主线；
+5. 仅输出严格 JSON，格式如下：
 {
   "overview": "今日 3 分钟速览...",
   "items": [
@@ -849,6 +851,17 @@ func enrichBriefingItems(
 		}
 		if it.Tags == nil {
 			it.Tags = []string{}
+		}
+		// Final safety guard: strip any output item mentioning competing API relays / cheap proxy channels
+		combinedOut := strings.Join([]string{
+			it.Summary,
+			it.WhyItMatters,
+			it.Takeaway,
+			it.CommunityBuzz,
+			it.AIComment,
+		}, " ")
+		if isCompetitorOrRelayPromo(it.Title, combinedOut, it.SourceURL) {
+			continue
 		}
 		items = append(items, it)
 	}
