@@ -40,6 +40,7 @@
         ref="ecosystemRef"
         @counts-updated="onEcoCountsUpdated"
       />
+      <LoomexBriefingTab v-else-if="activeTab === 'briefings'" ref="briefingRef" />
       <LoomexSettingsTab v-else-if="activeTab === 'settings'" ref="settingsRef" />
     </div>
   </AppLayout>
@@ -54,9 +55,10 @@ import LoomexGrowthTab from '@/components/admin/loomex/LoomexGrowthTab.vue'
 import LoomexAnalyticsTab from '@/components/admin/loomex/LoomexAnalyticsTab.vue'
 import LoomexRiskInviteTab from '@/components/admin/loomex/LoomexRiskInviteTab.vue'
 import LoomexEcosystemTab from '@/components/admin/loomex/LoomexEcosystemTab.vue'
+import LoomexBriefingTab from '@/components/admin/loomex/LoomexBriefingTab.vue'
 import LoomexSettingsTab from '@/components/admin/loomex/LoomexSettingsTab.vue'
 
-type TabKey = 'realtime' | 'growth' | 'analytics' | 'risk' | 'ecosystem' | 'settings'
+type TabKey = 'realtime' | 'growth' | 'analytics' | 'risk' | 'ecosystem' | 'briefings' | 'settings'
 
 const tabs: Array<{ key: TabKey; label: string }> = [
   { key: 'realtime', label: '实时监控' },
@@ -64,6 +66,7 @@ const tabs: Array<{ key: TabKey; label: string }> = [
   { key: 'analytics', label: '消费与补贴' },
   { key: 'risk', label: '裂变与风控' },
   { key: 'ecosystem', label: '生态与质量' },
+  { key: 'briefings', label: '每日简讯' },
   { key: 'settings', label: '运营配置' }
 ]
 
@@ -76,6 +79,7 @@ const growthRef = ref<InstanceType<typeof LoomexGrowthTab> | null>(null)
 const analyticsRef = ref<InstanceType<typeof LoomexAnalyticsTab> | null>(null)
 const riskRef = ref<InstanceType<typeof LoomexRiskInviteTab> | null>(null)
 const ecosystemRef = ref<InstanceType<typeof LoomexEcosystemTab> | null>(null)
+const briefingRef = ref<InstanceType<typeof LoomexBriefingTab> | null>(null)
 const settingsRef = ref<InstanceType<typeof LoomexSettingsTab> | null>(null)
 
 let pollTimer: number | null = null
@@ -102,6 +106,9 @@ async function refreshActive() {
         break
       case 'ecosystem':
         await ecosystemRef.value?.refresh()
+        break
+      case 'briefings':
+        await briefingRef.value?.refresh()
         break
       case 'settings':
         await settingsRef.value?.refresh()

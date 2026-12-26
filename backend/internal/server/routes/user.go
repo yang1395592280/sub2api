@@ -23,6 +23,8 @@ func RegisterUserRoutes(
 	if h.LoomexAgent != nil {
 		// Public endpoint returning cached latest Loomex Agent GitHub release & per-platform download URLs.
 		v1.GET("/agent/latest-release", h.LoomexAgent.GetLatestRelease)
+		// Public endpoint returning published daily AI briefings (for gateway-mode / unauthenticated clients).
+		v1.GET("/agent/briefings/public", h.LoomexAgent.ListDailyBriefings)
 		// Public Expo Updates Protocol v1 endpoints for Loomex Agent Mobile self-hosted OTA hot updates.
 		v1.GET("/agent/mobile/ota/manifest", h.LoomexAgent.GetMobileOTAManifest)
 		v1.GET("/agent/mobile/ota/assets/:runtimeVersion/:updateID/:assetKey", h.LoomexAgent.GetMobileOTAAsset)
@@ -88,6 +90,9 @@ func RegisterUserRoutes(
 					agent.GET("/plugins/:slug/download", h.LoomexAgent.DownloadCommunityPluginArchive)
 					agent.DELETE("/plugins/:slug", h.LoomexAgent.UnlistMyCommunityPlugin)
 					agent.POST("/plugins/:slug/report", panelRateLimiter.Heavy(), h.LoomexAgent.ReportCommunityPlugin)
+					agent.GET("/briefings", h.LoomexAgent.ListDailyBriefings)
+					agent.POST("/briefings/:id/read", h.LoomexAgent.MarkDailyBriefingRead)
+					agent.POST("/briefings/read-all", h.LoomexAgent.MarkAllDailyBriefingsRead)
 				}
 				feedback := authenticated.Group("/feedback")
 				{

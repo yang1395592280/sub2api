@@ -84,6 +84,12 @@ func RegisterAdminRoutes(
 			agentAdmin.GET("/plugins", h.Admin.LoomexAgent.ListCommunityPlugins)
 			agentAdmin.POST("/plugins/:id/status", h.Admin.LoomexAgent.UpdateCommunityPluginStatus)
 			agentAdmin.GET("/plugins/:id/reports", h.Admin.LoomexAgent.ListCommunityPluginReports)
+			agentAdmin.GET("/briefings/config", h.Admin.LoomexAgent.GetDailyBriefingConfig)
+			agentAdmin.PUT("/briefings/config", h.Admin.LoomexAgent.UpdateDailyBriefingConfig)
+			agentAdmin.GET("/briefings/status", h.Admin.LoomexAgent.GetDailyBriefingStatus)
+			agentAdmin.POST("/briefings/generate", h.Admin.LoomexAgent.TriggerDailyBriefingGenerate)
+			agentAdmin.GET("/briefings", h.Admin.LoomexAgent.ListDailyBriefings)
+			agentAdmin.DELETE("/briefings/:id", h.Admin.LoomexAgent.DeleteDailyBriefing)
 
 			feedbackAdmin := admin.Group("/feedbacks")
 			feedbackAdmin.GET("", h.Admin.LoomexAgent.ListFeedbacks)

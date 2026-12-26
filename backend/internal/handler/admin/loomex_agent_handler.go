@@ -486,3 +486,94 @@ func (h *LoomexAgentHandler) UpdateOpsNotice(c *gin.Context) {
 	}
 	response.Success(c, updated)
 }
+
+// GetDailyBriefingConfig returns Horizon-style daily AI briefing configuration (API key masked).
+// GET /api/v1/admin/agent/briefings/config
+func (h *LoomexAgentHandler) GetDailyBriefingConfig(c *gin.Context) {
+	response.Success(c, h.agentService.GetDailyBriefingConfigView(c.Request.Context()))
+}
+
+// UpdateDailyBriefingConfig updates Horizon-style daily AI briefing configuration.
+// PUT /api/v1/admin/agent/briefings/config
+func (h *LoomexAgentHandler) UpdateDailyBriefingConfig(c *gin.Context) {
+	var req service.LoomexDailyBriefingConfigUpdateReq
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "Invalid daily briefing config payload")
+		return
+	}
+	updated, err := h.agentService.UpdateDailyBriefingConfig(c.Request.Context(), req)
+	if err != nil {
+		if errors.Is(err, service.ErrLoomexBriefingInvalidConfig) {
+			response.BadRequest(c, err.Error())
+			return
+		}
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, updated)
+}
+
+// GetDailyBriefingStatus returns live execution status & token consumption of the briefing pipeline.
+// GET /api/v1/admin/agent/briefings/status
+func (h *LoomexAgentHandler) GetDailyBriefingStatus(c *gin.Context) {
+	response.Success(c, h.agentService.GetDailyBriefingStatus())
+}
+
+// TriggerDailyBriefingGenerate kicks off an immediate background briefing run.
+// POST /api/v1/admin/agent/briefings/generate
+func (h *LoomexAgentHandler) TriggerDailyBriefingGenerate(c *gin.Context) {
+	var req struct {
+		Date string `json:"date"`
+	}
+	_ = c.ShouldBindJSON(&req)
+	status, err := h.agentService.TriggerDailyBriefingGeneration(c.Request.Context(), req.Date)
+	if err != nil {
+		if errors.Is(err, service.ErrLoomexBriefingAlreadyRun) {
+			response.Error(c, http.StatusConflict, err.Error())
+			return
+		}
+		if errors.Is(err, service.ErrLoomexBriefingInvalidConfig) {
+			response.BadRequest(c, err.Error())
+			return
+		}
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, status)
+}
+
+// ListDailyBriefings returns stored daily briefings for admin review.
+// GET /api/v1/admin/agent/briefings?limit=30
+func (h *LoomexAgentHandler) ListDailyBriefings(c *gin.Context) {
+	limit := 30
+	if raw := strings.TrimSpace(c.Query("limit")); raw != "" {
+		if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 && parsed <= 60 {
+			limit = parsed
+		}
+	}
+	items, err := h.agentService.ListDailyBriefings(c.Request.Context(), 0, limit, true)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, items)
+}
+
+// DeleteDailyBriefing deletes a daily briefing issue by id.
+// DELETE /api/v1/admin/agent/briefings/:id
+func (h *LoomexAgentHandler) DeleteDailyBriefing(c *gin.Context) {
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || id <= 0 {
+		response.BadRequest(c, "Invalid briefing id")
+		return
+	}
+	if err := h.agentService.DeleteDailyBriefing(c.Request.Context(), id); err != nil {
+		if errors.Is(err, service.ErrLoomexBriefingNotFound) {
+			response.NotFound(c, "Daily briefing not found")
+			return
+		}
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, gin.H{"message": "deleted"})
+}

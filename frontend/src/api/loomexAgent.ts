@@ -23,6 +23,112 @@ export interface LoomexAgentInviteConfig {
   invitee_min_requests: number
 }
 
+export interface LoomexBriefingRSSFeed {
+  name: string
+  url: string
+  profile: string
+  enabled: boolean
+}
+
+export interface LoomexBriefingSourcesConfig {
+  hackernews_enabled: boolean
+  hackernews_limit: number
+  hackernews_min_score: number
+  github_enabled: boolean
+  github_repos: string[]
+  rss_enabled: boolean
+  rss_feeds: LoomexBriefingRSSFeed[]
+  reddit_enabled: boolean
+  reddit_subreddits: string[]
+  telegram_enabled: boolean
+  telegram_channels: string[]
+}
+
+export interface LoomexDailyBriefingConfigView {
+  enabled: boolean
+  schedule_time: string
+  timezone: string
+  api_base_url: string
+  has_api_key: boolean
+  api_key_masked: string
+  filter_model: string
+  enrich_model: string
+  proxy_url: string
+  max_items: number
+  min_score: number
+  retention_days: number
+  lookback_hours: number
+  custom_prompt: string
+  sources: LoomexBriefingSourcesConfig
+}
+
+export interface LoomexDailyBriefingConfigUpdateReq {
+  enabled: boolean
+  schedule_time: string
+  timezone: string
+  api_base_url: string
+  api_key?: string
+  clear_api_key?: boolean
+  filter_model: string
+  enrich_model: string
+  proxy_url: string
+  max_items: number
+  min_score: number
+  retention_days: number
+  lookback_hours: number
+  custom_prompt: string
+  sources: LoomexBriefingSourcesConfig
+}
+
+export interface LoomexBriefingItem {
+  id: string
+  title: string
+  category: string
+  score: number
+  source_name: string
+  source_url: string
+  summary: string
+  why_it_matters: string
+  takeaway: string
+  community_buzz?: string
+  ai_comment?: string
+  tags: string[]
+}
+
+export interface LoomexDailyBriefing {
+  id: number
+  briefing_date: string
+  title: string
+  overview: string
+  content_markdown: string
+  items: LoomexBriefingItem[]
+  tags: string[]
+  raw_count: number
+  selected_count: number
+  model_used: string
+  prompt_tokens: number
+  completion_tokens: number
+  status: string
+  published_at: string
+  created_at: string
+  updated_at: string
+  read_at?: string | null
+}
+
+export interface LoomexDailyBriefingStatus {
+  running: boolean
+  stage: string
+  last_run_at?: string
+  last_success_at?: string
+  last_briefing_date?: string
+  last_error?: string
+  last_warnings?: string[]
+  last_raw_count: number
+  last_selected_count: number
+  last_prompt_tokens: number
+  last_completion_tokens: number
+}
+
 export interface LoomexAgentOpsNotice {
   notice_enabled: boolean
   notice_id: string
@@ -658,5 +764,23 @@ export const loomexAgentAPI = {
         params: forceRefresh ? { refresh: '1' } : undefined
       })
     ).data
+  },
+  async getDailyBriefingConfig() {
+    return (await apiClient.get<LoomexDailyBriefingConfigView>('/admin/agent/briefings/config')).data
+  },
+  async saveDailyBriefingConfig(payload: LoomexDailyBriefingConfigUpdateReq) {
+    return (await apiClient.put<LoomexDailyBriefingConfigView>('/admin/agent/briefings/config', payload)).data
+  },
+  async getDailyBriefingStatus() {
+    return (await apiClient.get<LoomexDailyBriefingStatus>('/admin/agent/briefings/status')).data
+  },
+  async triggerDailyBriefingGenerate(date?: string) {
+    return (await apiClient.post<LoomexDailyBriefingStatus>('/admin/agent/briefings/generate', date ? { date } : {})).data
+  },
+  async listDailyBriefings(limit = 30) {
+    return (await apiClient.get<LoomexDailyBriefing[]>('/admin/agent/briefings', { params: { limit } })).data
+  },
+  async deleteDailyBriefing(id: number) {
+    return (await apiClient.delete<{ message: string }>(`/admin/agent/briefings/${id}`)).data
   }
 }

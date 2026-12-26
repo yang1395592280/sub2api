@@ -291,6 +291,9 @@ type LoomexAgentService struct {
 
 	analyticsOnce  sync.Once
 	analyticsState *loomexAnalyticsRuntime
+
+	briefingOnce  sync.Once
+	briefingState *loomexBriefingRuntime
 }
 
 func NewLoomexAgentService(repo LoomexAgentRepository, settingRepo SettingRepository, redisClient *redis.Client) *LoomexAgentService {
@@ -304,6 +307,10 @@ func NewLoomexAgentService(repo LoomexAgentRepository, settingRepo SettingReposi
 		memNonces:     make(map[string]time.Time),
 		memRegTimes:   make(map[int64][]time.Time),
 		memSessionIPs: make(map[string]map[string]time.Time),
+	}
+	// Start the daily AI briefing scheduler lazily only when persistent storage is wired.
+	if repo != nil && settingRepo != nil {
+		_ = svc.getBriefingRuntime()
 	}
 	return svc
 }

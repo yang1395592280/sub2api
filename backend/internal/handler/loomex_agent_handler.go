@@ -847,3 +847,64 @@ func (h *LoomexAgentHandler) GetMobileOTAAsset(c *gin.Context) {
 	c.Header("Cache-Control", "public, max-age=31536000, immutable")
 	c.Data(http.StatusOK, asset.ContentType, asset.Data)
 }
+
+// ListDailyBriefings returns published daily AI briefings.
+// Works for both authenticated users (includes per-user read_at) and public gateway callers (read_at omitted).
+// GET /api/v1/agent/briefings | GET /api/v1/agent/briefings/public
+func (h *LoomexAgentHandler) ListDailyBriefings(c *gin.Context) {
+	if h == nil || h.agentService == nil {
+		response.Success(c, []service.LoomexDailyBriefing{})
+		return
+	}
+	limit := 14
+	if raw := strings.TrimSpace(c.Query("limit")); raw != "" {
+		if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 && parsed <= 30 {
+			limit = parsed
+		}
+	}
+	var userID int64
+	if subject, ok := middleware.GetAuthSubjectFromContext(c); ok {
+		userID = subject.UserID
+	}
+	items, err := h.agentService.ListDailyBriefings(c.Request.Context(), userID, limit, false)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, items)
+}
+
+// MarkDailyBriefingRead marks a single daily briefing as read for the authenticated user.
+// POST /api/v1/agent/briefings/:id/read
+func (h *LoomexAgentHandler) MarkDailyBriefingRead(c *gin.Context) {
+	subject, ok := middleware.GetAuthSubjectFromContext(c)
+	if !ok {
+		response.Unauthorized(c, "User not authenticated")
+		return
+	}
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || id <= 0 {
+		response.BadRequest(c, "Invalid briefing id")
+		return
+	}
+	if err := h.agentService.MarkDailyBriefingRead(c.Request.Context(), id, subject.UserID); err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, gin.H{"message": "ok"})
+}
+
+// MarkAllDailyBriefingsRead marks all published briefings as read for the authenticated user.
+// POST /api/v1/agent/briefings/read-all
+func (h *LoomexAgentHandler) MarkAllDailyBriefingsRead(c *gin.Context) {
+	subject, ok := middleware.GetAuthSubjectFromContext(c)
+	if !ok {
+		response.Unauthorized(c, "User not authenticated")
+		return
+	}
+	if err := h.agentService.MarkAllDailyBriefingsRead(c.Request.Context(), subject.UserID); err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, gin.H{"message": "ok"})
+}
