@@ -196,6 +196,15 @@ const routes: RouteRecordRaw[] = [
       titleKey: 'modelPlaza.title'
     }
   },
+  {
+    path: '/download',
+    name: 'Download',
+    component: () => import('@/views/public/DownloadView.vue'),
+    meta: {
+      requiresAuth: false,
+      title: 'Loomex Agent 下载中心'
+    }
+  },
 
   // ==================== User Routes ====================
   {

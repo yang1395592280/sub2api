@@ -79,3 +79,28 @@ func TestParseLoomexAgentMobileReleasePayloadClassifiesAndroidAndIOS(t *testing.
 	require.Equal(t, "ios", byName["Loomex-Agent-Mobile-1.0.0-ios-arm64.ipa"].Platform)
 	require.Equal(t, "ipa", byName["Loomex-Agent-Mobile-1.0.0-ios-arm64.ipa"].Format)
 }
+
+func TestParseLoomexAgentReleasePayloadSupportsR2AndSkipsSignatureAsset(t *testing.T) {
+	t.Setenv("LOOMEX_RELEASE_PUBLIC_BASE_URL", "https://dl.nextyear.uk")
+	raw := []byte(`{
+		"tag_name": "v0.1.116",
+		"name": "Loomex Agent v0.1.116",
+		"body": "- 切到 R2 主源",
+		"html_url": "https://github.com/yang1395592280/loomex-agent-releases/releases/tag/v0.1.116",
+		"published_at": "2026-12-28T05:13:34Z",
+		"assets": [
+			{"name": "SHA256SUMS.txt", "size": 829, "browser_download_url": "https://dl.nextyear.uk/desktop/v0.1.116/SHA256SUMS.txt"},
+			{"name": "SHA256SUMS.txt.sig", "size": 89, "browser_download_url": "https://dl.nextyear.uk/desktop/v0.1.116/SHA256SUMS.txt.sig"},
+			{"name": "Loomex-Agent-0.1.116-macos-arm64.dmg", "size": 145600000, "browser_download_url": "https://dl.nextyear.uk/desktop/v0.1.116/Loomex-Agent-0.1.116-macos-arm64.dmg"},
+			{"name": "Loomex-Agent-0.1.116-windows-x64-setup.exe", "size": 41000000, "browser_download_url": "https://dl.loomex.cfd/desktop/v0.1.116/Loomex-Agent-0.1.116-windows-x64-setup.exe"},
+			{"name": "evil.exe", "size": 123, "browser_download_url": "https://evil.example.com/desktop/v0.1.116/evil.exe"}
+		]
+	}`)
+
+	rel, err := parseLoomexAgentReleasePayload(raw)
+	require.NoError(t, err)
+	require.Equal(t, "https://dl.nextyear.uk/desktop/v0.1.116/SHA256SUMS.txt", rel.ChecksumsURL)
+	require.Len(t, rel.Assets, 2)
+	require.Equal(t, "https://dl.nextyear.uk/desktop/v0.1.116/Loomex-Agent-0.1.116-macos-arm64.dmg", rel.Assets[0].DownloadURL)
+	require.Equal(t, "https://dl.loomex.cfd/desktop/v0.1.116/Loomex-Agent-0.1.116-windows-x64-setup.exe", rel.Assets[1].DownloadURL)
+}

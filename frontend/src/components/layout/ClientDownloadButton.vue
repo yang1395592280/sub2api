@@ -58,12 +58,21 @@
             {{ loading ? '获取中...' : '刷新版本' }}
           </button>
           <a
+            href="/download"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="inline-flex items-center gap-1 rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1 text-xs font-medium text-sky-700 transition hover:bg-sky-100 dark:border-sky-800/70 dark:bg-sky-900/25 dark:text-sky-300 dark:hover:bg-sky-900/40"
+          >
+            <span>公开下载页</span>
+            <span aria-hidden="true">↗</span>
+          </a>
+          <a
             :href="release?.html_url || FALLBACK_RELEASES_URL"
             target="_blank"
             rel="noopener noreferrer"
             class="inline-flex items-center gap-1 rounded-lg border border-gray-200 bg-white px-2.5 py-1 text-xs font-medium text-gray-700 transition hover:bg-gray-100 dark:border-dark-600 dark:bg-dark-700 dark:text-gray-200 dark:hover:bg-dark-600"
           >
-            <span>GitHub 发布页</span>
+            <span>GitHub 备用页</span>
             <span aria-hidden="true">↗</span>
           </a>
         </div>
@@ -422,7 +431,7 @@
         </div>
 
         <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-gray-400">
-          <span>所有安装包均直连 GitHub 官方发版仓库下载，桌面端支持内建一键热更新。</span>
+          <span>默认优先通过官方高速直连节点（Cloudflare R2）下载，同时保留 GitHub 备用通道；桌面端支持内建热更新与 Ed25519 离线验签。</span>
           <a
             v-if="release.checksums_url"
             :href="release.checksums_url"

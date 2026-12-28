@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -15,6 +16,7 @@ import (
 const (
 	LoomexAgentReleaseRepo              = "yang1395592280/loomex-agent-releases"
 	LoomexAgentMobileReleaseRepo        = "yang1395592280/loomex-agent-mobile-releases"
+	DefaultLoomexReleasePublicBaseURL   = "https://dl.loomex.cfd"
 	loomexAgentLatestManifestURL        = "https://github.com/" + LoomexAgentReleaseRepo + "/releases/latest/download/latest.json"
 	loomexAgentLatestGitHubAPIURL       = "https://api.github.com/repos/" + LoomexAgentReleaseRepo + "/releases/latest"
 	loomexAgentReleasesPageURL          = "https://github.com/" + LoomexAgentReleaseRepo + "/releases/latest"
@@ -25,6 +27,34 @@ const (
 	loomexAgentRefreshMinInterval       = 15 * time.Second
 	loomexAgentManifestMaxBytes         = 2 * 1024 * 1024
 )
+
+// resolveLoomexReleasePublicBaseURL returns the configured primary R2/CDN public base URL.
+// Override via LOOMEX_RELEASE_PUBLIC_BASE_URL to rotate the download domain without rebuilding clients.
+func resolveLoomexReleasePublicBaseURL() string {
+	raw := strings.TrimSpace(os.Getenv("LOOMEX_RELEASE_PUBLIC_BASE_URL"))
+	if raw == "" {
+		return DefaultLoomexReleasePublicBaseURL
+	}
+	if strings.EqualFold(raw, "off") || strings.EqualFold(raw, "disabled") {
+		return ""
+	}
+	if !strings.HasPrefix(raw, "https://") {
+		return DefaultLoomexReleasePublicBaseURL
+	}
+	return strings.TrimRight(raw, "/")
+}
+
+func isAllowedLoomexReleaseDownloadURL(downloadURL string, publicBaseURL string) bool {
+	if strings.HasPrefix(downloadURL, "https://github.com/") ||
+		strings.HasPrefix(downloadURL, "https://objects.githubusercontent.com/") ||
+		strings.HasPrefix(downloadURL, DefaultLoomexReleasePublicBaseURL+"/") {
+		return true
+	}
+	if publicBaseURL != "" && strings.HasPrefix(downloadURL, strings.TrimRight(publicBaseURL, "/")+"/") {
+		return true
+	}
+	return false
+}
 
 type LoomexAgentReleaseAsset struct {
 	Name        string `json:"name"`
@@ -140,6 +170,7 @@ func parseLoomexAgentReleasePayloadForRepo(raw []byte, repo string, defaultTitle
 		Assets:      make([]LoomexAgentReleaseAsset, 0, len(payload.Assets)),
 	}
 
+	publicBaseURL := resolveLoomexReleasePublicBaseURL()
 	for _, asset := range payload.Assets {
 		assetName := strings.TrimSpace(asset.Name)
 		downloadURL := strings.TrimSpace(asset.BrowserDownloadURL)
@@ -147,14 +178,14 @@ func parseLoomexAgentReleasePayloadForRepo(raw []byte, repo string, defaultTitle
 			continue
 		}
 		lowerName := strings.ToLower(assetName)
-		if lowerName == "latest.json" {
+		if lowerName == "latest.json" || strings.HasSuffix(lowerName, ".sig") {
+			continue
+		}
+		if !isAllowedLoomexReleaseDownloadURL(downloadURL, publicBaseURL) {
 			continue
 		}
 		if strings.HasPrefix(lowerName, "sha256sums") && strings.HasSuffix(lowerName, ".txt") {
 			out.ChecksumsURL = downloadURL
-			continue
-		}
-		if !strings.HasPrefix(downloadURL, "https://github.com/") && !strings.HasPrefix(downloadURL, "https://objects.githubusercontent.com/") {
 			continue
 		}
 		platform, format := classifyLoomexAgentReleaseAsset(assetName)
@@ -214,18 +245,41 @@ func (s *LoomexAgentService) getLatestDesktopRelease(ctx context.Context, forceR
 		}
 	}
 
-	fetchCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	fetchCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
-	client := &http.Client{Timeout: 10 * time.Second}
+	client := &http.Client{Timeout: 8 * time.Second}
 
-	// Prefer static latest.json to avoid api.github.com unauthenticated 60 req/hr rate limits.
-	rel, err := fetchLoomexAgentReleaseFromURL(
-		fetchCtx,
-		client,
-		loomexAgentLatestManifestURL,
-		LoomexAgentReleaseRepo,
-		"Loomex Agent",
+	var (
+		rel *LoomexAgentLatestRelease
+		err error
 	)
+
+	// 1. Primary (domestic-friendly zero-egress R2 CDN): <R2_PUBLIC_BASE_URL>/desktop/latest/latest.json
+	if publicBase := resolveLoomexReleasePublicBaseURL(); publicBase != "" {
+		r2URL := fmt.Sprintf("%s/desktop/latest/latest.json?_t=%d", publicBase, time.Now().Unix())
+		if r2Rel, r2Err := fetchLoomexAgentReleaseFromURL(
+			fetchCtx,
+			client,
+			r2URL,
+			LoomexAgentReleaseRepo,
+			"Loomex Agent",
+		); r2Err == nil && r2Rel != nil && len(r2Rel.Assets) > 0 {
+			rel = r2Rel
+		} else {
+			err = r2Err
+		}
+	}
+
+	// 2. Dual-insurance fallback: GitHub static latest.json (avoids api.github.com anonymous rate limits)
+	if rel == nil || len(rel.Assets) == 0 {
+		rel, err = fetchLoomexAgentReleaseFromURL(
+			fetchCtx,
+			client,
+			loomexAgentLatestManifestURL,
+			LoomexAgentReleaseRepo,
+			"Loomex Agent",
+		)
+	}
 	if err != nil || rel == nil || len(rel.Assets) == 0 {
 		if fallback, fallbackErr := fetchLoomexAgentReleaseFromURL(
 			fetchCtx,
@@ -280,17 +334,41 @@ func (s *LoomexAgentService) GetLatestMobileRelease(ctx context.Context, forceRe
 		}
 	}
 
-	fetchCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	fetchCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	client := &http.Client{Timeout: 8 * time.Second}
 
-	rel, err := fetchLoomexAgentReleaseFromURL(
-		fetchCtx,
-		client,
-		loomexAgentMobileLatestManifestURL,
-		LoomexAgentMobileReleaseRepo,
-		"Loomex Agent Mobile",
+	var (
+		rel *LoomexAgentLatestRelease
+		err error
 	)
+
+	// 1. Primary (domestic-friendly zero-egress R2 CDN): <R2_PUBLIC_BASE_URL>/mobile/latest/latest.json
+	if publicBase := resolveLoomexReleasePublicBaseURL(); publicBase != "" {
+		r2URL := fmt.Sprintf("%s/mobile/latest/latest.json?_t=%d", publicBase, time.Now().Unix())
+		if r2Rel, r2Err := fetchLoomexAgentReleaseFromURL(
+			fetchCtx,
+			client,
+			r2URL,
+			LoomexAgentMobileReleaseRepo,
+			"Loomex Agent Mobile",
+		); r2Err == nil && r2Rel != nil && len(r2Rel.Assets) > 0 {
+			rel = r2Rel
+		} else {
+			err = r2Err
+		}
+	}
+
+	// 2. Dual-insurance fallback: GitHub static latest.json -> GitHub REST API
+	if rel == nil || len(rel.Assets) == 0 {
+		rel, err = fetchLoomexAgentReleaseFromURL(
+			fetchCtx,
+			client,
+			loomexAgentMobileLatestManifestURL,
+			LoomexAgentMobileReleaseRepo,
+			"Loomex Agent Mobile",
+		)
+	}
 	if err != nil || rel == nil || len(rel.Assets) == 0 {
 		if fallback, fallbackErr := fetchLoomexAgentReleaseFromURL(
 			fetchCtx,
