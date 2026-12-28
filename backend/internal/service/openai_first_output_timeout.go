@@ -257,7 +257,7 @@ func (s *OpenAIGatewayService) openAIFirstOutputTimeoutWithContext(ctx context.C
 		return 0
 	}
 	switch strings.ToLower(strings.TrimSpace(reasoningEffort)) {
-	case "high", "xhigh", "max":
+	case "high", "xhigh", "max", ReasoningEffortPersistent:
 		if highEffortSeconds > 0 {
 			seconds = highEffortSeconds
 		}
