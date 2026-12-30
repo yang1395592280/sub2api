@@ -39,6 +39,8 @@ type CheckinSettings struct {
 	MakeupCardTTLDays      *int     `json:"makeup_card_ttl_days,omitempty"`
 	MakeupMonthlyLimit     *int     `json:"makeup_monthly_limit,omitempty"`
 	WheelInviteDailyLimit  *int     `json:"wheel_invite_daily_limit,omitempty"`
+	NoBonusPenaltyDays     *int     `json:"no_bonus_penalty_days,omitempty"`
+	NoBonusConsolationRate *float64 `json:"no_bonus_consolation_rate,omitempty"`
 }
 
 func (s *CheckinService) GetSettings(ctx context.Context) CheckinSettings {
@@ -57,6 +59,8 @@ func (s *CheckinService) GetSettings(ctx context.Context) CheckinSettings {
 	makeupCardTTL := g.MakeupCardTTLDays
 	makeupMonthlyLimit := g.MakeupMonthlyLimit
 	wheelInviteLimit := g.WheelInviteDailyLimit
+	noBonusPenaltyDays := g.NoBonusPenaltyDays
+	noBonusConsolationRate := g.NoBonusConsolationRate
 	return CheckinSettings{
 		Enabled:                c.Enabled,
 		MinReward:              c.MinReward,
@@ -77,6 +81,8 @@ func (s *CheckinService) GetSettings(ctx context.Context) CheckinSettings {
 		MakeupCardTTLDays:      &makeupCardTTL,
 		MakeupMonthlyLimit:     &makeupMonthlyLimit,
 		WheelInviteDailyLimit:  &wheelInviteLimit,
+		NoBonusPenaltyDays:     &noBonusPenaltyDays,
+		NoBonusConsolationRate: &noBonusConsolationRate,
 	}
 }
 
@@ -183,6 +189,18 @@ func (s *CheckinService) UpdateSettings(ctx context.Context, c CheckinSettings) 
 			return infraerrors.BadRequest("CHECKIN_INVALID_SETTINGS", "invalid wheel invite daily limit")
 		}
 		updates[SettingKeyCheckinWheelInviteDailyLimit] = strconv.Itoa(*c.WheelInviteDailyLimit)
+	}
+	if c.NoBonusPenaltyDays != nil {
+		if *c.NoBonusPenaltyDays < 0 || *c.NoBonusPenaltyDays > 30 {
+			return infraerrors.BadRequest("CHECKIN_INVALID_SETTINGS", "invalid no-bonus penalty days")
+		}
+		updates[SettingKeyCheckinNoBonusPenaltyDays] = strconv.Itoa(*c.NoBonusPenaltyDays)
+	}
+	if c.NoBonusConsolationRate != nil {
+		if math.IsNaN(*c.NoBonusConsolationRate) || math.IsInf(*c.NoBonusConsolationRate, 0) || *c.NoBonusConsolationRate < 0 || *c.NoBonusConsolationRate > 100 {
+			return infraerrors.BadRequest("CHECKIN_INVALID_SETTINGS", "invalid no-bonus consolation rate")
+		}
+		updates[SettingKeyCheckinNoBonusConsolationRate] = strconv.FormatFloat(*c.NoBonusConsolationRate, 'f', 2, 64)
 	}
 	return s.settingRepo.SetMultiple(ctx, updates)
 }

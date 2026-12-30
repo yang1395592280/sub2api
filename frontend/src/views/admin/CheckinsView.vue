@@ -34,6 +34,8 @@
             <label class="text-sm">{{ t('wallet.makeupCardTTLDays') }}<input v-model.number="settings.makeup_card_ttl_days" class="input mt-1" type="number" min="1" max="180" step="1" /></label>
             <label class="text-sm">{{ t('wallet.makeupMonthlyLimit') }}<input v-model.number="settings.makeup_monthly_limit" class="input mt-1" type="number" min="0" max="31" step="1" /></label>
             <label class="text-sm">{{ t('wallet.wheelInviteDailyLimit') }}<input v-model.number="settings.wheel_invite_daily_limit" class="input mt-1" type="number" min="0" max="20" step="1" /></label>
+            <label class="text-sm">{{ t('wallet.noBonusPenaltyDays') }}<input v-model.number="settings.no_bonus_penalty_days" class="input mt-1" type="number" min="0" max="30" step="1" /></label>
+            <label class="text-sm">{{ t('wallet.noBonusConsolationRate') }}<input v-model.number="settings.no_bonus_consolation_rate" class="input mt-1" type="number" min="0" max="100" step="1" /></label>
           </div>
           <p class="text-xs text-gray-500">{{ t('wallet.gameAdminHint') }}</p>
         </div>
@@ -101,6 +103,8 @@ async function load() {
       makeup_card_ttl_days: 30,
       makeup_monthly_limit: 1,
       wheel_invite_daily_limit: 5,
+      no_bonus_penalty_days: 3,
+      no_bonus_consolation_rate: 85,
       ...loaded
     }
     distribution.value = settings.value.distribution?.length ? JSON.stringify(settings.value.distribution, null, 2) : ''

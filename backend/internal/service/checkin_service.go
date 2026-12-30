@@ -116,10 +116,14 @@ type CheckinStatus struct {
 	Enabled          bool                `json:"enabled"`
 	MinReward        float64             `json:"min_reward"`
 	MaxReward        float64             `json:"max_reward"`
-	BonusEnabled     bool                `json:"bonus_enabled"`
-	BonusAvailable   bool                `json:"bonus_available"`
-	BonusSuccessRate float64             `json:"bonus_success_rate"`
-	TodayRecord      *CheckinTodayRecord `json:"today_record,omitempty"`
+	BonusEnabled           bool                `json:"bonus_enabled"`
+	BonusAvailable         bool                `json:"bonus_available"`
+	BonusSuccessRate       float64             `json:"bonus_success_rate"`
+	NoBonusStreakDays      int                 `json:"no_bonus_streak_days"`
+	NoBonusPenaltyDays     int                 `json:"no_bonus_penalty_days"`
+	NoBonusConsolationRate float64             `json:"no_bonus_consolation_rate"`
+	NoBonusPenaltyActive   bool                `json:"no_bonus_penalty_active"`
+	TodayRecord            *CheckinTodayRecord `json:"today_record,omitempty"`
 	Game             *CheckinGameState   `json:"game,omitempty"`
 	Wheel            *CheckinWheelState  `json:"wheel,omitempty"`
 	Streak           *CheckinStreakState `json:"streak,omitempty"`
@@ -196,6 +200,10 @@ func (s *CheckinService) CheckinWithOptions(ctx context.Context, userID int64, u
 	gameRepo, hasGameRepo := s.repo.(CheckinGameRepository)
 	wheelRepo, hasWheelRepo := s.repo.(CheckinWheelRepository)
 	gs := s.loadGameSettings(ctx)
+	_, noBonusPenaltyActive, err := s.computeNoBonusPenaltyState(ctx, userID, now, settings, gs)
+	if err != nil {
+		return nil, err
+	}
 
 	// Lucky Upgrade Wheel mode (supports 1 daily base spin + up to N same-day invite bonus spins)
 	if hasGameRepo && hasWheelRepo && gs.GameEnabled {
@@ -203,11 +211,11 @@ func (s *CheckinService) CheckinWithOptions(ctx context.Context, userID int64, u
 		if err != nil {
 			return nil, err
 		}
-		gameState, err := s.buildGameState(ctx, userID, now, streakState)
+		gameState, err := s.buildGameState(ctx, userID, now, streakState, noBonusPenaltyActive)
 		if err != nil {
 			return nil, err
 		}
-		wheelState, err := s.buildWheelState(ctx, userID, now, today, hasChecked, settings, gs, streakState, gameState)
+		wheelState, err := s.buildWheelState(ctx, userID, now, today, hasChecked, settings, gs, streakState, gameState, noBonusPenaltyActive)
 		if err != nil {
 			return nil, err
 		}
@@ -227,7 +235,7 @@ func (s *CheckinService) CheckinWithOptions(ctx context.Context, userID int64, u
 				gs.MakeupCardTTLDays,
 				func(card *CheckinCritCard) (*CheckinRecord, *CheckinWheelSpin, error) {
 					slot, rewardAmount, mult, outcome, slotGrantsMakeup := s.executeWheelSpinReward(
-						settings, gs, wheelState.Task1Done, wheelState.Task2Done, isDoubleDay, grantStreakMakeupCard, card,
+						settings, gs, wheelState.Task1Done, wheelState.Task2Done, isDoubleDay, grantStreakMakeupCard, noBonusPenaltyActive, card,
 					)
 					spinObj := &CheckinWheelSpin{
 						SpinIndex:           1,
@@ -289,7 +297,7 @@ func (s *CheckinService) CheckinWithOptions(ctx context.Context, userID int64, u
 			gs.MakeupCardTTLDays,
 			func(spinIndex int, card *CheckinCritCard) (*CheckinWheelSpin, error) {
 				slot, rewardAmount, mult, _, slotGrantsMakeup := s.executeWheelSpinReward(
-					settings, gs, wheelState.Task1Done, wheelState.Task2Done, false, false, card,
+					settings, gs, wheelState.Task1Done, wheelState.Task2Done, false, false, noBonusPenaltyActive, card,
 				)
 				return &CheckinWheelSpin{
 					SpinIndex:           spinIndex,
@@ -329,7 +337,7 @@ func (s *CheckinService) CheckinWithOptions(ctx context.Context, userID int64, u
 		if err != nil {
 			return nil, err
 		}
-		gameState, err := s.buildGameState(ctx, userID, now, streakState)
+		gameState, err := s.buildGameState(ctx, userID, now, streakState, noBonusPenaltyActive)
 		if err != nil {
 			return nil, err
 		}
@@ -408,6 +416,15 @@ func (s *CheckinService) CheckinWithOptions(ctx context.Context, userID int64, u
 	}
 
 	rewardAmount := s.randomReward(settings.MinReward, settings.MaxReward, settings.Distribution)
+	classicOutcome := CheckinGameOutcomeWin
+	if noBonusPenaltyActive && gs.NoBonusConsolationRate > 0 && s.rollLuckyBonus(gs.NoBonusConsolationRate) {
+		if gs.ConsolationReward > 0 && gs.ConsolationReward <= settings.MaxReward {
+			rewardAmount = roundTo8(gs.ConsolationReward)
+		} else {
+			rewardAmount = roundTo8(settings.MinReward)
+		}
+		classicOutcome = CheckinGameOutcomeConsolation
+	}
 	record, err := s.repo.CreateAndCredit(ctx, &CheckinRecord{
 		UserID:           userID,
 		CheckinDate:      today,
@@ -417,7 +434,7 @@ func (s *CheckinService) CheckinWithOptions(ctx context.Context, userID int64, u
 		UserTimezone:     userTZ,
 		GameMode:         CheckinGameModeClassic,
 		WinProbability:   100,
-		GameOutcome:      CheckinGameOutcomeWin,
+		GameOutcome:      classicOutcome,
 		CritMultiplier:   1.0,
 	})
 	if err != nil {
@@ -471,20 +488,29 @@ func (s *CheckinService) GetStatus(ctx context.Context, userID int64, month, use
 		return nil, err
 	}
 
+	gs := s.loadGameSettings(ctx)
+	noBonusStreak, noBonusPenaltyActive, err := s.computeNoBonusPenaltyState(ctx, userID, now, settings, gs)
+	if err != nil {
+		return nil, err
+	}
+	status.NoBonusStreakDays = noBonusStreak
+	status.NoBonusPenaltyDays = gs.NoBonusPenaltyDays
+	status.NoBonusConsolationRate = gs.NoBonusConsolationRate
+	status.NoBonusPenaltyActive = noBonusPenaltyActive
+
 	streakState, _, err := s.buildStreakState(ctx, userID, now)
 	if err != nil {
 		return nil, err
 	}
 	status.Streak = streakState
 
-	gameState, err := s.buildGameState(ctx, userID, now, streakState)
+	gameState, err := s.buildGameState(ctx, userID, now, streakState, noBonusPenaltyActive)
 	if err != nil {
 		return nil, err
 	}
 	status.Game = gameState
 
-	gs := s.loadGameSettings(ctx)
-	wheelState, err := s.buildWheelState(ctx, userID, now, today, checkedToday, settings, gs, streakState, gameState)
+	wheelState, err := s.buildWheelState(ctx, userID, now, today, checkedToday, settings, gs, streakState, gameState, noBonusPenaltyActive)
 	if err != nil {
 		return nil, err
 	}
@@ -586,8 +612,8 @@ func CheckinBonusDelta(base, current float64, outcome string) (float64, error) {
 	factor := decimal.NewFromInt(2)
 	switch outcome {
 	case CheckinBonusStatusLose:
-		// Win nets +2× (delta +1×); lose nets -0.5× (reclaims 1× reward + deducts extra 0.5×, delta -1.5×).
-		factor = decimal.NewFromFloat(-0.5)
+		// Win nets +2× (extra +1× gain); lose nets -1× (reclaims 1× reward + deducts extra 1×, delta -2×) — 1:1 proportional to reward R.
+		factor = decimal.NewFromInt(-1)
 	case CheckinBonusStatusWin:
 	default:
 		return 0, infraerrors.BadRequest("CHECKIN_INVALID_BONUS", "invalid check-in outcome")

@@ -180,6 +180,46 @@ func (r *checkinRepository) ListUserCheckinDates(ctx context.Context, userID int
 	return dates, rows.Err()
 }
 
+func (r *checkinRepository) ListRecentCashCheckinBonusHistory(
+	ctx context.Context,
+	userID int64,
+	upToDate string,
+	limit int,
+) ([]service.CheckinBonusHistoryItem, error) {
+	if r == nil || r.db == nil {
+		return []service.CheckinBonusHistoryItem{}, nil
+	}
+	if limit <= 0 {
+		limit = 10
+	}
+	rows, err := r.db.QueryContext(
+		ctx,
+		`SELECT checkin_date, COALESCE(bonus_status, 'none')
+		 FROM checkin_records
+		 WHERE user_id = $1
+		   AND checkin_date <= $2
+		   AND COALESCE(is_makeup, FALSE) = FALSE
+		   AND GREATEST(base_reward_amount, reward_amount) > 0
+		 ORDER BY checkin_date DESC
+		 LIMIT $3`,
+		userID, upToDate, limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	items := make([]service.CheckinBonusHistoryItem, 0, limit)
+	for rows.Next() {
+		var item service.CheckinBonusHistoryItem
+		if err := rows.Scan(&item.CheckinDate, &item.BonusStatus); err != nil {
+			return nil, err
+		}
+		items = append(items, item)
+	}
+	return items, rows.Err()
+}
+
 func (r *checkinRepository) CreateAndCreditGame(
 	ctx context.Context,
 	userID int64,

@@ -3,7 +3,7 @@ export default {
   checkinLoadFailed: '签到信息加载失败，请重试',
   bonusDrawingHint: '命运卡牌洗牌中，即将揭晓结果…',
   bonusWinHint: '幸运降临，今日签到奖励已翻倍入账',
-  bonusLoseHint: '手气不佳，今日签到按规则结算为净亏 0.5 倍',
+  bonusLoseHint: '手气不佳，今日签到按规则结算为净亏 1 倍（收回今日奖励并等额扣除 1×）',
   activityHistory: '签到与福利流水',
   refundSource: '退款福利来源', refundAmount: '退款福利金额', refundHint: '可只退充值或福利，也可同时退；福利仅扣所选来源，不超过该来源正余额。', insufficientRefundBalance: '所选福利余额不足，无法退款',
   date: '日期',
@@ -14,7 +14,7 @@ export default {
   paidCost: '充值余额消耗', welfareCost: '福利余额抵扣', unclassified: '历史或待结算金额',
   unclassifiedHint: '此记录尚无分账结算信息', sourceDetail: '抵扣来源', giftAmount: '赠送福利金额', preview: '入账后余额',
   checkinTitle: '每日签到', checkinHint: '每日按北京时间重置，奖励计入签到福利。', checkinAction: '签到领取福利', checked: '今日已签到',
-  bonus: '奖励翻倍', bonusRule: '签到先得 R；翻倍成功最终净赚 +2R，失败最终净亏 -0.5R。福利不足可扣成负数。',
+  bonus: '奖励翻倍', bonusRule: '签到先得 R；翻倍成功最终净赚 +2R（多得 +1R），失败最终净亏 -1R（收回今日奖励并等额扣除 1R）。福利不足可扣成负数。',
   monthReward: '本月签到净收益', bonusPending: '命运翻牌中…', bonusResultTitle: '今日命运签', bonusAlreadyPlayed: '今日已翻倍', bonusNoCashReward: '今日抽到现金奖励后可挑战翻倍',
   bonusWin: '运气真好，奖励翻倍', bonusLose: '手气不佳，本次扣除已计入签到福利', bonusCheckinFirst: '签到后才可以试试手气', checkinSuccess: '签到成功，获得 {reward} 签到福利',
   weekdays: { mon: '一', tue: '二', wed: '三', thu: '四', fri: '五', sat: '六', sun: '日' },
@@ -75,5 +75,7 @@ export default {
   makeupCardTTLDays: '补签卡有效期（天）',
   makeupMonthlyLimit: '每月补签上限（次，0不限）',
   wheelInviteDailyLimit: '每日邀新送抽奖上限（次）',
-  gameAdminHint: '开启游戏化签到后将启用「幸运升级大转盘」：任务一为今日通过 Loomex Agent 连接官方中转站完成有效对话（升级 2 格金奖），任务二为今日充值消费达标（再升 2 格金奖）；好友当日激活 Agent 即送 +1 次当天抽奖，实际生效上限取本值与 Loomex Agent 邀新每日上限的较小值。'
+  noBonusPenaltyDays: '连续不翻倍降权天数（0关闭）',
+  noBonusConsolationRate: '降权后保底安慰奖概率（%）',
+  gameAdminHint: '开启游戏化签到后将启用「幸运升级大转盘」：任务一为今日通过 Loomex Agent 连接官方中转站完成有效对话（升级 2 格金奖），任务二为今日充值消费达标（再升 2 格金奖）；好友当日激活 Agent 即送 +1 次当天抽奖，实际生效上限取本值与 Loomex Agent 邀新每日上限的较小值；若连续满设定天数未参与翻倍，次日起将大概率仅获保底安慰奖，参与 1 次翻倍即可恢复。'
 }

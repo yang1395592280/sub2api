@@ -292,7 +292,7 @@ func TestCheckinWheel_Day5SuppressesMakeupWheelSlot(t *testing.T) {
 	settings := svc.loadSettings(ctx)
 	gs := svc.loadGameSettings(ctx)
 	for i := 0; i < 200; i++ {
-		slot, _, _, _, grantSlotMakeup := svc.executeWheelSpinReward(settings, gs, false, false, false, true, nil)
+		slot, _, _, _, grantSlotMakeup := svc.executeWheelSpinReward(settings, gs, false, false, false, true, false, nil)
 		require.NotEqual(t, CheckinWheelPrizeMakeupCard, slot.PrizeType)
 		require.False(t, grantSlotMakeup)
 	}
@@ -308,4 +308,101 @@ func TestCheckinWheel_Day5SuppressesMakeupWheelSlot(t *testing.T) {
 	stAfter, err := svc.GetStatus(ctx, 1, "", "Asia/Shanghai")
 	require.NoError(t, err)
 	require.Greater(t, stAfter.Wheel.Slots[5].Weight, 0)
+}
+
+type stubCheckinWheelRepoWithHistory struct {
+	stubCheckinWheelRepo
+	bonusHistory []CheckinBonusHistoryItem
+}
+
+func (r *stubCheckinWheelRepoWithHistory) ListRecentCashCheckinBonusHistory(
+	_ context.Context,
+	_ int64,
+	_ string,
+	_ int,
+) ([]CheckinBonusHistoryItem, error) {
+	out := make([]CheckinBonusHistoryItem, len(r.bonusHistory))
+	copy(out, r.bonusHistory)
+	return out, nil
+}
+
+func TestCheckinWheel_NoBonus3DaysTriggers85PercentConsolationAndClearsOnPlay(t *testing.T) {
+	ctx := context.Background()
+	now := timezoneutil.NowInUserLocation("Asia/Shanghai")
+	today := now.Format("2006-01-02")
+	d1 := now.AddDate(0, 0, -1).Format("2006-01-02")
+	d2 := now.AddDate(0, 0, -2).Format("2006-01-02")
+	d3 := now.AddDate(0, 0, -3).Format("2006-01-02")
+
+	// 1. Only 2 consecutive no-bonus days -> NOT penalized yet.
+	repo := &stubCheckinWheelRepoWithHistory{
+		bonusHistory: []CheckinBonusHistoryItem{
+			{CheckinDate: d1, BonusStatus: CheckinBonusStatusNone},
+			{CheckinDate: d2, BonusStatus: CheckinBonusStatusNone},
+			{CheckinDate: d3, BonusStatus: CheckinBonusStatusLose},
+		},
+	}
+	svc := NewCheckinService(repo, &stubGameSettingRepo{kv: map[string]string{
+		SettingKeyCheckinEnabled:                "true",
+		SettingKeyCheckinMinReward:              "0.1",
+		SettingKeyCheckinMaxReward:              "2.0",
+		SettingKeyCheckinLuckyBonusEnabled:      "true",
+		SettingKeyCheckinGameEnabled:            "true",
+		SettingKeyCheckinGameConsolationReward:  "0.1",
+		SettingKeyCheckinNoBonusPenaltyDays:     "3",
+		SettingKeyCheckinNoBonusConsolationRate: "85",
+	}}, nil, nil)
+	svc.randSource = rand.New(rand.NewSource(7))
+
+	st2, err := svc.GetStatus(ctx, 1, "", "Asia/Shanghai")
+	require.NoError(t, err)
+	require.Equal(t, 2, st2.NoBonusStreakDays)
+	require.False(t, st2.NoBonusPenaltyActive)
+	require.Equal(t, "", st2.Wheel.Slots[7].SubLabel)
+
+	// 2. 3 consecutive no-bonus days -> penalty ACTIVE, slot 7 weight ~= 85% and labeled 保底.
+	repo.bonusHistory = []CheckinBonusHistoryItem{
+		{CheckinDate: d1, BonusStatus: CheckinBonusStatusNone},
+		{CheckinDate: d2, BonusStatus: CheckinBonusStatusNone},
+		{CheckinDate: d3, BonusStatus: CheckinBonusStatusNone},
+	}
+	st3, err := svc.GetStatus(ctx, 1, "", "Asia/Shanghai")
+	require.NoError(t, err)
+	require.Equal(t, 3, st3.NoBonusStreakDays)
+	require.Equal(t, 3, st3.NoBonusPenaltyDays)
+	require.Equal(t, 85.0, st3.NoBonusConsolationRate)
+	require.True(t, st3.NoBonusPenaltyActive)
+	require.Equal(t, "保底", st3.Wheel.Slots[7].SubLabel)
+	require.InDelta(t, 0.1, st3.Wheel.Slots[7].Amount, 1e-6)
+	require.InDelta(t, 15.0, st3.Game.CurrentWinRate, 1e-6)
+
+	totalW := 0
+	for _, sl := range st3.Wheel.Slots {
+		totalW += sl.Weight
+	}
+	slot7Ratio := float64(st3.Wheel.Slots[7].Weight) / float64(totalW)
+	require.InDelta(t, 0.85, slot7Ratio, 0.01)
+
+	// Statistical verification over 1000 rolls: slot 7 consolation lands ~85% of the time.
+	settings := svc.loadSettings(ctx)
+	gs := svc.loadGameSettings(ctx)
+	consolationHits := 0
+	for i := 0; i < 1000; i++ {
+		slot, _, _, outcome, _ := svc.executeWheelSpinReward(settings, gs, false, false, false, false, true, nil)
+		if slot.Index == 7 {
+			require.Equal(t, CheckinGameOutcomeConsolation, outcome)
+			consolationHits++
+		}
+	}
+	require.Greater(t, consolationHits, 780)
+	require.Less(t, consolationHits, 920)
+
+	// 3. Playing lucky bonus today (even losing!) clears the streak immediately.
+	repo.bonusHistory = append([]CheckinBonusHistoryItem{
+		{CheckinDate: today, BonusStatus: CheckinBonusStatusLose},
+	}, repo.bonusHistory...)
+	stCleared, err := svc.GetStatus(ctx, 1, "", "Asia/Shanghai")
+	require.NoError(t, err)
+	require.Equal(t, 0, stCleared.NoBonusStreakDays)
+	require.False(t, stCleared.NoBonusPenaltyActive)
 }

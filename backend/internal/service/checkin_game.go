@@ -26,14 +26,18 @@ const (
 	SettingKeyCheckinStreakDoubleMultiplier = "checkin_streak_double_multiplier"
 	SettingKeyCheckinMakeupCardTTLDays      = "checkin_makeup_card_ttl_days"
 	SettingKeyCheckinMakeupMonthlyLimit     = "checkin_makeup_monthly_limit"
+	SettingKeyCheckinNoBonusPenaltyDays     = "checkin_no_bonus_penalty_days"
+	SettingKeyCheckinNoBonusConsolationRate = "checkin_no_bonus_consolation_rate"
 
-	defaultCheckinGameEnabled            = true
-	defaultCheckinGameBaseWinRate        = 25.0
-	defaultCheckinGameTaskStep           = 25.0
-	defaultCheckinGameConsolationReward  = 0.10
-	defaultCheckinGameTask2PaidThreshold = 5.0
-	defaultCheckinGameTask3PaidThreshold = 15.0
-	checkinGameSlotCount                 = 4
+	defaultCheckinGameEnabled              = true
+	defaultCheckinGameBaseWinRate          = 25.0
+	defaultCheckinGameTaskStep             = 25.0
+	defaultCheckinGameConsolationReward    = 0.10
+	defaultCheckinGameTask2PaidThreshold   = 5.0
+	defaultCheckinGameTask3PaidThreshold   = 15.0
+	defaultCheckinNoBonusPenaltyDays       = 3
+	defaultCheckinNoBonusConsolationRate   = 85.0
+	checkinGameSlotCount                   = 4
 
 	defaultCheckinStreakCycleDays        = 7
 	defaultCheckinStreakMakeupRewardDay  = 5
@@ -160,6 +164,20 @@ type CheckinGameSettings struct {
 	MakeupCardTTLDays      int     `json:"makeup_card_ttl_days"`
 	MakeupMonthlyLimit     int     `json:"makeup_monthly_limit"`
 	WheelInviteDailyLimit  int     `json:"wheel_invite_daily_limit"`
+	NoBonusPenaltyDays     int     `json:"no_bonus_penalty_days"`
+	NoBonusConsolationRate float64 `json:"no_bonus_consolation_rate"`
+}
+
+// CheckinBonusHistoryItem represents a cash check-in day's lucky-bonus participation status.
+type CheckinBonusHistoryItem struct {
+	CheckinDate string
+	BonusStatus string
+}
+
+// CheckinBonusHistoryRepository is an optional extension for fast indexed lookup of recent
+// cash check-ins to evaluate consecutive non-doubling days without scanning full date ranges.
+type CheckinBonusHistoryRepository interface {
+	ListRecentCashCheckinBonusHistory(ctx context.Context, userID int64, upToDate string, limit int) ([]CheckinBonusHistoryItem, error)
 }
 
 // CheckinGameRepository is an optional extension implemented by the SQL repository
@@ -216,7 +234,95 @@ func (s *CheckinService) loadGameSettings(ctx context.Context) CheckinGameSettin
 		MakeupCardTTLDays:      s.readIntSetting(ctx, SettingKeyCheckinMakeupCardTTLDays, defaultCheckinMakeupCardTTLDays, 1, 180),
 		MakeupMonthlyLimit:     s.readIntSetting(ctx, SettingKeyCheckinMakeupMonthlyLimit, defaultCheckinMakeupMonthlyLimit, 0, 31),
 		WheelInviteDailyLimit:  s.readIntSetting(ctx, SettingKeyCheckinWheelInviteDailyLimit, defaultCheckinWheelInviteDailyLimit, 0, 20),
+		NoBonusPenaltyDays:     s.readIntSetting(ctx, SettingKeyCheckinNoBonusPenaltyDays, defaultCheckinNoBonusPenaltyDays, 0, 30),
+		NoBonusConsolationRate: s.readRangedFloatSetting(ctx, SettingKeyCheckinNoBonusConsolationRate, defaultCheckinNoBonusConsolationRate, 0, 100),
 	}
+}
+
+// computeNoBonusPenaltyState counts how many consecutive cash (non-makeup) check-in days
+// immediately preceding today did not participate in the lucky-bonus double challenge.
+// Participating in lucky bonus today (win or lose) immediately clears the streak to 0.
+func (s *CheckinService) computeNoBonusPenaltyState(
+	ctx context.Context,
+	userID int64,
+	now time.Time,
+	settings checkinSettings,
+	gs CheckinGameSettings,
+) (int, bool, error) {
+	if !settings.LuckyBonusEnabled || gs.NoBonusPenaltyDays <= 0 {
+		return 0, false, nil
+	}
+	today := now.Format("2006-01-02")
+	limit := gs.NoBonusPenaltyDays + 5
+	if limit < 10 {
+		limit = 10
+	}
+
+	var items []CheckinBonusHistoryItem
+	if histRepo, ok := s.repo.(CheckinBonusHistoryRepository); ok {
+		var err error
+		items, err = histRepo.ListRecentCashCheckinBonusHistory(ctx, userID, today, limit)
+		if err != nil {
+			return 0, false, err
+		}
+	} else {
+		startDate := now.AddDate(0, 0, -120).Format("2006-01-02")
+		records, err := s.repo.ListByUserAndDateRange(ctx, userID, startDate, today)
+		if err != nil {
+			return 0, false, err
+		}
+		// Sort descending by checkin_date without mutating caller slices.
+		sorted := make([]CheckinRecord, 0, len(records))
+		for _, rec := range records {
+			if rec.IsMakeup {
+				continue
+			}
+			if rec.BaseRewardAmount <= 0 && rec.RewardAmount <= 0 {
+				continue
+			}
+			if rec.CheckinDate > today {
+				continue
+			}
+			sorted = append(sorted, rec)
+		}
+		for i := 0; i < len(sorted); i++ {
+			for j := i + 1; j < len(sorted); j++ {
+				if sorted[j].CheckinDate > sorted[i].CheckinDate {
+					sorted[i], sorted[j] = sorted[j], sorted[i]
+				}
+			}
+		}
+		items = make([]CheckinBonusHistoryItem, 0, len(sorted))
+		for _, rec := range sorted {
+			items = append(items, CheckinBonusHistoryItem{
+				CheckinDate: rec.CheckinDate,
+				BonusStatus: rec.BonusStatus,
+			})
+		}
+	}
+
+	streak := 0
+	for _, item := range items {
+		date := strings.TrimSpace(item.CheckinDate)
+		status := normalizeBonusStatus(item.BonusStatus)
+		if date == today {
+			// Playing lucky bonus today (win or lose) clears the penalty immediately.
+			if status != CheckinBonusStatusNone {
+				return 0, false, nil
+			}
+			// Today is not over yet; don't count today's unplayed record toward prior-day penalty.
+			continue
+		}
+		if date > today {
+			continue
+		}
+		if status == CheckinBonusStatusNone {
+			streak++
+		} else {
+			break
+		}
+	}
+	return streak, streak >= gs.NoBonusPenaltyDays, nil
 }
 
 func computeStreakMetrics(dates []string, now time.Time) (currentStreak, longestStreak, streakBeforeToday int, checkedToday bool) {
@@ -346,7 +452,7 @@ func (s *CheckinService) buildStreakState(ctx context.Context, userID int64, now
 	}, streakBeforeToday, nil
 }
 
-func (s *CheckinService) buildGameState(ctx context.Context, userID int64, now time.Time, streak *CheckinStreakState) (*CheckinGameState, error) {
+func (s *CheckinService) buildGameState(ctx context.Context, userID int64, now time.Time, streak *CheckinStreakState, noBonusPenaltyActive bool) (*CheckinGameState, error) {
 	gameRepo, ok := s.repo.(CheckinGameRepository)
 	if !ok {
 		return nil, nil
@@ -430,6 +536,12 @@ func (s *CheckinService) buildGameState(ctx context.Context, userID int64, now t
 		}
 	}
 	currentRate := clampWinRate(gs.BaseWinRate + float64(completed)*gs.TaskStep)
+	if noBonusPenaltyActive && gs.NoBonusConsolationRate > 0 {
+		penalizedRate := clampWinRate(100.0 - gs.NoBonusConsolationRate)
+		if penalizedRate < currentRate {
+			currentRate = penalizedRate
+		}
+	}
 	if streak != nil && streak.TodayIsDoubleDay {
 		currentRate = 100
 	}

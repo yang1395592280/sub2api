@@ -146,6 +146,10 @@
         :bonus-available="Boolean(status.bonus_available)"
         :bonus-success-rate="status.bonus_success_rate"
         :bonus-submitting="bonusSubmitting"
+        :no-bonus-streak-days="status.no_bonus_streak_days ?? 0"
+        :no-bonus-penalty-days="status.no_bonus_penalty_days ?? 3"
+        :no-bonus-consolation-rate="status.no_bonus_consolation_rate ?? 85"
+        :no-bonus-penalty-active="Boolean(status.no_bonus_penalty_active)"
         @update:use-crit-card="useCritCard = $event"
         @request-spin="handleCheckinClick"
         @request-bonus="handleLuckyBonus"
@@ -153,6 +157,9 @@
       />
 
       <div v-else-if="status?.game?.enabled && !status?.risk" data-testid="checkin-game-panel" class="space-y-4 rounded-2xl border border-emerald-200/80 bg-gradient-to-br from-emerald-50/70 via-white to-amber-50/50 p-4 sm:p-5 dark:border-emerald-800/40 dark:from-emerald-950/25 dark:via-dark-800 dark:to-amber-950/20">
+        <div v-if="status.no_bonus_penalty_active" class="rounded-xl border border-rose-400/50 bg-rose-50/90 px-3.5 py-2.5 text-xs text-rose-800 dark:border-rose-500/45 dark:bg-rose-950/35 dark:text-rose-200">
+          ⚠️ <strong>连续未翻倍降权提醒：</strong>你已连续 <strong>{{ status.no_bonus_streak_days ?? 3 }}</strong> 天签到未参与翻倍，本轮有 <strong>{{ status.no_bonus_consolation_rate ?? 85 }}%</strong> 概率仅获保底安慰奖；参与 1 次翻倍即可恢复正常。
+        </div>
         <div v-if="!status.stats.checked_in_today && status.streak?.today_is_double_day" class="rounded-xl border border-amber-300 bg-amber-50/90 px-3.5 py-2.5 text-xs font-semibold text-amber-900 dark:border-amber-600/50 dark:bg-amber-950/40 dark:text-amber-200">
           🎉 {{ t('wallet.gameDoubleDayBanner', { day: status.streak.double_reward_day, mult: status.streak.double_multiplier }) }}
         </div>

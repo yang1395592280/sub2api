@@ -169,6 +169,7 @@ func buildWheelSlots(
 	task1Done, task2Done bool,
 	multiplier float64,
 	suppressMakeupSlot bool,
+	noBonusPenaltyActive bool,
 ) []CheckinWheelSlot {
 	if multiplier < 1.0 {
 		multiplier = 1.0
@@ -185,6 +186,15 @@ func buildWheelSlots(
 	floorAmt := wheelAmountAtFraction(minR, maxR, 0.21)
 	if gs.ConsolationReward > floorAmt && gs.ConsolationReward <= maxR {
 		floorAmt = roundWheelDisplayAmount(gs.ConsolationReward)
+	}
+	floorSubLabel := ""
+	if noBonusPenaltyActive && gs.NoBonusConsolationRate > 0 {
+		if gs.ConsolationReward > 0 && gs.ConsolationReward <= maxR {
+			floorAmt = roundWheelDisplayAmount(gs.ConsolationReward)
+		} else {
+			floorAmt = roundWheelDisplayAmount(minR)
+		}
+		floorSubLabel = "保底"
 	}
 
 	makeMoneySlot := func(idx int, baseFrac, upFrac float64, upgraded bool, upgradeTier int, baseWeight, upWeight int, forceTier, subLabel string) CheckinWheelSlot {
@@ -293,7 +303,7 @@ func buildWheelSlots(
 	slot7 := CheckinWheelSlot{
 		Index:       7,
 		Label:       formatWheelSlotMoney(floorFinal),
-		SubLabel:    "",
+		SubLabel:    floorSubLabel,
 		PrizeType:   CheckinWheelPrizeAmount,
 		Amount:      floorFinal,
 		BaseAmount:  floorAmt,
@@ -303,7 +313,33 @@ func buildWheelSlots(
 		Weight:      floorWeight,
 	}
 
-	return []CheckinWheelSlot{slot0, slot1, slot2, slot3, slot4, slot5, slot6, slot7}
+	slots := []CheckinWheelSlot{slot0, slot1, slot2, slot3, slot4, slot5, slot6, slot7}
+	// When user has skipped lucky bonus for N consecutive check-in days, shift weight heavily
+	// toward the consolation floor slot (default 85%) until they play lucky bonus once.
+	if noBonusPenaltyActive && gs.NoBonusConsolationRate > 0 {
+		rate := gs.NoBonusConsolationRate
+		if rate >= 100 {
+			for i := 0; i < 7; i++ {
+				slots[i].Weight = 0
+			}
+			slots[7].Weight = 100
+		} else {
+			otherWeight := 0
+			for i := 0; i < 7; i++ {
+				if slots[i].Weight > 0 {
+					otherWeight += slots[i].Weight
+				}
+			}
+			if otherWeight > 0 {
+				computed := int(math.Round(float64(otherWeight) * rate / (100.0 - rate)))
+				if computed < 1 {
+					computed = 1
+				}
+				slots[7].Weight = computed
+			}
+		}
+	}
+	return slots
 }
 
 func (s *CheckinService) rollWheelSlot(slots []CheckinWheelSlot) CheckinWheelSlot {
@@ -361,6 +397,7 @@ func (s *CheckinService) buildWheelState(
 	gs CheckinGameSettings,
 	streak *CheckinStreakState,
 	gameState *CheckinGameState,
+	noBonusPenaltyActive bool,
 ) (*CheckinWheelState, error) {
 	if !gs.GameEnabled || gameState == nil {
 		return nil, nil
@@ -439,7 +476,7 @@ func (s *CheckinService) buildWheelState(
 	}
 
 	suppressMakeupSlot := remBase > 0 && streak != nil && streak.TodayGrantsMakeupCard
-	slots := buildWheelSlots(settings, gs, task1Done, task2Done, displayMult, suppressMakeupSlot)
+	slots := buildWheelSlots(settings, gs, task1Done, task2Done, displayMult, suppressMakeupSlot, noBonusPenaltyActive)
 
 	return &CheckinWheelState{
 		Enabled:              true,
@@ -473,6 +510,7 @@ func (s *CheckinService) executeWheelSpinReward(
 	task1Done, task2Done bool,
 	isDoubleDay bool,
 	suppressMakeupSlot bool,
+	noBonusPenaltyActive bool,
 	card *CheckinCritCard,
 ) (slot CheckinWheelSlot, rewardAmount float64, mult float64, outcome string, grantSlotMakeup bool) {
 	mult = 1.0
@@ -482,7 +520,7 @@ func (s *CheckinService) executeWheelSpinReward(
 		mult = card.RewardMultiplier
 	}
 
-	slots := buildWheelSlots(settings, gs, task1Done, task2Done, mult, suppressMakeupSlot)
+	slots := buildWheelSlots(settings, gs, task1Done, task2Done, mult, suppressMakeupSlot, noBonusPenaltyActive)
 	slot = s.rollWheelSlot(slots)
 
 	switch slot.PrizeType {
@@ -513,7 +551,9 @@ func (s *CheckinService) executeWheelSpinReward(
 		outcome = CheckinGameOutcomeWin
 	default:
 		rewardAmount = roundTo8(slot.Amount)
-		if isDoubleDay {
+		if noBonusPenaltyActive && slot.Index == 7 {
+			outcome = CheckinGameOutcomeConsolation
+		} else if isDoubleDay {
 			outcome = CheckinGameOutcomeStreakDouble
 		} else if card != nil && mult > 1.0 {
 			outcome = CheckinGameOutcomeCrit

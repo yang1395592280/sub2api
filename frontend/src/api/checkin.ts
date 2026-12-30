@@ -184,12 +184,16 @@ export interface CheckinSettings {
   makeup_card_ttl_days?: number
   makeup_monthly_limit?: number
   wheel_invite_daily_limit?: number
+  no_bonus_penalty_days?: number
+  no_bonus_consolation_rate?: number
 }
 
 export interface WalletUsagePolicy { paid_units: number; welfare_units: number }
 
 export interface CheckinStatus extends Omit<CheckinSettings, 'distribution'> {
   bonus_available: boolean
+  no_bonus_streak_days?: number
+  no_bonus_penalty_active?: boolean
   timezone: string
   today_record: CheckinRecord | null
   game?: CheckinGameState | null

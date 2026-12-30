@@ -3,7 +3,7 @@ export default {
   checkinLoadFailed: 'Could not load check-in. Please try again.',
   bonusDrawingHint: 'Shuffling your lucky card, revealing soon…',
   bonusWinHint: 'Lucky you! Your doubled check-in reward has been credited.',
-  bonusLoseHint: 'No luck this time. Your final net check-in result today is -0.5×.',
+  bonusLoseHint: 'No luck this time. Your final net check-in result today is -1× (1:1 proportional to reward).',
   activityHistory: 'Check-in and promotional ledger',
   refundSource: 'Promotional credit source', refundAmount: 'Promotional credit to refund', refundHint: 'Refund paid credit, promotional credit, or both. Only the selected source is debited, up to its positive balance.', insufficientRefundBalance: 'Insufficient balance in the selected promotional credit source',
   date: 'Date',
@@ -14,7 +14,7 @@ export default {
   paidCost: 'Paid balance charged', welfareCost: 'Promotional credit applied', unclassified: 'Historical or pending settlement',
   unclassifiedHint: 'No balance breakdown is available for this record yet', sourceDetail: 'Credit sources', giftAmount: 'Promotional gift amount', preview: 'Balances after credit',
   checkinTitle: 'Daily check-in', checkinHint: 'Resets daily in Asia/Shanghai. Rewards go to check-in credit.', checkinAction: 'Check in for credit', checked: 'Checked in today',
-  bonus: 'Double reward', bonusRule: 'Check-in awards R. Win nets +2R; lose nets -0.5R. Promotional credit may become negative.',
+  bonus: 'Double reward', bonusRule: 'Check-in awards R. Win nets +2R (+1R extra); lose nets -1R (reclaims R plus equal 1R deduction). Promotional credit may become negative.',
   monthReward: 'Monthly net rewards', bonusPending: 'Revealing your luck…', bonusResultTitle: "Today's lucky card", bonusAlreadyPlayed: 'Already played today', bonusNoCashReward: 'Win a cash reward today to unlock double challenge',
   bonusWin: 'Lucky you! Your reward doubled', bonusLose: 'No luck this time. The result was added to check-in credit', bonusCheckinFirst: 'Check in first to try your luck', checkinSuccess: 'Checked in! You received {reward} in check-in credit.',
   weekdays: { mon: 'Mon', tue: 'Tue', wed: 'Wed', thu: 'Thu', fri: 'Fri', sat: 'Sat', sun: 'Sun' },
@@ -75,5 +75,7 @@ export default {
   makeupCardTTLDays: 'Makeup card validity (days)',
   makeupMonthlyLimit: 'Monthly makeup limit (0 unlimited)',
   wheelInviteDailyLimit: 'Daily invite bonus spins limit',
-  gameAdminHint: 'When enabled, activates the Lucky Upgrade Prize Wheel: Task 1 (1 official Loomex Agent request today) upgrades 2 prize slots to gold, Task 2 (daily paid spend threshold) upgrades 2 more slots; each same-day Agent invite activation grants +1 extra spin up to the daily limit.'
+  noBonusPenaltyDays: 'Consecutive no-double days before penalty (0 off)',
+  noBonusConsolationRate: 'Consolation probability when penalized (%)',
+  gameAdminHint: 'When enabled, activates the Lucky Upgrade Prize Wheel: Task 1 (1 official Loomex Agent request today) upgrades 2 prize slots to gold, Task 2 (daily paid spend threshold) upgrades 2 more slots; each same-day Agent invite activation grants +1 extra spin up to the daily limit. Skipping lucky double for consecutive configured days triggers high consolation probability until the user plays once.'
 }

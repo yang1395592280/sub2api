@@ -16,6 +16,27 @@
       <span>今日完成基础签到将达成连签第 {{ streak.makeup_reward_day }} 天，额外获赠 1 张补签卡！</span>
     </div>
 
+    <!-- Consecutive No-Double Penalty Notice -->
+    <div
+      v-if="noBonusPenaltyActive"
+      data-testid="no-bonus-penalty-banner"
+      class="flex items-start gap-2 rounded-xl border border-rose-400/50 bg-gradient-to-r from-rose-500/12 via-amber-500/10 to-rose-500/8 px-3.5 py-2.5 text-xs text-rose-800 dark:text-rose-200"
+    >
+      <span class="shrink-0">⚠️</span>
+      <span>
+        <strong>连续未翻倍降权提醒：</strong>你已连续 <strong>{{ noBonusStreakDays ?? 3 }}</strong> 天签到未参与「幸运翻倍」，本轮抽奖有 <strong>{{ noBonusConsolationRate ?? 85 }}%</strong> 概率仅获保底安慰奖；今日签到后参与 <strong>1 次翻倍挑战</strong>（不论输赢）即可立即恢复正常概率。
+      </span>
+    </div>
+    <div
+      v-else-if="bonusEnabled && (noBonusPenaltyDays ?? 0) > 0 && (noBonusStreakDays ?? 0) > 0"
+      class="flex items-center gap-2 rounded-xl border border-amber-400/35 bg-amber-500/8 px-3.5 py-2 text-[11px] text-amber-800 dark:text-amber-200"
+    >
+      <span>💡</span>
+      <span>
+        已连续 <strong>{{ noBonusStreakDays }}/{{ noBonusPenaltyDays }}</strong> 天未参与翻倍；连续满 {{ noBonusPenaltyDays }} 天未翻倍将触发大概率保底安慰奖，参与 1 次翻倍即清零。
+      </span>
+    </div>
+
     <!-- Main 2-Column Stage -->
     <div class="grid grid-cols-1 gap-5 lg:grid-cols-12 lg:items-center">
       <!-- Left: 8-Segment Luminous Prize Wheel -->
@@ -329,9 +350,11 @@
       <div class="mb-1.5 text-[11px] font-bold text-gray-700 dark:text-gray-300">玩法规则一览</div>
       <div class="grid grid-cols-1 gap-2 text-[11px] leading-relaxed text-gray-500 sm:grid-cols-3 dark:text-gray-400">
         <div>
-          ① 每日 00:00 重置 1 次基础抽奖，转盘 8 格 100% 中奖{{ bonusEnabled ? '；抽中现金后可自选 1 次「幸运翻倍」（赢 +2× / 输 −0.5×）' : '' }}
+          ① 每日 00:00 重置 1 次基础抽奖，转盘 8 格 100% 中奖{{ bonusEnabled ? `；抽中现金后可自选 1 次「幸运翻倍」（赢 +2× / 输 −1×，扣除与获得 1:1 成正比）` : '' }}
         </div>
-        <div>② 先完成对话/消费任务升级金盘，金盘对当日全部抽奖次数共享</div>
+        <div>
+          ② 先完成对话/消费任务升级金盘，金盘对当日全部抽奖次数共享{{ bonusEnabled && (noBonusPenaltyDays ?? 3) > 0 ? `；连续 ${noBonusPenaltyDays ?? 3} 天不翻倍将大概率（${noBonusConsolationRate ?? 85}%）仅获保底奖，参与 1 次翻倍即恢复` : '' }}
+        </div>
         <div>③ 邀新送的次数仅限当日 23:59 前有效（最多 +{{ wheel.invite_daily_limit }} 次/天），连签第 7 天必享 2× 金盘</div>
       </div>
     </div>
@@ -403,7 +426,7 @@
               赢了净赚 <strong class="font-mono text-emerald-600 dark:text-emerald-400">+${{ formatMoney(winBonusBaseAmount * 2) }}</strong>
             </span>
             <span>
-              输了净亏 <strong class="font-mono text-rose-600 dark:text-rose-400">-${{ formatMoney(winBonusBaseAmount * 0.5) }}</strong>
+              输了净亏 <strong class="font-mono text-rose-600 dark:text-rose-400">-${{ formatMoney(winBonusBaseAmount) }}</strong>
             </span>
           </div>
         </div>
@@ -416,7 +439,7 @@
             class="rounded-xl bg-gradient-to-r from-amber-500 via-orange-500 to-rose-500 px-4 py-2.5 text-xs font-extrabold text-white shadow-md transition hover:brightness-105 disabled:opacity-50"
             @click="handleChallengeBonusFromWin"
           >
-            🔥 挑战翻倍（赢 2× / 输 −0.5×）
+            🔥 挑战翻倍（赢 2× / 输 −1×）
           </button>
           <button
             v-if="(winResult.remaining_spins ?? wheel.remaining_spins) > 0"
@@ -454,6 +477,10 @@ const props = defineProps<{
   bonusAvailable?: boolean
   bonusSuccessRate?: number
   bonusSubmitting?: boolean
+  noBonusStreakDays?: number
+  noBonusPenaltyDays?: number
+  noBonusConsolationRate?: number
+  noBonusPenaltyActive?: boolean
 }>()
 
 const emit = defineEmits<{
