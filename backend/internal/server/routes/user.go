@@ -43,6 +43,21 @@ func RegisterUserRoutes(
 		wsGroup.GET("/ws", h.LoomexAgent.SyncWebSocket)
 	}
 
+	// Breakroom online Dou Dizhu (free multiplayer lobby & server-authoritative match hub).
+	ddzGroup := v1.Group("/breakroom/ddz")
+	ddzGroup.Use(func(c *gin.Context) {
+		if c.GetHeader("Authorization") == "" {
+			if tok := c.Query("token"); tok != "" {
+				c.Request.Header.Set("Authorization", "Bearer "+tok)
+			}
+		}
+		c.Next()
+	})
+	ddzGroup.Use(gin.HandlerFunc(jwtAuth))
+	ddzGroup.Use(middleware.BackendModeUserGuard(settingService))
+	ddzGroup.GET("/ws", handler.HandleBreakroomDDZWebSocket)
+	ddzGroup.GET("/profile", handler.HandleBreakroomDDZProfile)
+
 	authenticated := v1.Group("")
 	authenticated.Use(gin.HandlerFunc(jwtAuth))
 	authenticated.Use(middleware.BackendModeUserGuard(settingService))
