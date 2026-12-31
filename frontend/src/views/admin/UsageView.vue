@@ -604,11 +604,14 @@ const getRequestTypeLabel = (log: AdminUsageLog): string => {
 }
 
 const exportToExcel = async () => {
-  if (exporting.value) return; exporting.value = true; exportProgress.show = true
+  if (exporting.value) return
+  exporting.value = true
+  Object.assign(exportProgress, { show: true, progress: 0, current: 0, total: 0, estimatedTime: '' })
   const c = new AbortController(); exportAbortController = c
   try {
     let p = 1; let total = pagination.total; let exportedCount = 0
     const XLSX = await import('xlsx')
+    if (c.signal.aborted) return
     const headers = [
       t('usage.time'), t('admin.usage.user'), t('admin.usage.username'), t('usage.apiKeyFilter'),
       t('admin.usage.account'), t('admin.accounts.columns.notes'),
@@ -672,8 +675,17 @@ const exportToExcel = async () => {
       )
       appStore.showSuccess(t('usage.exportSuccess'))
     }
-  } catch (error) { console.error('Failed to export:', error); appStore.showError('Export Failed') }
-  finally { if(exportAbortController === c) { exportAbortController = null; exporting.value = false; exportProgress.show = false } }
+  } catch (error) {
+    if (c.signal.aborted) return
+    console.error('Failed to export:', error)
+    appStore.showError('Export Failed')
+  } finally {
+    if (exportAbortController === c) {
+      exportAbortController = null
+      exporting.value = false
+      exportProgress.show = false
+    }
+  }
 }
 
 // Column visibility
