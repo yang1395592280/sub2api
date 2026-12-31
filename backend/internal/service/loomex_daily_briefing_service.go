@@ -24,14 +24,15 @@ const (
 	briefingDefaultAPIBaseURL    = "http://127.0.0.1:8318/v1"
 	briefingDefaultFilterModel   = "gemini-2.5-flash"
 	briefingDefaultEnrichModel   = "deepseek-chat"
-	briefingDefaultMaxItems      = 10
+	briefingDefaultMaxItems      = 30
+	briefingMaxItemsUpperLimit   = 50
 	briefingDefaultMinScore      = 6.5
 	briefingDefaultRetentionDays = 30
 	briefingDefaultLookbackHours = 36
 	briefingLLMTimeout           = 240 * time.Second
-	briefingFilterConcurrency    = 3
+	briefingFilterConcurrency    = 4
 	briefingEnrichBatchSize      = 5
-	briefingEnrichConcurrency    = 3
+	briefingEnrichConcurrency    = 5
 )
 
 var (
@@ -121,7 +122,7 @@ type LoomexDailyBriefingConfigUpdateReq struct {
 type LoomexBriefingItem struct {
 	ID            string   `json:"id"`
 	Title         string   `json:"title"`
-	Category      string   `json:"category"` // B站热片 | 文娱吃瓜 | 大厂吃瓜 | 知乎热议 | 神评段子 | 职场热议 | 互联网热点 | 数码与游戏 | AI 大新闻 | 好玩开源 | 效率工具 | 工程实践
+	Category      string   `json:"category"` // 金融市场 | 宏观经济 | 商业产经 | 国际政治 | 时事要闻 | 政策与社会 | 科技前沿 | AI 大新闻 | 好玩开源 | 效率工具 | 工程实践 | B站热片 | 文娱吃瓜 | 大厂吃瓜 | 知乎热议 | 神评段子 | 职场热议 | 互联网热点 | 数码与游戏
 	Score         float64  `json:"score"`
 	SourceName    string   `json:"source_name"`
 	SourceURL     string   `json:"source_url"`
@@ -201,13 +202,18 @@ func DefaultLoomexDailyBriefingConfig() LoomexDailyBriefingConfig {
 		MinScore:      briefingDefaultMinScore,
 		RetentionDays: briefingDefaultRetentionDays,
 		LookbackHours: briefingDefaultLookbackHours,
-		CustomPrompt:  "50% B站爆款热片（搞笑整活、AI短片、沙雕生活、娱乐吃瓜视频）+ 公开沙雕/文娱吃瓜与神评段子（知乎热榜、微博热搜、抖音热榜、虎扑步行街、贴吧、酷安、V2EX 真实热评）+ 50% 真正好玩的 AI 大新闻与实用开源工具；彻底杜绝官媒通稿、会议口号、枯燥学术论文与 AI 播音腔套话。",
+		CustomPrompt:  "全景覆盖金融财经（美股/A股/宏观利率/大宗商品/商业产经）、硬核科技与 AI（大模型/芯片半导体/开源工具/前沿科技）、国际政治与国内外重大时事要闻，同时兼顾精选高热度的 B站爆款热片与知乎/V2EX/微博热议话题；重事实与关键影响、讲人话，彻底过滤水文软文与空洞套话。",
 		Sources: LoomexBriefingSourcesConfig{
-			ChinaHotEnabled:    true,
-			ChinaHotSources:    []string{"bilibili", "zhihu_hot", "weibo", "douyin", "hupu", "tieba", "v2ex", "coolapk", "juejin"},
+			ChinaHotEnabled: true,
+			ChinaHotSources: []string{
+				"wallstreetcn", "cls", "jin10", "gelonghui",
+				"zaobao", "thepaper", "ifeng", "cankaoxiaoxi",
+				"ithome_hot", "solidot", "juejin",
+				"bilibili", "zhihu_hot", "weibo", "v2ex",
+			},
 			HackerNewsEnabled:  true,
-			HackerNewsLimit:    15,
-			HackerNewsMinScore: 120,
+			HackerNewsLimit:    20,
+			HackerNewsMinScore: 100,
 			GitHubEnabled:      true,
 			GitHubRepos: []string{
 				"openai/codex",
@@ -216,11 +222,15 @@ func DefaultLoomexDailyBriefingConfig() LoomexDailyBriefingConfig {
 			},
 			RSSEnabled: true,
 			RSSFeeds: []LoomexBriefingRSSFeed{
-				{Name: "IT之家", URL: "https://www.ithome.com/rss/", Profile: "moyu", Enabled: true},
+				{Name: "CNBC Finance", URL: "https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=10000664", Profile: "finance", Enabled: true},
+				{Name: "Financial Times", URL: "https://www.ft.com/rss/home/international", Profile: "finance", Enabled: true},
+				{Name: "BBC 中文", URL: "https://feeds.bbci.co.uk/zhongwen/simp/rss.xml", Profile: "politics", Enabled: true},
+				{Name: "The Guardian World", URL: "https://www.theguardian.com/world/rss", Profile: "politics", Enabled: true},
+				{Name: "TechCrunch", URL: "https://techcrunch.com/feed/", Profile: "tech-news", Enabled: true},
+				{Name: "The Verge", URL: "https://www.theverge.com/rss/index.xml", Profile: "tech-news", Enabled: true},
+				{Name: "IT之家", URL: "https://www.ithome.com/rss/", Profile: "tech-news", Enabled: true},
 				{Name: "虎嗅", URL: "https://www.huxiu.com/rss/0.xml", Profile: "moyu", Enabled: true},
-				{Name: "少数派", URL: "https://sspai.com/feed", Profile: "moyu", Enabled: true},
-				{Name: "爱范儿", URL: "https://www.ifanr.com/feed", Profile: "moyu", Enabled: true},
-				{Name: "机核", URL: "https://www.gcores.com/rss", Profile: "gaming", Enabled: true},
+				{Name: "少数派", URL: "https://sspai.com/feed", Profile: "tech-blog", Enabled: true},
 				{Name: "阮一峰的网络日志", URL: "https://www.ruanyifeng.com/blog/atom.xml", Profile: "tech-blog", Enabled: true},
 				{Name: "OpenAI News", URL: "https://openai.com/news/rss.xml", Profile: "tech-news", Enabled: true},
 				{Name: "Simon Willison", URL: "https://simonwillison.net/atom/everything/", Profile: "tech-blog", Enabled: true},
@@ -270,8 +280,8 @@ func normalizeBriefingConfig(cfg LoomexDailyBriefingConfig) LoomexDailyBriefingC
 	if cfg.MaxItems < 3 {
 		cfg.MaxItems = 3
 	}
-	if cfg.MaxItems > 20 {
-		cfg.MaxItems = 20
+	if cfg.MaxItems > briefingMaxItemsUpperLimit {
+		cfg.MaxItems = briefingMaxItemsUpperLimit
 	}
 	if cfg.MinScore < 1.0 {
 		cfg.MinScore = 1.0
@@ -584,7 +594,7 @@ func (s *LoomexAgentService) executeDailyBriefingPipeline(
 		rt.mu.Unlock()
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 
 	loc, err := time.LoadLocation(cfg.Timezone)
@@ -646,15 +656,23 @@ func (s *LoomexAgentService) executeDailyBriefingPipeline(
 	// Stage 4: Render polished Markdown & persist
 	setStage("正在排版并发布今日简讯…")
 	tags := collectTopBriefingTags(items)
-	hasMoyu := false
+	hasMoyu, hasFinance, hasPolitics := false, false, false
 	for _, sc := range scored {
-		if sc.Candidate.Bucket == "moyu" {
+		switch sc.Candidate.Bucket {
+		case "moyu":
 			hasMoyu = true
-			break
+		case "finance":
+			hasFinance = true
+		case "politics":
+			hasPolitics = true
 		}
 	}
-	title := fmt.Sprintf("%s AI 与工程每日简讯", briefingDate)
-	if hasMoyu {
+	title := fmt.Sprintf("%s AI 与科技每日简讯", briefingDate)
+	if (hasFinance || hasPolitics) && hasMoyu {
+		title = fmt.Sprintf("%s 金融·科技·时政与热点每日简讯", briefingDate)
+	} else if hasFinance || hasPolitics {
+		title = fmt.Sprintf("%s 金融·科技与全球时事每日简讯", briefingDate)
+	} else if hasMoyu {
 		title = fmt.Sprintf("%s 摸鱼吃瓜与 AI 每日简讯", briefingDate)
 	}
 	markdown := renderBriefingMarkdown(title, briefingDate, overview, items)
@@ -727,20 +745,24 @@ func scoreAndDedupBriefingCandidates(
 		batches = append(batches, candidates[start:end])
 	}
 
-	systemPrompt := `你是常年混迹 B站、知乎热榜、微博、抖音、虎扑步行街、贴吧、酷安和 V2EX 的资深吃瓜老哥兼科技玩家，专门给上班摸鱼的程序员挑选「最劲爆、最沙雕下饭、最想点开原视频/评论区」的每日简讯。
+	systemPrompt := `你是一位视野极广、信息密度极高的全领域资深情报主编，覆盖【金融财经】【科技与 AI】【国际政治与国内外时事】【互联网热点与 B站热片】，专门挑选每天最值得看、最有信息增量的新闻与热点。
 请对以下候选逐条打分（0~10分，支持小数）并归类，同时严格去重：
 1. 【优先打高分（8~10分）】：
-   - B站爆款视频（带 🎬 视频标记）：搞笑整活、沙雕神作、爆梗鬼畜/日常、高能文娱吃瓜、脑洞 AI 短片、硬核数码/游戏整活（播放量高或评论区有梗的优先给高分）；
-   - 公开文娱/沙雕吃瓜 & 神评段子：微博/抖音爆火文娱和社会沙雕瓜、知乎热榜前十争议问答、虎扑步行街离谱爆帖、贴吧老哥玩梗打分、酷安数码吐槽、V2EX 扎心职场八卦与真实神评；
-   - 真香 AI & 好玩开源：让人忍不住马上去试的 AI 重磅发布、爆火好玩开源玩具、省事效率神器；
-2. 【坚决打低分/淘汰（<5分）】：一切官媒通稿、政务会议口号、宏大叙事正能量宣传、饭圈纯打榜控评无梗水帖、枯燥纯学术论文推导、无聊公关软文、没梗的流水账新闻；
-3. 多条候选讲同一事件时，只保留信息量最全/最劲爆的一条，其余标记 duplicate=true；
+   - 金融财经：央行利率与货币政策、美股/A股/港股重大异动、黄金/原油/外汇/加密市场剧烈波动、巨头财报/并购/监管重拳、重要宏观经济数据与产业链变局；
+   - 科技与 AI：重磅大模型/芯片/硬件发布、半导体与算力博弈、爆火好玩开源项目、颠覆性效率工具与真实工程实践；
+   - 政治与时事：国际地缘政治与外交博弈、各国重大选举/法案/关税贸易摩擦、国内外重大公共事件与实质性政策变化；
+   - 互联网热点与 B站热片（带 🎬 视频标记）：播放量高或评论区有梗的爆款视频、知乎/V2EX/微博/虎扑高争议社会与职场热点；
+2. 【坚决打低分/淘汰（<5分）】：纯套话空洞口号、毫无增量的日常例行公关软文、饭圈纯打榜控评水帖、标题党假消息、过时旧闻；
+3. 多条候选讲同一事件时，只保留信息量最全/视角最深的一条，其余标记 duplicate=true；
 4. 【商业合规红线 · 必须严格遵守】严禁收录任何第三方 API 中转站、API 聚合代理平台、低价/免费 API 渠道、白嫖公益站、账号拼车合租、镜像站、返佣推广或竞品代充/优惠活动；命中红线一律打 0 分并标 duplicate=true；
-5. 分类（category）仅限以下 11 项之一：
-   - 视频与吃瓜向：「B站热片」「文娱吃瓜」「大厂吃瓜」「知乎热议」「神评段子」「职场热议」「互联网热点」「数码与游戏」（B站视频素材优先归入「B站热片」）
-   - AI 与工具向：「AI 大新闻」「好玩开源」「效率工具」「工程实践」
+5. 分类（category）仅限以下 20 项之一：
+   - 金融向：「金融市场」「宏观经济」「商业产经」
+   - 政治向：「国际政治」「政治外交」
+   - 时事向：「时事要闻」「社会时事」「政策与社会」
+   - 科技与 AI 向：「AI 大新闻」「科技前沿」「好玩开源」「效率工具」「工程实践」
+   - 热点与视频向：「B站热片」「文娱吃瓜」「大厂吃瓜」「知乎热议」「神评段子」「职场热议」「互联网热点」「数码与游戏」（B站视频素材优先归入「B站热片」）
 6. 仅输出严格 JSON，不要包含 Markdown 代码块之外的多余解释，格式为：
-{"items":[{"id":"c1","score":8.8,"category":"B站热片","duplicate":false,"reason":"一句话挑选理由"}]}`
+{"items":[{"id":"c1","score":8.8,"category":"金融市场","duplicate":false,"reason":"一句话挑选理由"}]}`
 	if cfg.CustomPrompt != "" {
 		systemPrompt += "\n主编额外关注偏好：" + cfg.CustomPrompt
 	}
@@ -847,16 +869,24 @@ func scoreAndDedupBriefingCandidates(
 		return allScored[i].Score > allScored[j].Score
 	})
 
-	// Enforce 50/50 balanced selection when both moyu and ai-tech candidates pass the threshold,
-	// and ensure high-scoring Bilibili video items get guaranteed representation inside the moyu slice.
-	var moyuScored, techScored []scoredCandidate
+	// Enforce multi-domain balanced selection across all active buckets (finance / ai-tech / politics / moyu)
+	// so every enabled domain gets fair representation, while preserving guaranteed Bilibili video slots inside moyu.
+	bucketOrder := []string{"finance", "ai-tech", "politics", "moyu"}
+	bucketPools := make(map[string][]scoredCandidate, len(bucketOrder))
 	for _, sc := range allScored {
-		if sc.Candidate.Bucket == "moyu" {
-			moyuScored = append(moyuScored, sc)
-		} else {
-			techScored = append(techScored, sc)
+		b := sc.Candidate.Bucket
+		if b == "" {
+			b = "ai-tech"
+		}
+		bucketPools[b] = append(bucketPools[b], sc)
+	}
+	activeBuckets := make([]string, 0, len(bucketOrder))
+	for _, name := range bucketOrder {
+		if len(bucketPools[name]) > 0 {
+			activeBuckets = append(activeBuckets, name)
 		}
 	}
+
 	pickMoyuWithVideos := func(pool []scoredCandidate, quota int) []scoredCandidate {
 		if quota <= 0 || len(pool) == 0 {
 			return nil
@@ -875,8 +905,8 @@ func scoreAndDedupBriefingCandidates(
 		if len(videos) == 0 || len(texts) == 0 {
 			return append([]scoredCandidate(nil), pool[:quota]...)
 		}
-		// Reserve up to ~40% of the moyu slice (at least 2 when quota >= 4, capped at 3) for Bilibili video cards.
-		videoTarget := min(3, max(1, (quota*2)/5))
+		// Reserve up to ~35% of the moyu slice (at least 2 when quota >= 4, capped at 5) for Bilibili video cards.
+		videoTarget := min(5, max(1, (quota*35)/100))
 		if quota >= 4 && videoTarget < 2 {
 			videoTarget = 2
 		}
@@ -908,40 +938,65 @@ func scoreAndDedupBriefingCandidates(
 		return out
 	}
 
-	if len(moyuScored) > 0 && len(techScored) > 0 && len(allScored) > cfg.MaxItems {
-		moyuQuota := cfg.MaxItems / 2
-		techQuota := cfg.MaxItems - moyuQuota
-		takeMoyuCount := min(len(moyuScored), moyuQuota)
-		takeTechCount := min(len(techScored), techQuota)
-		// Backfill remaining slots if one bucket had fewer items than its half-quota.
-		rem := cfg.MaxItems - (takeMoyuCount + takeTechCount)
-		if rem > 0 && takeMoyuCount < len(moyuScored) {
-			extra := min(rem, len(moyuScored)-takeMoyuCount)
-			takeMoyuCount += extra
-			rem -= extra
-		}
-		if rem > 0 && takeTechCount < len(techScored) {
-			extra := min(rem, len(techScored)-takeTechCount)
-			takeTechCount += extra
-		}
-		chosenMoyu := pickMoyuWithVideos(moyuScored, takeMoyuCount)
-		chosenTech := techScored[:takeTechCount]
-		// Interleave moyu and ai-tech items so the reading flow alternates naturally.
-		mixed := make([]scoredCandidate, 0, len(chosenMoyu)+len(chosenTech))
-		maxPick := max(len(chosenMoyu), len(chosenTech))
-		for i := 0; i < maxPick; i++ {
-			if i < len(chosenMoyu) {
-				mixed = append(mixed, chosenMoyu[i])
+	if len(activeBuckets) > 1 && len(allScored) > cfg.MaxItems {
+		baseQuota := cfg.MaxItems / len(activeBuckets)
+		extraSlots := cfg.MaxItems % len(activeBuckets)
+		takeCounts := make(map[string]int, len(activeBuckets))
+		allocated := 0
+		for i, name := range activeBuckets {
+			q := baseQuota
+			if i < extraSlots {
+				q++
 			}
-			if i < len(chosenTech) {
-				mixed = append(mixed, chosenTech[i])
+			take := min(len(bucketPools[name]), q)
+			takeCounts[name] = take
+			allocated += take
+		}
+		// Backfill remaining slots from highest-scoring overflow candidates across any bucket
+		for allocated < cfg.MaxItems {
+			bestBucket := ""
+			bestScore := -1.0
+			for _, name := range activeBuckets {
+				idx := takeCounts[name]
+				if idx < len(bucketPools[name]) && bucketPools[name][idx].Score > bestScore {
+					bestScore = bucketPools[name][idx].Score
+					bestBucket = name
+				}
+			}
+			if bestBucket == "" {
+				break
+			}
+			takeCounts[bestBucket]++
+			allocated++
+		}
+
+		chosenByBucket := make(map[string][]scoredCandidate, len(activeBuckets))
+		maxPick := 0
+		for _, name := range activeBuckets {
+			cnt := takeCounts[name]
+			if name == "moyu" {
+				chosenByBucket[name] = pickMoyuWithVideos(bucketPools[name], cnt)
+			} else {
+				chosenByBucket[name] = bucketPools[name][:cnt]
+			}
+			if len(chosenByBucket[name]) > maxPick {
+				maxPick = len(chosenByBucket[name])
+			}
+		}
+
+		mixed := make([]scoredCandidate, 0, allocated)
+		for i := 0; i < maxPick; i++ {
+			for _, name := range activeBuckets {
+				if i < len(chosenByBucket[name]) {
+					mixed = append(mixed, chosenByBucket[name][i])
+				}
 			}
 		}
 		return mixed, int(promptTotal), int(completeTotal), nil
 	}
 
-	if len(moyuScored) > 0 && len(techScored) == 0 && len(allScored) > cfg.MaxItems {
-		return pickMoyuWithVideos(moyuScored, cfg.MaxItems), int(promptTotal), int(completeTotal), nil
+	if len(activeBuckets) == 1 && activeBuckets[0] == "moyu" && len(allScored) > cfg.MaxItems {
+		return pickMoyuWithVideos(bucketPools["moyu"], cfg.MaxItems), int(promptTotal), int(completeTotal), nil
 	}
 
 	if len(allScored) > cfg.MaxItems {
@@ -958,33 +1013,35 @@ func enrichBriefingItems(
 	selected []scoredCandidate,
 	onProgress func(doneCount, totalCount int),
 ) (string, []LoomexBriefingItem, int, int, error) {
-	systemPrompt := `你是常年混迹知乎、虎扑步行街、贴吧、V2EX 的「互联网吃瓜嘴替 + 段子手课代表」，给上班摸鱼的朋友口语化讲今天最劲爆的瓜和最好玩的 AI 新玩具。
+	systemPrompt := `你是信息密度极高、眼光毒辣的「全领域每日情报主编」，用干净利落、直击要害的人话，为读者精编今日【金融财经】【科技与 AI】【政治与时事】【热点与 B站热片】简讯。
 【去 AI 官腔死命令 · 违者重写】：
-- 严禁出现任何播音腔、公文体、公众号模板套话！禁用词汇黑名单：「值得关注」「引发广泛讨论」「业内人士认为」「折射出」「体现了」「综上所述」「未来可期」「令人深思」「对此你怎么看」；
-- 像真人在微信群里给兄弟甩瓜一样说话：短句、有梗、直奔最离谱/最扎心/最反转的细节，能一句讲爽绝不啰嗦两句；
-- 如果素材里带了【真实网友神评】或【B站真实热评】，必须在 community_buzz 里原汁原味保留/提炼最炸裂的网友神回复，绝不要把好笑的原话洗成正经书面语！
-- ai_comment 必须写成**内涵段子 / 扎心神评 / 反转辣评**（1~2 句让人会心一笑或想截图发群里的金句），不要端着架子讲大道理！
-- 分类拆解：
-  - B站热片类（带 🎬 视频标记）：category 优先填「B站热片」，summary 用 2 句剧透最爆笑/最炸裂的名场面钩子（勾起人点封面看原片的欲望）；why_it_matters 讲清为什么播放量和弹幕全炸了；takeaway 写一句摸鱼下饭观看提示（比如“配饭看小心笑喷”或“直接空降高能段”）；community_buzz 原味提炼 B站高赞热评与弹幕热梗；
-  - 吃瓜/文娱/知乎/段子类：summary 一针见血交代瓜从哪爆出来的；why_it_matters 点破大家真正破防/看戏的点；takeaway 一句打工人清醒大实话（实在没啥建议就写句好玩的内涵补刀）；community_buzz 还原评论区高赞神评与撕逼焦点；
-  - AI/开源工具类：summary 说人话讲清这玩意能干嘛、爽点在哪；why_it_matters 说清是真革命还是又在画饼；takeaway 一句怎么白试/值不值得装；community_buzz 提炼极客圈真实夸点和吐槽；
+- 严禁出现播音腔、公文体、公众号模板套话！禁用词汇黑名单：「值得关注」「引发广泛讨论」「业内人士认为」「折射出」「体现了」「综上所述」「未来可期」「令人深思」「对此你怎么看」；
+- 短句为主，直奔核心数字、反转细节与真实影响，绝不凑字数；
+- 如果素材里带了【真实网友神评】或【B站真实热评】，必须在 community_buzz 里原汁原味保留/提炼最炸裂的网友神回复；
+- ai_comment 写成 1~2 句犀利洞察或一针见血的锐评（吃瓜向带梗好笑，金融/时政/科技向直指底层逻辑与博弈本质）；
+- 分类拆解要求：
+  - 金融财经类（金融市场/宏观经济/商业产经）：summary 交代核心数据、涨跌/政策催化与主体；why_it_matters 讲清背后的宏观逻辑或产业链传导影响；takeaway 写一句投资者/从业者的关键观察点（如关注后续数据或风险信号，不构成投资建议）；community_buzz 提炼市场与交易员主流多空分歧；
+  - 政治与时事类（国际政治/时事要闻/政策与社会）：summary 客观、清晰交代事件来龙去脉与关键节点；why_it_matters 点明各方博弈焦点与深层影响；takeaway 说明对全球局势、行业或普通人日常的实际传导；community_buzz 提炼国内外舆论与关键争议点；
+  - 科技与 AI 类（AI 大新闻/科技前沿/好玩开源/效率工具/工程实践）：summary 说人话讲清技术突破、新功能或爽点；why_it_matters 说清是真革新还是画饼；takeaway 一句怎么试/值不值得跟进；community_buzz 提炼极客圈真实夸点与吐槽；
+  - B站热片类（带 🎬 视频标记）：category 优先填「B站热片」，summary 用 2 句剧透最爆笑/最炸裂的名场面钩子；why_it_matters 讲清为什么播放量和弹幕全炸了；takeaway 写一句观看提示；community_buzz 原味提炼 B站高赞热评；
+  - 吃瓜/热点类（文娱吃瓜/大厂吃瓜/知乎热议/神评段子/职场热议/互联网热点/数码与游戏）：summary 交代瓜从哪爆出来的；why_it_matters 点破大家真正破防/看戏的点；takeaway 一句打工人清醒实话；community_buzz 还原评论区高赞神评；
 - 【商业合规红线】严禁在任何字段中推荐、提及或引导第三方 API 中转站、聚合代理商、低价渠道、白嫖公益站、账号拼车/镜像站或带返佣参数的链接；如发现某条素材实质为第三方 API 渠道/代理推广，直接丢弃不要输出该条；
-- 顶部 overview 用 80~120 字微信群口吻开场，直接甩出今天最炸裂的 2 个瓜 + 1 个最好玩的 AI 新东西；
+- 顶部 overview 用 90~140 字精炼开场，直接点出今天最重磅的 2~3 条核心动态；
 - 仅输出严格 JSON，格式如下：
 {
-  "overview": "群友们早上好，今天瓜田直接炸了……",
+  "overview": "今天金融、科技与全球时事都有大动作……",
   "items": [
     {
       "id": "c1",
-      "title": "像人话、带点梗、一眼想点进来的标题",
-      "category": "知乎热议",
+      "title": "信息量足、一眼看懂核心的中文标题",
+      "category": "金融市场",
       "score": 9.1,
-      "summary": "2~3 句口语化还原最离谱/最核心的事实",
-      "why_it_matters": "大家为什么破防/炸锅，背后的潜台词是什么",
-      "takeaway": "打工人大实话 / 一句上手避坑建议",
-      "community_buzz": "评论区真实高赞神评与吃瓜风向",
-      "ai_comment": "1~2 句好笑、扎心或带反转的内涵神评",
-      "tags": ["知乎热榜", "大厂吃瓜"]
+      "summary": "2~3 句直白交代核心事实与关键数字",
+      "why_it_matters": "为什么重要、背后的博弈或传导逻辑是什么",
+      "takeaway": "关键观察点 / 实操建议",
+      "community_buzz": "市场反应或评论区真实风向",
+      "ai_comment": "1~2 句犀利锐评",
+      "tags": ["华尔街见闻", "宏观利率"]
     }
   ]
 }`
@@ -1161,11 +1218,15 @@ func enrichBriefingItems(
 	} else {
 		// Synthesize a crisp 120~180-char unified daily overview using the fast filter model
 		var sumBuf strings.Builder
-		sumBuf.WriteString(fmt.Sprintf("今日（%s）精选 %d 条情报标题与摘要：\n", briefingDate, len(items)))
-		for i, it := range items {
-			sumBuf.WriteString(fmt.Sprintf("%d. [%s] %s：%s\n", i+1, it.Category, it.Title, cleanBriefingText(it.Summary, 100)))
+		overviewSample := items
+		if len(overviewSample) > 24 {
+			overviewSample = overviewSample[:24]
 		}
-		ovPrompt := "你是微信群里最会甩瓜的摸鱼课代表。请用 100~150 字口语化、有梗、绝不端着架子的中文写一段今日开场导语，直接点出今天最炸裂的 2 个瓜和 1 个最好玩的 AI/开源新东西。禁用「值得关注」「引发热议」「折射出」等 AI 官腔词，不要加标题、不要分点、不要提及第三方 API 中转站或优惠渠道。"
+		sumBuf.WriteString(fmt.Sprintf("今日（%s）精选 %d 条情报标题与摘要（以下列举核心前 %d 条）：\n", briefingDate, len(items), len(overviewSample)))
+		for i, it := range overviewSample {
+			sumBuf.WriteString(fmt.Sprintf("%d. [%s] %s：%s\n", i+1, it.Category, it.Title, cleanBriefingText(it.Summary, 90)))
+		}
+		ovPrompt := "你是视野全面、说话直白利落的每日简讯主编。请用 100~160 字写一段今日开场导语，提炼今天最重磅的 3~4 条动态（兼顾金融、科技、政治时事与高热话题）。禁用「值得关注」「引发热议」「折射出」等 AI 官腔词，不要加标题、不要分点、不要提及第三方 API 中转站或优惠渠道。"
 		if synth, pTok, cTok, err := callBriefingLLM(ctx, cfg.APIBaseURL, cfg.APIKey, cfg.FilterModel, ovPrompt, sumBuf.String(), 400); err == nil {
 			atomic.AddInt64(&promptTotal, int64(pTok))
 			atomic.AddInt64(&completeTotal, int64(cTok))

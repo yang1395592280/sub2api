@@ -26,7 +26,7 @@ func TestBriefingConfigNormalizationAndMasking(t *testing.T) {
 	if cfg.Timezone != briefingDefaultTimezone {
 		t.Fatalf("expected default timezone, got %s", cfg.Timezone)
 	}
-	if cfg.MaxItems != 20 || cfg.MinScore != 1.0 || cfg.RetentionDays != 7 || cfg.LookbackHours != 12 {
+	if cfg.MaxItems != 50 || cfg.MinScore != 1.0 || cfg.RetentionDays != 7 || cfg.LookbackHours != 12 {
 		t.Fatalf("unexpected clamped values: %+v", cfg)
 	}
 	if got := maskSecretForBriefing("sk-1234567890abcdef"); got != "sk-1••••cdef" {
@@ -345,6 +345,90 @@ func TestScoreAndDedupBalanced5050Mix(t *testing.T) {
 	}
 	if moyuCount != 3 || techCount != 3 {
 		t.Fatalf("expected 3 moyu + 3 ai-tech (50/50 split), got moyu=%d tech=%d", moyuCount, techCount)
+	}
+}
+
+func TestScoreAndDedupFourDomainBalancedUpTo50(t *testing.T) {
+	buckets := []struct {
+		key      string
+		prefix   string
+		category string
+	}{
+		{"finance", "f", "金融市场"},
+		{"ai-tech", "t", "科技前沿"},
+		{"politics", "p", "国际政治"},
+		{"moyu", "m", "知乎热议"},
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Messages []struct {
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		userMsg := ""
+		if len(req.Messages) > 1 {
+			userMsg = req.Messages[1].Content
+		}
+		var items []map[string]any
+		for _, b := range buckets {
+			for i := 1; i <= 16; i++ {
+				id := fmt.Sprintf("%s%d", b.prefix, i)
+				if !strings.Contains(userMsg, "["+id+"]") {
+					continue
+				}
+				items = append(items, map[string]any{
+					"id":        id,
+					"score":     7.0 + float64(i)*0.15,
+					"category":  b.category,
+					"duplicate": false,
+					"reason":    "高价值要闻",
+				})
+			}
+		}
+		replyJSON, _ := json.Marshal(map[string]any{"items": items})
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{"message": map[string]string{"content": string(replyJSON)}}},
+			"usage":   map[string]int{"prompt_tokens": 400, "completion_tokens": 150},
+		})
+	}))
+	defer srv.Close()
+
+	cfg := DefaultLoomexDailyBriefingConfig()
+	cfg.APIBaseURL = srv.URL
+	cfg.APIKey = "sk-test"
+	cfg.MaxItems = 50
+	cfg.MinScore = 6.5
+
+	var cands []rawBriefingCandidate
+	for i := 1; i <= 16; i++ {
+		for _, b := range buckets {
+			cands = append(cands, rawBriefingCandidate{
+				ID:         fmt.Sprintf("%s%d", b.prefix, i),
+				Bucket:     b.key,
+				SourceName: b.category,
+				Title:      fmt.Sprintf("%s 要闻 %d", b.category, i),
+			})
+		}
+	}
+
+	scored, _, _, err := scoreAndDedupBriefingCandidates(context.Background(), cfg, cands)
+	if err != nil {
+		t.Fatalf("4-domain score failed: %v", err)
+	}
+	if len(scored) != 50 {
+		t.Fatalf("expected 50 selected items, got %d", len(scored))
+	}
+	counts := map[string]int{}
+	for _, sc := range scored {
+		counts[sc.Candidate.Bucket]++
+	}
+	for _, b := range buckets {
+		if counts[b.key] < 12 || counts[b.key] > 13 {
+			t.Fatalf("expected balanced 12~13 items for bucket %s, got %v", b.key, counts)
+		}
 	}
 }
 

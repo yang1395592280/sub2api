@@ -20,7 +20,7 @@ const (
 	briefingHTTPTimeout         = 18 * time.Second
 	briefingMaxResponseBytes    = 2 * 1024 * 1024 // 2MB cap per feed/API response
 	briefingMaxSnippetRunes     = 680
-	briefingFetchMaxConcurrency = 6
+	briefingFetchMaxConcurrency = 10
 )
 
 var (
@@ -66,10 +66,10 @@ func isCompetitorOrRelayPromo(title, snippet, rawURL string) bool {
 
 type rawBriefingCandidate struct {
 	ID            string
-	Bucket        string // moyu | ai-tech (used for balanced 50/50 selection when both are present)
-	SourceType    string // hackernews | rss | github | reddit | telegram | v2ex | juejin | bilibili | douyin | coolapk | baidu | toutiao | zhihu
+	Bucket        string // moyu | ai-tech | finance | politics (used for balanced multi-domain selection)
+	SourceType    string // hackernews | rss | github | reddit | telegram | v2ex | juejin | bilibili | douyin | coolapk | baidu | toutiao | zhihu | wallstreetcn | cls | jin10 | gelonghui | xueqiu | zaobao | thepaper | ifeng | cankaoxiaoxi | sputniknewscn | ithome_hot | solidot
 	SourceName    string
-	Profile       string // moyu | china-tech | tech-news | tech-blog | ai-creator
+	Profile       string // moyu | china-tech | tech-news | tech-blog | ai-creator | finance | politics | current-affairs
 	Title         string
 	URL           string
 	CoverURL      string // Verified HTTPS cover image URL (e.g., Bilibili 16:9 WebP cover)
@@ -329,39 +329,70 @@ func fetchAllBriefingCandidates(ctx context.Context, cfg LoomexDailyBriefingConf
 		deduped = append(deduped, it)
 	}
 
-	// Balanced capping: when both moyu and ai-tech buckets are present, preserve up to 48 from each
-	// and interleave them so LLM scoring batches always see a healthy 50/50 mix.
-	var moyuList, techList []rawBriefingCandidate
+	// Multi-bucket balanced capping: preserve a generous candidate pool (up to 220 items so MaxItems up to 50
+	// always has high-quality choices) evenly distributed across all active domain buckets
+	// (moyu / ai-tech / finance / politics) and interleaved round-robin for LLM scoring batches.
+	bucketOrder := []string{"finance", "ai-tech", "politics", "moyu"}
+	bucketMap := make(map[string][]rawBriefingCandidate, len(bucketOrder))
 	for _, it := range deduped {
-		if it.Bucket == "moyu" {
-			moyuList = append(moyuList, it)
-		} else {
-			techList = append(techList, it)
+		b := it.Bucket
+		if b == "" {
+			b = "ai-tech"
+		}
+		bucketMap[b] = append(bucketMap[b], it)
+	}
+
+	activeBuckets := make([]string, 0, len(bucketOrder))
+	for _, name := range bucketOrder {
+		if len(bucketMap[name]) > 0 {
+			activeBuckets = append(activeBuckets, name)
+		}
+	}
+	// Preserve any custom bucket name if ever introduced
+	for name, list := range bucketMap {
+		if len(list) == 0 {
+			continue
+		}
+		known := false
+		for _, b := range activeBuckets {
+			if b == name {
+				known = true
+				break
+			}
+		}
+		if !known {
+			activeBuckets = append(activeBuckets, name)
 		}
 	}
 
+	const maxTotalCandidates = 220
 	var balanced []rawBriefingCandidate
-	if len(moyuList) > 0 && len(techList) > 0 {
-		if len(moyuList) > 48 {
-			moyuList = moyuList[:48]
+	if len(activeBuckets) > 1 {
+		perBucketCap := maxTotalCandidates / len(activeBuckets)
+		if perBucketCap < 55 {
+			perBucketCap = 55
 		}
-		if len(techList) > 48 {
-			techList = techList[:48]
-		}
-		maxLen := max(len(moyuList), len(techList))
-		balanced = make([]rawBriefingCandidate, 0, len(moyuList)+len(techList))
-		for i := 0; i < maxLen; i++ {
-			if i < len(moyuList) {
-				balanced = append(balanced, moyuList[i])
+		maxLen := 0
+		for _, name := range activeBuckets {
+			if len(bucketMap[name]) > perBucketCap {
+				bucketMap[name] = bucketMap[name][:perBucketCap]
 			}
-			if i < len(techList) {
-				balanced = append(balanced, techList[i])
+			if len(bucketMap[name]) > maxLen {
+				maxLen = len(bucketMap[name])
+			}
+		}
+		balanced = make([]rawBriefingCandidate, 0, min(maxTotalCandidates, len(deduped)))
+		for i := 0; i < maxLen && len(balanced) < maxTotalCandidates; i++ {
+			for _, name := range activeBuckets {
+				if i < len(bucketMap[name]) && len(balanced) < maxTotalCandidates {
+					balanced = append(balanced, bucketMap[name][i])
+				}
 			}
 		}
 	} else {
 		balanced = deduped
-		if len(balanced) > 90 {
-			balanced = balanced[:90]
+		if len(balanced) > 160 {
+			balanced = balanced[:160]
 		}
 	}
 
@@ -784,12 +815,35 @@ func fetchRSSFeedCandidates(
 	switch strings.ToLower(profile) {
 	case "moyu", "china-tech", "gaming", "lifestyle":
 		bucket = "moyu"
+	case "finance", "business", "economy", "markets":
+		bucket = "finance"
+	case "politics", "world", "current-affairs", "news":
+		bucket = "politics"
 	default:
 		lowerName := strings.ToLower(sourceName)
-		for _, kw := range []string{"it之家", "虎嗅", "少数派", "爱范儿", "机核", "solidot", "摸鱼", "吃瓜"} {
+		matched := false
+		for _, kw := range []string{"cnbc", "financial times", "ft ", "wsj", "bloomberg", "reuters business", "华尔街见闻", "财联社", "财经", "金融", "格隆汇", "第一财经", "雪球"} {
 			if strings.Contains(lowerName, kw) {
-				bucket = "moyu"
+				bucket = "finance"
+				matched = true
 				break
+			}
+		}
+		if !matched {
+			for _, kw := range []string{"bbc", "guardian", "联合早报", "澎湃", "凤凰", "参考消息", "时事", "政治", "国际", "aljazeera", "nytimes world"} {
+				if strings.Contains(lowerName, kw) {
+					bucket = "politics"
+					matched = true
+					break
+				}
+			}
+		}
+		if !matched {
+			for _, kw := range []string{"虎嗅", "爱范儿", "机核", "摸鱼", "吃瓜"} {
+				if strings.Contains(lowerName, kw) {
+					bucket = "moyu"
+					break
+				}
 			}
 		}
 	}
@@ -800,7 +854,7 @@ func fetchRSSFeedCandidates(
 	var rss rssDocument
 	if xml.Unmarshal(raw, &rss) == nil && len(rss.Channel.Items) > 0 {
 		for _, it := range rss.Channel.Items {
-			if len(out) >= 8 {
+			if len(out) >= 10 {
 				break
 			}
 			pub := parseFlexibleTime(it.PubDate)
@@ -831,7 +885,7 @@ func fetchRSSFeedCandidates(
 		return nil, err
 	}
 	for _, entry := range atom.Entries {
-		if len(out) >= 8 {
+		if len(out) >= 10 {
 			break
 		}
 		pub := parseFlexibleTime(entry.Published)
@@ -983,6 +1037,34 @@ func fetchChinaHotSourceCandidates(
 	cutoff time.Time,
 ) ([]rawBriefingCandidate, error) {
 	switch sourceKey {
+	// 金融 / 财经
+	case "wallstreetcn":
+		return fetchWallstreetCNCandidates(ctx, client, cutoff)
+	case "cls":
+		return fetchCLSCandidates(ctx, client)
+	case "jin10":
+		return fetchNewsNowFeedWithMeta(ctx, client, "jin10", "jin10", "金十数据", "finance", "finance", 12, false)
+	case "gelonghui":
+		return fetchNewsNowFeedWithMeta(ctx, client, "gelonghui", "gelonghui", "格隆汇", "finance", "finance", 12, false)
+	case "xueqiu":
+		return fetchNewsNowFeedWithMeta(ctx, client, "xueqiu-hotstock", "xueqiu", "雪球热股", "finance", "finance", 10, false)
+	// 科技热榜
+	case "ithome_hot":
+		return fetchNewsNowFeedWithMeta(ctx, client, "ithome", "ithome_hot", "IT之家热榜", "ai-tech", "tech-news", 12, false)
+	case "solidot":
+		return fetchNewsNowFeedWithMeta(ctx, client, "solidot", "solidot", "Solidot 奇客", "ai-tech", "tech-news", 10, false)
+	// 政治 / 国际 / 时事
+	case "zaobao":
+		return fetchNewsNowFeedWithMeta(ctx, client, "zaobao", "zaobao", "联合早报", "politics", "politics", 14, false)
+	case "thepaper":
+		return fetchThePaperHotCandidates(ctx, client)
+	case "ifeng":
+		return fetchNewsNowFeedWithMeta(ctx, client, "ifeng", "ifeng", "凤凰网热点", "politics", "politics", 12, false)
+	case "cankaoxiaoxi":
+		return fetchNewsNowFeedWithMeta(ctx, client, "cankaoxiaoxi", "cankaoxiaoxi", "参考消息", "politics", "politics", 12, false)
+	case "sputniknewscn":
+		return fetchNewsNowFeedWithMeta(ctx, client, "sputniknewscn", "sputniknewscn", "国际时事快讯", "politics", "politics", 10, false)
+	// 摸鱼热榜 / 社区 / 视频
 	case "zhihu_hot":
 		return fetchZhihuHotCandidates(ctx, client)
 	case "weibo":
@@ -1053,6 +1135,20 @@ func fetchNewsNowFeed(
 	sourceName string,
 	limit int,
 ) ([]rawBriefingCandidate, error) {
+	return fetchNewsNowFeedWithMeta(ctx, client, feedID, sourceType, sourceName, "moyu", "moyu", limit, true)
+}
+
+func fetchNewsNowFeedWithMeta(
+	ctx context.Context,
+	client *http.Client,
+	feedID string,
+	sourceType string,
+	sourceName string,
+	bucket string,
+	profile string,
+	limit int,
+	filterPropaganda bool,
+) ([]rawBriefingCandidate, error) {
 	target := "https://newsnow.busiyi.world/api/s?id=" + url.QueryEscape(feedID)
 	raw, err := fetchBriefingBytes(ctx, client, target, map[string]string{
 		"Accept": "application/json",
@@ -1070,8 +1166,8 @@ func fetchNewsNowFeed(
 		if len(out) >= limit {
 			break
 		}
-		title := cleanBriefingText(it.Title, 160)
-		if title == "" || isOfficialPropagandaHeadline(title) {
+		title := cleanBriefingText(it.Title, 180)
+		if title == "" || (filterPropaganda && isOfficialPropagandaHeadline(title)) {
 			continue
 		}
 		eng := fmt.Sprintf("热榜 #%d", idx+1)
@@ -1079,10 +1175,10 @@ func fetchNewsNowFeed(
 			eng += " · " + info
 		}
 		out = append(out, rawBriefingCandidate{
-			Bucket:      "moyu",
+			Bucket:      bucket,
 			SourceType:  sourceType,
 			SourceName:  sourceName,
-			Profile:     "moyu",
+			Profile:     profile,
 			Title:       title,
 			URL:         strings.TrimSpace(it.URL),
 			Snippet:     cleanBriefingText(it.Extra.Hover, briefingMaxSnippetRunes),
@@ -1091,6 +1187,151 @@ func fetchNewsNowFeed(
 		})
 	}
 	return out, nil
+}
+
+func fetchWallstreetCNCandidates(
+	ctx context.Context,
+	client *http.Client,
+	cutoff time.Time,
+) ([]rawBriefingCandidate, error) {
+	// Primary: official WallstreetCN global information flow API (articles with full summaries).
+	raw, err := fetchBriefingBytes(
+		ctx,
+		client,
+		"https://api-one-wscn.awtmt.com/apiv1/content/information-flow?channel=global&accept=article&limit=18",
+		map[string]string{"Accept": "application/json"},
+	)
+	if err == nil {
+		var parsed struct {
+			Code int `json:"code"`
+			Data struct {
+				Items []struct {
+					Resource struct {
+						Title        string `json:"title"`
+						ContentShort string `json:"content_short"`
+						URI          string `json:"uri"`
+						DisplayTime  int64  `json:"display_time"`
+						SourceName   string `json:"source_name"`
+					} `json:"resource"`
+				} `json:"items"`
+			} `json:"data"`
+		}
+		if json.Unmarshal(raw, &parsed) == nil && len(parsed.Data.Items) > 0 {
+			out := make([]rawBriefingCandidate, 0, min(14, len(parsed.Data.Items)))
+			for idx, it := range parsed.Data.Items {
+				if len(out) >= 14 {
+					break
+				}
+				res := it.Resource
+				title := cleanBriefingText(res.Title, 180)
+				if title == "" {
+					continue
+				}
+				pub := time.Unix(res.DisplayTime, 0).UTC()
+				if res.DisplayTime > 0 && pub.Before(cutoff) {
+					continue
+				}
+				eng := fmt.Sprintf("华尔街见闻要闻 #%d", idx+1)
+				if sn := strings.TrimSpace(res.SourceName); sn != "" {
+					eng += " · " + sn
+				}
+				out = append(out, rawBriefingCandidate{
+					Bucket:      "finance",
+					SourceType:  "wallstreetcn",
+					SourceName:  "华尔街见闻",
+					Profile:     "finance",
+					Title:       title,
+					URL:         strings.TrimSpace(res.URI),
+					Snippet:     cleanBriefingText(res.ContentShort, briefingMaxSnippetRunes),
+					Engagement:  eng,
+					PublishedAt: pub,
+				})
+			}
+			if len(out) > 0 {
+				return out, nil
+			}
+		}
+	}
+	// Fallback: NewsNow cached WallstreetCN hot list
+	return fetchNewsNowFeedWithMeta(ctx, client, "wallstreetcn-hot", "wallstreetcn", "华尔街见闻", "finance", "finance", 14, false)
+}
+
+func fetchCLSCandidates(ctx context.Context, client *http.Client) ([]rawBriefingCandidate, error) {
+	hot, errHot := fetchNewsNowFeedWithMeta(ctx, client, "cls-hot", "cls", "财联社热门", "finance", "finance", 10, false)
+	tele, errTele := fetchNewsNowFeedWithMeta(ctx, client, "cls-telegraph", "cls", "财联社电报", "finance", "finance", 8, false)
+	out := make([]rawBriefingCandidate, 0, len(hot)+len(tele))
+	out = append(out, hot...)
+	out = append(out, tele...)
+	if len(out) == 0 {
+		if errHot != nil {
+			return nil, errHot
+		}
+		return nil, errTele
+	}
+	return out, nil
+}
+
+func fetchThePaperHotCandidates(ctx context.Context, client *http.Client) ([]rawBriefingCandidate, error) {
+	// Primary: official ThePaper rightSidebar hotNews API (domestic & international current affairs)
+	raw, err := fetchBriefingBytes(
+		ctx,
+		client,
+		"https://cache.thepaper.cn/contentapi/wwwIndex/rightSidebar",
+		map[string]string{"Accept": "application/json"},
+	)
+	if err == nil {
+		var parsed struct {
+			ResultCode int `json:"resultCode"`
+			Data       struct {
+				HotNews []struct {
+					ContID         string `json:"contId"`
+					Name           string `json:"name"`
+					PubTime        string `json:"pubTime"`
+					InteractionNum string `json:"interactionNum"`
+					PraiseTimes    string `json:"praiseTimes"`
+				} `json:"hotNews"`
+			} `json:"data"`
+		}
+		if json.Unmarshal(raw, &parsed) == nil && len(parsed.Data.HotNews) > 0 {
+			now := time.Now().UTC()
+			out := make([]rawBriefingCandidate, 0, min(14, len(parsed.Data.HotNews)))
+			for idx, item := range parsed.Data.HotNews {
+				if len(out) >= 14 {
+					break
+				}
+				title := cleanBriefingText(item.Name, 180)
+				if title == "" {
+					continue
+				}
+				link := ""
+				if id := strings.TrimSpace(item.ContID); id != "" {
+					link = "https://www.thepaper.cn/newsDetail_forward_" + id
+				}
+				engParts := []string{fmt.Sprintf("澎湃热榜 #%d", idx+1)}
+				if item.PubTime != "" {
+					engParts = append(engParts, item.PubTime)
+				}
+				if item.InteractionNum != "" && item.InteractionNum != "0" {
+					engParts = append(engParts, item.InteractionNum+" 互动")
+				}
+				out = append(out, rawBriefingCandidate{
+					Bucket:      "politics",
+					SourceType:  "thepaper",
+					SourceName:  "澎湃新闻",
+					Profile:     "current-affairs",
+					Title:       title,
+					URL:         link,
+					Snippet:     "",
+					Engagement:  strings.Join(engParts, " · "),
+					PublishedAt: now,
+				})
+			}
+			if len(out) > 0 {
+				return out, nil
+			}
+		}
+	}
+	return fetchNewsNowFeedWithMeta(ctx, client, "thepaper", "thepaper", "澎湃新闻", "politics", "current-affairs", 14, false)
 }
 
 func fetchZhihuHotCandidates(ctx context.Context, client *http.Client) ([]rawBriefingCandidate, error) {

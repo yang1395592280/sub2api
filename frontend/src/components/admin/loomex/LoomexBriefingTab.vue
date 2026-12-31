@@ -20,7 +20,7 @@
             </span>
           </div>
           <p class="mt-1 text-xs text-gray-500">
-            每日一次由服务端统一聚合 V2EX / 掘金 / B站 / 百度热搜 / 头条 / IT之家 / 虎嗅 / GitHub / HN 等信源，经 AI 筛选去重与网感锐评后下发至全站 Loomex Agent「消息中心」。
+            每日一次由服务端统一聚合金融财经（华尔街见闻/财联社/金十/CNBC/FT）、科技与 AI（GitHub/HN/IT之家/TechCrunch）、政治时事（联合早报/澎湃/凤凰/参考消息/BBC）及热门社区等信源，经 AI 筛选去重与精编后下发至全站 Loomex Agent「消息中心」（最高支持 50 条）。
           </p>
         </div>
         <div class="flex items-center gap-2">
@@ -91,8 +91,8 @@
           <input v-model.trim="form.timezone" class="input mt-1" type="text" placeholder="Asia/Shanghai" />
         </label>
         <label class="block text-sm">
-          每日精选条数（3~20）
-          <input v-model.number="form.max_items" class="input mt-1" type="number" min="3" max="20" />
+          每日精选条数（3~50）
+          <input v-model.number="form.max_items" class="input mt-1" type="number" min="3" max="50" />
         </label>
         <label class="block text-sm">
           入围分数红线（1~9.5）
@@ -179,6 +179,9 @@
             <div class="mt-0.5 text-[11px] text-gray-500">不会改动你的 API Base URL、API Key 与模型配置，套用后点击底部「保存简讯配置」生效。</div>
           </div>
           <div class="flex flex-wrap items-center gap-2">
+            <button type="button" class="btn btn-primary px-2.5 py-1 text-xs" @click="applyStylePreset('panorama')">
+              🌍 全景全领域（金融/科技/政治/时事 · 50条）
+            </button>
             <button type="button" class="btn btn-secondary px-2.5 py-1 text-xs" @click="applyStylePreset('balanced')">
               🍉 摸鱼吃瓜 + AI 均衡双拼（50/50）
             </button>
@@ -201,7 +204,7 @@
         <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
           <label class="flex items-center gap-2 text-sm font-medium text-primary-700 dark:text-primary-300">
             <input v-model="form.sources.china_hot_enabled" type="checkbox" />
-            中文摸鱼热榜（已选 {{ form.sources.china_hot_sources.length }} 个）
+            金融 / 时政 / 科技 / 社区热榜（已选 {{ form.sources.china_hot_sources.length }} 个）
           </label>
           <label class="flex items-center gap-2 text-sm">
             <input v-model="form.sources.hackernews_enabled" type="checkbox" />
@@ -371,7 +374,24 @@ import {
 } from '@/api/loomexAgent'
 
 const chinaHotOptions = [
-  { key: 'bilibili', label: 'B站视频热榜(封面+热评)' },
+  // 金融 / 财经
+  { key: 'wallstreetcn', label: '💰 华尔街见闻(金融)' },
+  { key: 'cls', label: '💰 财联社热门/电报(金融)' },
+  { key: 'jin10', label: '💰 金十数据快讯(金融)' },
+  { key: 'gelonghui', label: '💰 格隆汇(财经)' },
+  { key: 'xueqiu', label: '💰 雪球热股(股市)' },
+  // 政治 / 国际 / 时事
+  { key: 'zaobao', label: '🌍 联合早报(政治/国际)' },
+  { key: 'thepaper', label: '📰 澎湃新闻热榜(时事)' },
+  { key: 'ifeng', label: '🌍 凤凰网热点(时政/国际)' },
+  { key: 'cankaoxiaoxi', label: '🌍 参考消息(国际政治)' },
+  { key: 'sputniknewscn', label: '🌍 国际时事快讯(时政)' },
+  // 科技热榜
+  { key: 'ithome_hot', label: '💻 IT之家热榜(科技)' },
+  { key: 'solidot', label: '💻 Solidot 奇客(科技)' },
+  { key: 'juejin', label: '💻 掘金热榜(科技)' },
+  // 摸鱼社区 / 视频
+  { key: 'bilibili', label: '🎬 B站视频热榜(封面+热评)' },
   { key: 'zhihu_hot', label: '知乎热榜 Top15' },
   { key: 'weibo', label: '微博热搜' },
   { key: 'douyin', label: '抖音热榜' },
@@ -379,7 +399,6 @@ const chinaHotOptions = [
   { key: 'tieba', label: '贴吧热议' },
   { key: 'v2ex', label: 'V2EX 热门(含热评)' },
   { key: 'coolapk', label: '酷安热榜' },
-  { key: 'juejin', label: '掘金热榜' },
   { key: 'baidu', label: '百度热搜' },
   { key: 'toutiao', label: '头条热榜' },
   { key: 'zhihu_daily', label: '知乎日报' }
@@ -387,10 +406,26 @@ const chinaHotOptions = [
 
 const defaultSources = () => ({
   china_hot_enabled: true,
-  china_hot_sources: ['bilibili', 'zhihu_hot', 'weibo', 'douyin', 'hupu', 'tieba', 'v2ex', 'coolapk', 'juejin'] as string[],
+  china_hot_sources: [
+    'wallstreetcn',
+    'cls',
+    'jin10',
+    'gelonghui',
+    'zaobao',
+    'thepaper',
+    'ifeng',
+    'cankaoxiaoxi',
+    'ithome_hot',
+    'solidot',
+    'juejin',
+    'bilibili',
+    'zhihu_hot',
+    'weibo',
+    'v2ex'
+  ] as string[],
   hackernews_enabled: true,
-  hackernews_limit: 15,
-  hackernews_min_score: 120,
+  hackernews_limit: 20,
+  hackernews_min_score: 100,
   github_enabled: true,
   github_repos: [] as string[],
   rss_enabled: true,
@@ -411,7 +446,7 @@ const config = ref<LoomexDailyBriefingConfigView>({
   filter_model: 'gemini-2.5-flash',
   enrich_model: 'deepseek-chat',
   proxy_url: '',
-  max_items: 10,
+  max_items: 30,
   min_score: 6.5,
   retention_days: 30,
   lookback_hours: 36,
@@ -427,7 +462,7 @@ const form = ref<LoomexDailyBriefingConfigUpdateReq>({
   filter_model: 'gemini-2.5-flash',
   enrich_model: 'deepseek-chat',
   proxy_url: '',
-  max_items: 10,
+  max_items: 30,
   min_score: 6.5,
   retention_days: 30,
   lookback_hours: 36,
@@ -487,8 +522,58 @@ function toggleChinaHotSource(key: string) {
   }
 }
 
-function applyStylePreset(preset: 'balanced' | 'moyu' | 'geek') {
-  if (preset === 'balanced') {
+function applyStylePreset(preset: 'panorama' | 'balanced' | 'moyu' | 'geek') {
+  if (preset === 'panorama') {
+    form.value.max_items = 50
+    form.value.custom_prompt =
+      '全景覆盖金融财经（美股/A股/宏观利率/大宗商品/商业产经）、硬核科技与 AI（大模型/芯片半导体/开源工具/前沿科技）、国际政治与国内外重大时事要闻，同时兼顾精选高热度的 B站爆款热片与知乎/V2EX/微博热议话题；重事实与关键影响、讲人话，彻底过滤水文软文与空洞套话。'
+    form.value.sources = {
+      china_hot_enabled: true,
+      china_hot_sources: [
+        'wallstreetcn',
+        'cls',
+        'jin10',
+        'gelonghui',
+        'xueqiu',
+        'zaobao',
+        'thepaper',
+        'ifeng',
+        'cankaoxiaoxi',
+        'sputniknewscn',
+        'ithome_hot',
+        'solidot',
+        'juejin',
+        'bilibili',
+        'zhihu_hot',
+        'weibo',
+        'v2ex'
+      ],
+      hackernews_enabled: true,
+      hackernews_limit: 25,
+      hackernews_min_score: 100,
+      github_enabled: true,
+      github_repos: ['openai/codex', 'anthropics/claude-code', 'astral-sh/uv'],
+      rss_enabled: true,
+      rss_feeds: [
+        { name: 'CNBC Finance', url: 'https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=10000664', profile: 'finance', enabled: true },
+        { name: 'Financial Times', url: 'https://www.ft.com/rss/home/international', profile: 'finance', enabled: true },
+        { name: 'BBC 中文', url: 'https://feeds.bbci.co.uk/zhongwen/simp/rss.xml', profile: 'politics', enabled: true },
+        { name: 'The Guardian World', url: 'https://www.theguardian.com/world/rss', profile: 'politics', enabled: true },
+        { name: 'TechCrunch', url: 'https://techcrunch.com/feed/', profile: 'tech-news', enabled: true },
+        { name: 'The Verge', url: 'https://www.theverge.com/rss/index.xml', profile: 'tech-news', enabled: true },
+        { name: 'IT之家', url: 'https://www.ithome.com/rss/', profile: 'tech-news', enabled: true },
+        { name: '虎嗅', url: 'https://www.huxiu.com/rss/0.xml', profile: 'moyu', enabled: true },
+        { name: '少数派', url: 'https://sspai.com/feed', profile: 'tech-blog', enabled: true },
+        { name: 'OpenAI News', url: 'https://openai.com/news/rss.xml', profile: 'tech-news', enabled: true },
+        { name: 'Simon Willison', url: 'https://simonwillison.net/atom/everything/', profile: 'tech-blog', enabled: true }
+      ],
+      reddit_enabled: false,
+      reddit_subreddits: ['LocalLLaMA'],
+      telegram_enabled: true,
+      telegram_channels: ['zaihuapd']
+    }
+    presetNotice.value = '已填入「🌍 全景全领域（金融/科技/政治/时事 · 50条）」预设，点击下方「保存简讯配置」即可生效。'
+  } else if (preset === 'balanced') {
     form.value.custom_prompt =
       '50% B站爆款热片（搞笑整活、AI短片、沙雕生活、娱乐吃瓜视频）+ 公开沙雕/文娱吃瓜与神评段子（知乎热榜、微博热搜、抖音热榜、虎扑步行街、贴吧、酷安、V2EX 真实热评）+ 50% 真正好玩的 AI 大新闻与实用开源工具；彻底杜绝官媒通稿、会议口号、枯燥学术论文与 AI 播音腔套话。'
     form.value.sources = {
