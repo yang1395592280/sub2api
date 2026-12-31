@@ -525,3 +525,43 @@ func TestApiKeyService_Delete_DeleteFails(t *testing.T) {
 	require.Equal(t, []int64{3}, repo.deletedIDs) // 验证 DeleteWithAudit 被调用
 	require.Empty(t, cache.deleteAuthKeys)        // 验证删除失败时 auth 缓存未被清除
 }
+
+func TestAPIKeyService_DeleteAllLoomexAgentKeys(t *testing.T) {
+	repo := &apiKeyRepoStub{
+		allowListAllByUserID: true,
+		listAllByUserIDKeys: []APIKey{
+			{ID: 11, UserID: 2, Name: "Loomex Agent (Codex)", Key: "sk-agent-1"},
+			{ID: 12, UserID: 2, Name: "Desktop Agent (DeepSeek)", Key: "sk-agent-2"},
+			// 防御性用例：即使仓库返回了个人密钥或其他用户的密钥也绝不误删
+			{ID: 13, UserID: 2, Name: "Personal key", Key: "sk-personal"},
+			{ID: 14, UserID: 9, Name: "Loomex Agent (OtherUser)", Key: "sk-other"},
+		},
+	}
+	cache := &apiKeyCacheStub{}
+	svc := &APIKeyService{apiKeyRepo: repo, cache: cache}
+
+	deleted, err := svc.DeleteAllLoomexAgentKeys(context.Background(), 2)
+	require.NoError(t, err)
+	require.Equal(t, int64(2), deleted)
+	require.Equal(t, []int64{11, 12}, repo.deletedIDs)
+	require.Equal(t, []string{"sk-agent-1", "sk-agent-2"}, cache.deleteAuthKeys)
+	require.Len(t, repo.listAllByUserIDFilters, 1)
+	require.Equal(t, APIKeySourceLoomexAgent, repo.listAllByUserIDFilters[0].Source)
+}
+
+func TestAPIKeyService_DeleteAllLoomexAgentKeys_DeleteFailsMidway(t *testing.T) {
+	repo := &apiKeyRepoStub{
+		allowListAllByUserID: true,
+		listAllByUserIDKeys: []APIKey{
+			{ID: 21, UserID: 2, Name: "Loomex Agent (Codex)", Key: "sk-agent-fail"},
+		},
+		deleteErr: errors.New("db write error"),
+	}
+	cache := &apiKeyCacheStub{}
+	svc := &APIKeyService{apiKeyRepo: repo, cache: cache}
+
+	deleted, err := svc.DeleteAllLoomexAgentKeys(context.Background(), 2)
+	require.Error(t, err)
+	require.Equal(t, int64(0), deleted)
+	require.Empty(t, cache.deleteAuthKeys)
+}

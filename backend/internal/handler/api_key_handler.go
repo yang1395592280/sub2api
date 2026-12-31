@@ -343,6 +343,33 @@ func (h *APIKeyHandler) Delete(c *gin.Context) {
 	response.Success(c, gin.H{"message": "API key deleted successfully"})
 }
 
+// DeleteLoomexAgentKeys handles bulk revoking all Loomex Agent managed keys for current user.
+// DELETE /api/v1/keys?source=loomex_agent
+func (h *APIKeyHandler) DeleteLoomexAgentKeys(c *gin.Context) {
+	subject, ok := middleware2.GetAuthSubjectFromContext(c)
+	if !ok {
+		response.Unauthorized(c, "User not authenticated")
+		return
+	}
+
+	// 必须显式指定 source=loomex_agent，防止误调 DELETE /keys 影响个人密钥。
+	if c.Query("source") != service.APIKeySourceLoomexAgent {
+		response.BadRequest(c, "Invalid API key source")
+		return
+	}
+
+	deletedCount, err := h.apiKeyService.DeleteAllLoomexAgentKeys(c.Request.Context(), subject.UserID)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+
+	response.Success(c, gin.H{
+		"message":       "Loomex Agent API keys deleted successfully",
+		"deleted_count": deletedCount,
+	})
+}
+
 // GetAvailableGroups 获取用户可以绑定的分组列表
 // GET /api/v1/groups/available
 func (h *APIKeyHandler) GetAvailableGroups(c *gin.Context) {

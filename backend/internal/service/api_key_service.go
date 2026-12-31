@@ -1112,6 +1112,63 @@ func (s *APIKeyService) Delete(ctx context.Context, id int64, userID int64) erro
 	return nil
 }
 
+// DeleteAllLoomexAgentKeys 应急清空当前用户的全部 Loomex Agent 托管密钥。
+// 仅删除属于 userID 且命中 Loomex Agent 命名规则的密钥，不触碰个人密钥；
+// 每条密钥都会执行 tombstone 软删并立即失效鉴权缓存，确保被盗密钥秒级作废。
+func (s *APIKeyService) DeleteAllLoomexAgentKeys(ctx context.Context, userID int64) (int64, error) {
+	keys, err := s.listAllLoomexAgentKeysForUser(ctx, userID)
+	if err != nil {
+		return 0, fmt.Errorf("list loomex agent api keys: %w", err)
+	}
+
+	var deletedCount int64
+	for i := range keys {
+		key := keys[i]
+		// 双重防线：仅允许删除当前用户的 Loomex Agent 托管密钥。
+		if key.UserID != userID || !IsLoomexAgentKeyName(key.Name) {
+			continue
+		}
+		if err := s.apiKeyRepo.DeleteWithAudit(ctx, key.ID); err != nil {
+			if errors.Is(err, ErrAPIKeyNotFound) {
+				continue
+			}
+			return deletedCount, fmt.Errorf("delete loomex agent api key %d: %w", key.ID, err)
+		}
+		s.InvalidateAuthCacheByKey(ctx, key.Key)
+		s.lastUsedTouchL1.Delete(key.ID)
+		deletedCount++
+	}
+
+	return deletedCount, nil
+}
+
+func (s *APIKeyService) listAllLoomexAgentKeysForUser(ctx context.Context, userID int64) ([]APIKey, error) {
+	filters := APIKeyListFilters{Source: APIKeySourceLoomexAgent}
+	if repo, ok := s.apiKeyRepo.(apiKeyAllByUserIDLister); ok {
+		return repo.ListAllByUserID(ctx, userID, filters)
+	}
+
+	const pageSize = 200
+	var all []APIKey
+	for page := 1; ; page++ {
+		params := pagination.PaginationParams{
+			Page:      page,
+			PageSize:  pageSize,
+			SortBy:    "id",
+			SortOrder: "asc",
+		}
+		batch, result, err := s.apiKeyRepo.ListByUserID(ctx, userID, params, filters)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, batch...)
+		if len(batch) < pageSize || result == nil || int64(len(all)) >= result.Total {
+			break
+		}
+	}
+	return all, nil
+}
+
 // ValidateKey 验证API Key是否有效（用于认证中间件）
 func (s *APIKeyService) ValidateKey(ctx context.Context, key string) (*APIKey, *User, error) {
 	// 获取API Key

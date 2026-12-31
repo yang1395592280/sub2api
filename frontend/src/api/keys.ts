@@ -168,6 +168,17 @@ export async function deleteKey(id: number): Promise<{ message: string }> {
 }
 
 /**
+ * Delete all Loomex Agent managed API keys for current user
+ * @returns Success confirmation with deleted count
+ */
+export async function deleteLoomexAgentKeys(): Promise<{ message: string; deleted_count: number }> {
+  const { data } = await apiClient.delete<{ message: string; deleted_count: number }>('/keys', {
+    params: { source: 'loomex_agent' }
+  })
+  return data
+}
+
+/**
  * Toggle API key status (active/inactive)
  * @param id - API key ID
  * @param status - New status
@@ -184,6 +195,7 @@ export const keysAPI = {
   update,
   bulkUpdate,
   delete: deleteKey,
+  deleteLoomexAgentKeys,
   toggleStatus
 }
 

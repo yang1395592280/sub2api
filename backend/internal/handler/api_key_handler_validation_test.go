@@ -19,13 +19,23 @@ import (
 
 type agentKeyHandlerRepo struct {
 	service.APIKeyRepository
-	key    service.APIKey
-	source string
+	key        service.APIKey
+	keys       []service.APIKey
+	source     string
+	deletedIDs []int64
 }
 
 func (r *agentKeyHandlerRepo) ListByUserID(_ context.Context, _ int64, _ pagination.PaginationParams, filters service.APIKeyListFilters) ([]service.APIKey, *pagination.PaginationResult, error) {
 	r.source = filters.Source
+	if len(r.keys) > 0 {
+		return r.keys, &pagination.PaginationResult{Total: int64(len(r.keys))}, nil
+	}
 	return []service.APIKey{r.key}, &pagination.PaginationResult{Total: 1}, nil
+}
+
+func (r *agentKeyHandlerRepo) DeleteWithAudit(_ context.Context, id int64) error {
+	r.deletedIDs = append(r.deletedIDs, id)
+	return nil
 }
 
 func (r *agentKeyHandlerRepo) GetByID(context.Context, int64) (*service.APIKey, error) {
@@ -70,6 +80,34 @@ func TestAPIKeyHandler_AgentKeyVisibility(t *testing.T) {
 	router.ServeHTTP(rr, request)
 	require.Equal(t, http.StatusBadRequest, rr.Code)
 	require.Contains(t, rr.Body.String(), "AGENT_API_KEY_NAME_RESERVED")
+}
+
+func TestAPIKeyHandler_DeleteLoomexAgentKeys(t *testing.T) {
+	repo := &agentKeyHandlerRepo{
+		keys: []service.APIKey{
+			{ID: 7, UserID: 2, Name: "Loomex Agent (Codex)", Key: "sk-agent-7"},
+			{ID: 8, UserID: 2, Name: "Personal key", Key: "sk-personal-8"},
+		},
+	}
+	h := NewAPIKeyHandler(service.NewAPIKeyService(repo, nil, nil, nil, nil, nil, nil))
+	router := gin.New()
+	router.Use(func(c *gin.Context) {
+		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 2})
+	})
+	router.DELETE("/keys", h.DeleteLoomexAgentKeys)
+
+	for _, badPath := range []string{"/keys", "/keys?source=personal", "/keys?source=all"} {
+		rr := httptest.NewRecorder()
+		router.ServeHTTP(rr, httptest.NewRequest(http.MethodDelete, badPath, nil))
+		require.Equal(t, http.StatusBadRequest, rr.Code)
+	}
+	require.Empty(t, repo.deletedIDs)
+
+	rr := httptest.NewRecorder()
+	router.ServeHTTP(rr, httptest.NewRequest(http.MethodDelete, "/keys?source=loomex_agent", nil))
+	require.Equal(t, http.StatusOK, rr.Code)
+	require.Contains(t, rr.Body.String(), `"deleted_count":1`)
+	require.Equal(t, []int64{7}, repo.deletedIDs)
 }
 
 func TestValidateAPIKeyCreateRequest(t *testing.T) {

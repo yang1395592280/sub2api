@@ -114,6 +114,17 @@
                 <Icon name="plus" size="md" class="mr-2" />
                 {{ t('keys.createKey') }}
               </button>
+              <button
+                v-else
+                type="button"
+                class="btn btn-danger"
+                data-test="delete-all-agent-keys"
+                :disabled="deletingAllAgentKeys || loading || (!hasActiveAgentFilters && pagination.total === 0)"
+                @click="showDeleteAllAgentKeysDialog = true"
+              >
+                <Icon name="trash" size="md" class="mr-2" />
+                {{ deletingAllAgentKeys ? t('common.processing') : t('keys.sourceTabs.deleteAllAgentKeys') }}
+              </button>
             </div>
           </div>
           <EndpointPopover
@@ -1222,6 +1233,59 @@
       @cancel="showDeleteDialog = false"
     />
 
+    <!-- Delete All Loomex Agent Keys Confirmation Dialog -->
+    <ConfirmDialog
+      :show="showDeleteAllAgentKeysDialog"
+      :title="t('keys.sourceTabs.deleteAllAgentKeysTitle')"
+      :message="t('keys.sourceTabs.deleteAllAgentKeysConfirm')"
+      :confirm-text="t('keys.sourceTabs.deleteAllAgentKeysConfirmBtn')"
+      :cancel-text="t('common.cancel')"
+      :danger="true"
+      @confirm="handleDeleteAllAgentKeys"
+      @cancel="showDeleteAllAgentKeysDialog = false"
+    />
+
+    <!-- Post-Delete Security Advice Modal (Prompt to Change Password & Rotate JWT) -->
+    <BaseDialog
+      :show="showAgentKeySecurityDialog"
+      :title="t('keys.sourceTabs.postDeleteSecurityTitle')"
+      width="narrow"
+      @close="showAgentKeySecurityDialog = false"
+    >
+      <div class="space-y-4">
+        <div class="flex items-start gap-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-800/60 dark:bg-amber-950/30 dark:text-amber-200">
+          <Icon name="shield" size="md" class="mt-0.5 shrink-0 text-amber-600 dark:text-amber-400" />
+          <div class="space-y-2">
+            <p class="font-medium">
+              {{ t('keys.sourceTabs.postDeleteSecuritySummary', { count: deletedAgentKeysCount }) }}
+            </p>
+            <p class="text-xs leading-relaxed opacity-90">
+              {{ t('keys.sourceTabs.postDeleteSecurityAdvice') }}
+            </p>
+          </div>
+        </div>
+      </div>
+      <template #footer>
+        <div class="flex justify-end gap-3">
+          <button
+            type="button"
+            class="btn btn-secondary"
+            @click="showAgentKeySecurityDialog = false"
+          >
+            {{ t('keys.sourceTabs.later') }}
+          </button>
+          <button
+            type="button"
+            class="btn btn-primary"
+            data-test="go-change-password-btn"
+            @click="goToChangePassword"
+          >
+            {{ t('keys.sourceTabs.goToChangePassword') }}
+          </button>
+        </div>
+      </template>
+    </BaseDialog>
+
     <!-- Reset Quota Confirmation Dialog -->
     <ConfirmDialog
       :show="showResetQuotaDialog"
@@ -1372,6 +1436,7 @@
 
 <script setup lang="ts">
 	import { ref, reactive, computed, watch, onMounted, onUnmounted, type ComponentPublicInstance } from 'vue'
+	import { useRouter } from 'vue-router'
 	import { useI18n } from 'vue-i18n'
 	import { useAppStore } from '@/stores/app'
 	import { useOnboardingStore } from '@/stores/onboarding'
@@ -1426,6 +1491,7 @@ const formatDateTimeLocal = (isoDate: string): string => {
 
 type GroupOption = KeyGroupOption
 
+const router = useRouter()
 const appStore = useAppStore()
 const onboardingStore = useOnboardingStore()
 const { copyToClipboard: clipboardCopy } = useClipboard()
@@ -1578,6 +1644,16 @@ const filterGroupId = ref<string | number>('')
 const showCreateModal = ref(false)
 const showEditModal = ref(false)
 const showDeleteDialog = ref(false)
+const showDeleteAllAgentKeysDialog = ref(false)
+const deletingAllAgentKeys = ref(false)
+const showAgentKeySecurityDialog = ref(false)
+const deletedAgentKeysCount = ref(0)
+const hasActiveAgentFilters = computed(
+  () =>
+    filterSearch.value.trim() !== '' ||
+    filterGroupId.value !== '' ||
+    filterStatus.value !== ''
+)
 const showResetQuotaDialog = ref(false)
 const showResetRateLimitDialog = ref(false)
 const showUseKeyModal = ref(false)
@@ -2268,6 +2344,36 @@ const handleDelete = async () => {
     const errorMsg = error?.message || t('keys.failedToDelete')
     appStore.showError(errorMsg)
   }
+}
+
+const handleDeleteAllAgentKeys = async () => {
+  if (deletingAllAgentKeys.value) return
+
+  showDeleteAllAgentKeysDialog.value = false
+  deletingAllAgentKeys.value = true
+  try {
+    const res = await keysAPI.deleteLoomexAgentKeys()
+    const count = res?.deleted_count ?? 0
+    if (count > 0) {
+      appStore.showSuccess(t('keys.sourceTabs.deleteAllAgentKeysSuccess', { count }))
+      deletedAgentKeysCount.value = count
+      showAgentKeySecurityDialog.value = true
+    } else {
+      appStore.showSuccess(t('keys.sourceTabs.deleteAllAgentKeysEmpty'))
+    }
+    pagination.value.page = 1
+    await loadApiKeys()
+  } catch (error: any) {
+    const errorMsg = error?.response?.data?.detail || error?.message || t('keys.sourceTabs.deleteAllAgentKeysFailed')
+    appStore.showError(errorMsg)
+  } finally {
+    deletingAllAgentKeys.value = false
+  }
+}
+
+const goToChangePassword = () => {
+  showAgentKeySecurityDialog.value = false
+  router.push('/profile')
 }
 
 const closeModals = () => {

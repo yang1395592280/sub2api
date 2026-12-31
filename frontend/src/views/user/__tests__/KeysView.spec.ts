@@ -10,6 +10,8 @@ const {
   listKeys,
   fetchPublicSettings,
   updateKey,
+  deleteLoomexAgentKeys,
+  routerPush,
   getPublicSettings,
   getDashboardApiKeysUsage,
   getAvailableGroups,
@@ -23,6 +25,8 @@ const {
   listKeys: vi.fn(),
   fetchPublicSettings: vi.fn(),
   updateKey: vi.fn(),
+  deleteLoomexAgentKeys: vi.fn(),
+  routerPush: vi.fn(),
   getPublicSettings: vi.fn(),
   getDashboardApiKeysUsage: vi.fn(),
   getAvailableGroups: vi.fn(),
@@ -66,6 +70,7 @@ vi.mock('@/api', () => ({
     create: vi.fn(),
     update: updateKey,
     delete: vi.fn(),
+    deleteLoomexAgentKeys,
     toggleStatus: vi.fn(),
   },
   usageAPI: {
@@ -75,6 +80,12 @@ vi.mock('@/api', () => ({
     getAvailable: getAvailableGroups,
     getUserGroupRates,
   },
+}))
+
+vi.mock('vue-router', () => ({
+  useRouter: () => ({
+    push: routerPush,
+  }),
 }))
 
 vi.mock('@/stores/app', () => ({
@@ -237,7 +248,12 @@ const mountView = async () => {
           emits: ['close'],
           template: '<div v-if="show" role="dialog"><button data-test="close-dialog" @click="$emit(\'close\')">Close</button><slot /><slot name="footer" /></div>',
         },
-        ConfirmDialog: true,
+        ConfirmDialog: {
+          name: 'ConfirmDialog',
+          props: ['show', 'title', 'message', 'confirmText', 'cancelText', 'danger'],
+          emits: ['confirm', 'cancel'],
+          template: '<div v-if="show" data-test="confirm-dialog"><button data-test="confirm-dialog-ok" @click="$emit(\'confirm\')">ok</button></div>',
+        },
         EmptyState: true,
         Select: SelectStub,
         SearchInput: SearchInputStub,
@@ -281,6 +297,8 @@ describe('user KeysView column settings', () => {
     listKeys.mockReset()
     fetchPublicSettings.mockReset()
     updateKey.mockReset()
+    deleteLoomexAgentKeys.mockReset()
+    routerPush.mockReset()
     vi.mocked(keysAPI.create).mockReset()
     getPublicSettings.mockReset()
     getDashboardApiKeysUsage.mockReset()
@@ -471,6 +489,41 @@ describe('user KeysView column settings', () => {
     await flushPromises()
     expect(listKeys).toHaveBeenLastCalledWith(1, 20, expect.objectContaining({ source: 'personal' }), expect.anything())
     expect(wrapper.find('[data-tour="keys-create-btn"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('allows one-click deletion of all Loomex Agent keys and prompts user to change password', async () => {
+    const agent = { ...createApiKey(), id: 2, name: 'Loomex Agent (Codex)', key: 'sk-a06****26e2' }
+    listKeys
+      .mockResolvedValueOnce({ items: [createApiKey()], total: 1, page: 1, page_size: 20, pages: 1 })
+      .mockResolvedValueOnce({ items: [agent], total: 1, page: 1, page_size: 20, pages: 1 })
+      .mockResolvedValueOnce({ items: [], total: 0, page: 1, page_size: 20, pages: 0 })
+    deleteLoomexAgentKeys.mockResolvedValueOnce({ message: 'ok', deleted_count: 1 })
+
+    const wrapper = await mountView()
+    expect(wrapper.find('[data-test="delete-all-agent-keys"]').exists()).toBe(false)
+
+    await wrapper.get('#keys-tab-loomex_agent').trigger('click')
+    await flushPromises()
+
+    const deleteAllBtn = wrapper.get('[data-test="delete-all-agent-keys"]')
+    expect(deleteAllBtn.attributes('disabled')).toBeUndefined()
+    expect(visibleColumnKeys(wrapper)).not.toContain('actions')
+
+    await deleteAllBtn.trigger('click')
+    await nextTick()
+    expect(wrapper.find('[data-test="confirm-dialog"]').exists()).toBe(true)
+
+    await wrapper.get('[data-test="confirm-dialog-ok"]').trigger('click')
+    await flushPromises()
+
+    expect(deleteLoomexAgentKeys).toHaveBeenCalledTimes(1)
+    expect(showSuccess).toHaveBeenCalledWith('keys.sourceTabs.deleteAllAgentKeysSuccess')
+    expect(wrapper.text()).toContain('keys.sourceTabs.postDeleteSecuritySummary')
+    expect(wrapper.text()).toContain('keys.sourceTabs.postDeleteSecurityAdvice')
+
+    await wrapper.get('[data-test="go-change-password-btn"]').trigger('click')
+    expect(routerPush).toHaveBeenCalledWith('/profile')
     wrapper.unmount()
   })
 
