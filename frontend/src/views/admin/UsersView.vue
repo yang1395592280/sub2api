@@ -522,6 +522,29 @@
             </div>
           </template>
 
+          <template #cell-rental_balance="{ row }">
+            <div class="group relative inline-flex flex-col items-start">
+              <button
+                type="button"
+                class="font-medium tabular-nums underline decoration-dashed decoration-gray-300 underline-offset-4 transition-colors hover:text-primary-600 dark:decoration-dark-500 dark:hover:text-primary-400"
+                :class="(row.rental_balance ?? 0) > 0 ? 'text-teal-600 dark:text-teal-400' : 'text-gray-500 dark:text-dark-400'"
+                @click="openRentalLedgerModal(row)"
+              >
+                ${{ formatWalletAmount(row.rental_balance ?? 0) }}
+              </button>
+              <span
+                v-if="(row.rental_frozen_balance ?? 0) > 0"
+                class="mt-0.5 inline-flex items-center rounded bg-amber-50 px-1.5 py-0.2 text-[10px] font-medium text-amber-700 tabular-nums dark:bg-amber-900/30 dark:text-amber-300"
+              >
+                冻结 ${{ formatWalletAmount(row.rental_frozen_balance ?? 0) }}
+              </span>
+              <div class="pointer-events-none absolute bottom-full left-1/2 z-50 mb-1.5 -translate-x-1/2 whitespace-nowrap rounded bg-gray-900 px-2 py-1 text-xs text-white opacity-0 shadow-lg transition-opacity duration-75 group-hover:opacity-100 dark:bg-dark-600">
+                可用出租收益: ${{ formatWalletAmount(row.rental_balance ?? 0) }} · 冻结观察期: ${{ formatWalletAmount(row.rental_frozen_balance ?? 0) }}
+                <div class="absolute left-1/2 top-full -translate-x-1/2 border-4 border-transparent border-t-gray-900 dark:border-t-dark-600"></div>
+              </div>
+            </div>
+          </template>
+
           <template #cell-agent_invite_count="{ row }">
             <div class="group relative inline-flex items-center">
               <span
@@ -904,6 +927,84 @@
       @success="handleBatchAddBalanceSuccess"
     />
     <UserAttributesConfigModal :show="showAttributesModal" @close="handleAttributesModalClose" />
+
+    <!-- 用户出租收益明细弹窗 -->
+    <div
+      v-if="showRentalLedgerModal && rentalLedgerUser"
+      class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+      @click.self="showRentalLedgerModal = false"
+    >
+      <div class="w-full max-w-3xl rounded-xl bg-white p-5 shadow-2xl dark:bg-dark-800">
+        <div class="flex items-center justify-between border-b border-gray-100 pb-3 dark:border-dark-700">
+          <div>
+            <h3 class="text-base font-semibold text-gray-900 dark:text-white">
+              出租收益明细 · {{ rentalLedgerUser.email }}
+            </h3>
+            <p class="mt-0.5 text-xs text-gray-500 dark:text-dark-400">
+              可用收益 <span class="font-semibold text-teal-600 dark:text-teal-400">${{ formatWalletAmount(rentalLedgerUser.rental_balance ?? 0) }}</span>
+              · 冻结中（1~2天观察期） <span class="font-semibold text-amber-600 dark:text-amber-400">${{ formatWalletAmount(rentalLedgerUser.rental_frozen_balance ?? 0) }}</span>
+            </p>
+          </div>
+          <button type="button" class="text-sm text-gray-400 hover:text-gray-600" @click="showRentalLedgerModal = false">✕</button>
+        </div>
+        <div class="mt-4 max-h-96 overflow-y-auto">
+          <div v-if="rentalLedgersLoading" class="py-8 text-center text-sm text-gray-400">加载中...</div>
+          <table v-else class="min-w-full divide-y divide-gray-200 text-xs dark:divide-dark-700">
+            <thead class="bg-gray-50 text-left text-gray-500 dark:bg-dark-700/50 dark:text-dark-300">
+              <tr>
+                <th class="px-3 py-2">时间 / 模型</th>
+                <th class="px-3 py-2">买方实付</th>
+                <th class="px-3 py-2">抽成 / 卖方净得</th>
+                <th class="px-3 py-2">状态 / 解冻时间</th>
+                <th class="px-3 py-2 text-right">操作</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-gray-100 dark:divide-dark-700">
+              <tr v-for="l in rentalLedgers" :key="l.id">
+                <td class="px-3 py-2">
+                  <div class="font-medium text-gray-900 dark:text-white">{{ l.model }}</div>
+                  <div class="text-gray-400">{{ formatDateTime(l.created_at) }}</div>
+                </td>
+                <td class="px-3 py-2 tabular-nums">${{ Number(l.buyer_paid_amount).toFixed(4) }}</td>
+                <td class="px-3 py-2 tabular-nums">
+                  <div class="text-gray-400">抽 {{ Math.round(l.platform_fee_rate * 100) }}% (${{ Number(l.platform_fee_amount).toFixed(4) }})</div>
+                  <div class="font-semibold text-teal-600 dark:text-teal-400">+${{ Number(l.seller_net_amount).toFixed(4) }}</div>
+                </td>
+                <td class="px-3 py-2">
+                  <span
+                    class="rounded px-1.5 py-0.5 font-medium"
+                    :class="{
+                      'bg-amber-50 text-amber-700 dark:bg-amber-900/30 dark:text-amber-300': l.status === 'frozen',
+                      'bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300': l.status === 'settled',
+                      'bg-red-50 text-red-700 dark:bg-red-900/30 dark:text-red-300': l.status === 'forfeited'
+                    }"
+                  >
+                    {{ l.status === 'frozen' ? '冻结中' : l.status === 'settled' ? '已解冻' : '已罚没' }}
+                  </span>
+                  <div class="mt-0.5 text-[11px] text-gray-400">
+                    {{ l.status === 'frozen' ? formatDateTime(l.unlock_at) : l.forfeit_reason || (l.settled_at ? formatDateTime(l.settled_at) : '-') }}
+                  </div>
+                </td>
+                <td class="px-3 py-2 text-right">
+                  <button
+                    v-if="l.status === 'frozen'"
+                    type="button"
+                    class="text-red-600 hover:underline"
+                    @click="handleForfeitUserLedger(l)"
+                  >
+                    罚没
+                  </button>
+                  <span v-else class="text-gray-300">-</span>
+                </td>
+              </tr>
+              <tr v-if="rentalLedgers.length === 0">
+                <td colspan="5" class="py-8 text-center text-gray-400">该用户暂无出租收益流水</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
   </AppLayout>
 </template>
 
@@ -919,6 +1020,11 @@ import Icon from '@/components/icons/Icon.vue'
 
 const { t } = useI18n()
 import { adminAPI } from '@/api/admin'
+import {
+  forfeitTokenRentalLedger,
+  listTokenRentalLedgers,
+  type RentalEarningLedgerItem
+} from '@/api/admin/tokenRental'
 import type { AdminUser, AdminGroup, UserAttributeDefinition } from '@/types'
 import type { BatchUserUsageStats } from '@/api/admin/dashboard'
 import type { PlatformQuotaItem } from '@/api/admin/users'
@@ -1013,6 +1119,7 @@ const allColumns = computed<Column[]>(() => [
   { key: 'subscriptions', label: t('admin.users.columns.subscriptions'), sortable: false },
   { key: 'balance', label: t('admin.users.columns.balance'), sortable: true },
   { key: 'welfare_balance', label: t('admin.users.columns.welfareBalance'), sortable: true },
+  { key: 'rental_balance', label: t('admin.users.columns.rentalBalance'), sortable: true },
   { key: 'agent_invite_count', label: t('admin.users.columns.agentInvites'), sortable: true },
   { key: 'balance_platform_quota', label: t('admin.users.columns.balancePlatformQuota'), sortable: false },
   { key: 'usage', label: t('admin.users.columns.usage'), sortable: false },
@@ -1166,7 +1273,7 @@ const emailListQuery = ref('')
 const USER_SORT_STORAGE_KEY = 'admin-users-table-sort'
 const loadInitialSortState = (): { sort_by: string; sort_order: 'asc' | 'desc' } => {
   const fallback = { sort_by: 'created_at', sort_order: 'desc' as 'asc' | 'desc' }
-  const sortable = new Set(['email', 'id', 'username', 'role', 'balance', 'welfare_balance', 'agent_invite_count', 'concurrency', 'status', 'last_used_at', 'last_active_at', 'created_at'])
+  const sortable = new Set(['email', 'id', 'username', 'role', 'balance', 'welfare_balance', 'rental_balance', 'agent_invite_count', 'concurrency', 'status', 'last_used_at', 'last_active_at', 'created_at'])
   try {
     const raw = localStorage.getItem(USER_SORT_STORAGE_KEY)
     if (!raw) return fallback
@@ -1645,6 +1752,40 @@ const balanceOperation = ref<'add' | 'subtract'>('add')
 
 // Balance History modal state
 const showBalanceHistoryModal = ref(false)
+const showRentalLedgerModal = ref(false)
+const rentalLedgerUser = ref<AdminUser | null>(null)
+const rentalLedgers = ref<RentalEarningLedgerItem[]>([])
+const rentalLedgersLoading = ref(false)
+
+const openRentalLedgerModal = async (user: AdminUser) => {
+  rentalLedgerUser.value = user
+  showRentalLedgerModal.value = true
+  rentalLedgersLoading.value = true
+  try {
+    const res = await listTokenRentalLedgers({ seller_user_id: user.id, page: 1, page_size: 50 })
+    rentalLedgers.value = res.items || []
+  } catch (err: any) {
+    appStore.showError(err?.message || '加载出租收益流水失败')
+    rentalLedgers.value = []
+  } finally {
+    rentalLedgersLoading.value = false
+  }
+}
+
+const handleForfeitUserLedger = async (ledger: RentalEarningLedgerItem) => {
+  const reason = window.prompt(`确认罚没冻结收益 $${Number(ledger.seller_net_amount).toFixed(4)}？请输入原因：`, '风控核查异常')
+  if (!reason) return
+  try {
+    await forfeitTokenRentalLedger(ledger.id, reason)
+    appStore.showSuccess('已罚没该笔冻结收益')
+    if (rentalLedgerUser.value) {
+      await openRentalLedgerModal(rentalLedgerUser.value)
+    }
+    loadUsers()
+  } catch (err: any) {
+    appStore.showError(err?.message || '罚没失败')
+  }
+}
 const balanceHistoryUser = ref<AdminUser | null>(null)
 const showBatchAddGroupModal = ref(false)
 const showBatchBalanceModal = ref(false)

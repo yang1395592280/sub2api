@@ -54,6 +54,21 @@ func (s *adminServiceImpl) ListUsers(ctx context.Context, page, pageSize int, fi
 				}
 			}
 		}
+		if rentalReader, ok := s.userRepo.(interface {
+			GetRentalBalancesByUserIDs(ctx context.Context, userIDs []int64) (map[int64]UserRentalBalanceSummary, error)
+		}); ok {
+			if rentalStats, rErr := rentalReader.GetRentalBalancesByUserIDs(ctx, userIDs); rErr != nil {
+				logger.LegacyPrintf("service.admin", "failed to load user rental balances in batch: err=%v", rErr)
+			} else {
+				for i := range users {
+					if rs, exists := rentalStats[users[i].ID]; exists {
+						users[i].RentalBalance = rs.RentalBalance
+						users[i].RentalFrozenBalance = rs.RentalFrozenBalance
+						users[i].RentalBanned = rs.RentalBanned
+					}
+				}
+			}
+		}
 	}
 	// 批量加载用户专属分组倍率
 	if s.userGroupRateRepo != nil && len(users) > 0 {

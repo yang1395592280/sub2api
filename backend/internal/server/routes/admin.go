@@ -95,6 +95,20 @@ func RegisterAdminRoutes(
 			feedbackAdmin.GET("", h.Admin.LoomexAgent.ListFeedbacks)
 			feedbackAdmin.PATCH("/:id", h.Admin.LoomexAgent.ReplyFeedback)
 		}
+		if h.Admin.TokenRental != nil {
+			rentalAdmin := admin.Group("/token-rental")
+			rentalAdmin.GET("/overview", h.Admin.TokenRental.GetOverview)
+			rentalAdmin.PUT("/settings", h.Admin.TokenRental.UpdateSettings)
+			rentalAdmin.POST("/bootstrap", h.Admin.TokenRental.BootstrapPoolAndGroup)
+			rentalAdmin.GET("/accounts", h.Admin.TokenRental.ListAccounts)
+			rentalAdmin.POST("/accounts/:id/status", h.Admin.TokenRental.UpdateAccountStatus)
+			rentalAdmin.POST("/accounts/:id/probe", h.Admin.TokenRental.ProbeAccount)
+			rentalAdmin.GET("/ledgers", h.Admin.TokenRental.ListLedgers)
+			rentalAdmin.POST("/ledgers/:id/forfeit", h.Admin.TokenRental.ForfeitLedger)
+			rentalAdmin.POST("/users/:id/ban", h.Admin.TokenRental.SetUserRentalBan)
+			rentalAdmin.POST("/buyers/:id/ban", h.Admin.TokenRental.SetBuyerRentalBan)
+			rentalAdmin.GET("/risk-events", h.Admin.TokenRental.ListRiskEvents)
+		}
 
 		// 分组管理
 		registerGroupRoutes(admin, h)

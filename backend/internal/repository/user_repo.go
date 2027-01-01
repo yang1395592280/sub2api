@@ -700,6 +700,9 @@ func userListOrder(params pagination.PaginationParams) []func(*entsql.Selector) 
 	if sortBy == "welfare_balance" {
 		return userWelfareBalanceOrder(sortOrder)
 	}
+	if sortBy == "rental_balance" {
+		return userRentalBalanceOrder(sortOrder)
+	}
 	if sortBy == "agent_invite_count" {
 		return userAgentInviteCountOrder(sortOrder)
 	}
@@ -937,6 +940,47 @@ func (r *userRepository) GetAgentInviteStatsByUserIDs(ctx context.Context, userI
 	}
 
 	return result, nil
+}
+
+func userRentalBalanceOrder(sortOrder string) []func(*entsql.Selector) {
+	direction, tieOrder := "DESC", entsql.Desc
+	if sortOrder == pagination.SortOrderAsc {
+		direction, tieOrder = "ASC", entsql.Asc
+	}
+	return []func(*entsql.Selector){func(s *entsql.Selector) {
+		userID := s.C(dbuser.FieldID)
+		expr := fmt.Sprintf("(COALESCE(rental_balance, 0) + COALESCE(rental_frozen_balance, 0)) %s", direction)
+		s.OrderExpr(entsql.Expr(expr))
+		s.OrderBy(tieOrder(userID))
+	}}
+}
+
+// GetRentalBalancesByUserIDs 批量读取 users 表中独立的出租可用收益、冻结收益与禁用标记。
+func (r *userRepository) GetRentalBalancesByUserIDs(ctx context.Context, userIDs []int64) (map[int64]service.UserRentalBalanceSummary, error) {
+	result := make(map[int64]service.UserRentalBalanceSummary, len(userIDs))
+	if len(userIDs) == 0 || r.sql == nil {
+		return result, nil
+	}
+	rows, err := r.sql.QueryContext(ctx, `
+		SELECT id,
+		       COALESCE(rental_balance, 0)::double precision,
+		       COALESCE(rental_frozen_balance, 0)::double precision,
+		       COALESCE(rental_banned, FALSE)
+		FROM users
+		WHERE id = ANY($1)
+	`, pq.Array(userIDs))
+	if err != nil {
+		return result, err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var uid int64
+		var s service.UserRentalBalanceSummary
+		if scanErr := rows.Scan(&uid, &s.RentalBalance, &s.RentalFrozenBalance, &s.RentalBanned); scanErr == nil {
+			result[uid] = s
+		}
+	}
+	return result, rows.Err()
 }
 
 func userAgentInviteCountOrder(sortOrder string) []func(*entsql.Selector) {

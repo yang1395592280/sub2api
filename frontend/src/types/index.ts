@@ -91,6 +91,9 @@ export interface User {
   liyu_balance?: number
   gift_balance?: number
   welfare_balance?: number
+  rental_balance?: number
+  rental_frozen_balance?: number
+  rental_banned?: boolean
   available_balance?: number
   wallet_usage_policy?: { paid_units: number; welfare_units: number }
   frozen_balance?: number // Balance currently held by async batch jobs

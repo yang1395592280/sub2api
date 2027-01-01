@@ -41,6 +41,10 @@ func RegisterUserRoutes(
 		wsGroup.Use(gin.HandlerFunc(jwtAuth))
 		wsGroup.Use(middleware.BackendModeUserGuard(settingService))
 		wsGroup.GET("/ws", h.LoomexAgent.SyncWebSocket)
+		if h.TokenRental != nil {
+			wsGroup.GET("/rental/ws", h.TokenRental.NodeWebSocket)
+			wsGroup.GET("/rental/stream", h.TokenRental.NodeEventStream)
+		}
 	}
 
 	// Breakroom online Dou Dizhu (free multiplayer lobby & server-authoritative match hub).
@@ -108,6 +112,25 @@ func RegisterUserRoutes(
 					agent.GET("/briefings", h.LoomexAgent.ListDailyBriefings)
 					agent.POST("/briefings/:id/read", h.LoomexAgent.MarkDailyBriefingRead)
 					agent.POST("/briefings/read-all", h.LoomexAgent.MarkAllDailyBriefingsRead)
+					if h.TokenRental != nil {
+						rental := agent.Group("/rental")
+						{
+							rental.GET("/market", h.TokenRental.GetMarketOverview)
+							rental.GET("/buyer/records", h.TokenRental.ListBuyerRecords)
+							rental.GET("/seller/dashboard", h.TokenRental.GetSellerDashboard)
+							rental.POST("/seller/accounts", h.TokenRental.UpsertSellerAccount)
+							rental.POST("/seller/accounts/:id/toggle", h.TokenRental.ToggleSellerAccount)
+							rental.POST("/seller/accounts/pause-all", h.TokenRental.PauseAllSellerAccounts)
+							rental.POST("/seller/accounts/:id/probe", h.TokenRental.TriggerSellerAccountProbe)
+							rental.GET("/seller/ledgers", h.TokenRental.ListSellerLedgers)
+							rental.POST("/node/sync", h.TokenRental.NodeSync)
+							rental.POST("/node/heartbeat", h.TokenRental.NodeHeartbeat)
+							rental.POST("/node/drain", h.TokenRental.NodeDrain)
+							rental.POST("/tasks/:dispatch_id/ack", h.TokenRental.TaskAck)
+							rental.POST("/tasks/:dispatch_id/stream", h.TokenRental.TaskStreamUpload)
+							rental.POST("/tasks/:dispatch_id/error", h.TokenRental.TaskError)
+						}
+					}
 				}
 				feedback := authenticated.Group("/feedback")
 				{

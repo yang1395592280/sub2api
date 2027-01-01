@@ -38,6 +38,9 @@ type UsageBillingCommand struct {
 	MediaType           string
 
 	BalanceCost         float64
+	// PaidBalanceOnly 为 true 时仅允许扣减用户真实充值余额（users.balance），严禁动用任何福利余额。
+	// 用于社区 Token 出租分组，杜绝福利余额洗现金套利。
+	PaidBalanceOnly     bool
 	SubscriptionCost    float64
 	APIKeyQuotaCost     float64
 	APIKeyRateLimitCost float64

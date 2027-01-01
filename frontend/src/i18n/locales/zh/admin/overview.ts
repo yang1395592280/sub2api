@@ -625,6 +625,7 @@ export default {
         subscriptions: '订阅分组',
         balance: '充值余额',
         welfareBalance: '福利余额',
+        rentalBalance: '出租收益',
         agentInvites: 'Agent 邀请',
         agentInvitesUnit: '人',
         agentInvitesRewarded: '首用达标',

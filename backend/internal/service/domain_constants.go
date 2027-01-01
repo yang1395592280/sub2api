@@ -181,9 +181,16 @@ const (
 	AccountTypeSetupToken     = domain.AccountTypeSetupToken     // Setup Token类型账号（inference only scope）
 	AccountTypeAPIKey         = domain.AccountTypeAPIKey         // API Key类型账号
 	AccountTypeUpstream       = domain.AccountTypeUpstream       // 上游透传类型账号（通过 Base URL + API Key 连接上游）
-	AccountTypeBedrock        = domain.AccountTypeBedrock        // AWS Bedrock 类型账号（通过 SigV4 签名或 API Key 连接 Bedrock，由 credentials.auth_mode 区分）
-	AccountTypeServiceAccount = domain.AccountTypeServiceAccount // Google Service Account 类型账号（用于 Vertex AI）
+	AccountTypeBedrock         = domain.AccountTypeBedrock         // AWS Bedrock 类型账号（通过 SigV4 签名或 API Key 连接 Bedrock，由 credentials.auth_mode 区分）
+	AccountTypeServiceAccount  = domain.AccountTypeServiceAccount  // Google Service Account 类型账号（用于 Vertex AI）
+	AccountTypeAgentRentalPool = domain.AccountTypeAgentRentalPool // 社区在线算力出租池虚拟上游账号（兼容池模式）
+	AccountTypeAgentRentalNode = domain.AccountTypeAgentRentalNode // 社区卖家上架账号 1:1 同步镜像上游账号（通过 Loomex Agent 本地代理调度）
 )
+
+// IsTokenRentalAccountType 判断是否为社区 Token 出租上游账号（单节点 1:1 镜像或池入口）。
+func IsTokenRentalAccountType(accountType string) bool {
+	return accountType == AccountTypeAgentRentalNode || accountType == AccountTypeAgentRentalPool
+}
 
 // Redeem type constants
 const (

@@ -805,6 +805,12 @@ const routes: RouteRecordRaw[] = [
     meta: { requiresAuth: true, requiresAdmin: true, title: 'Loomex Agent 运营中心' }
   },
   {
+    path: '/admin/token-rental',
+    name: 'AdminTokenRental',
+    component: () => import('@/views/admin/TokenRentalAdminView.vue'),
+    meta: { requiresAuth: true, requiresAdmin: true, title: '算力交易管控' }
+  },
+  {
     path: '/admin/zenxiang-liyu',
     name: 'AdminZenxiangLiyu',
     component: () => import('@/views/admin/ZenxiangLiyuAdminView.vue'),

@@ -60,6 +60,7 @@ func ProvideAdminHandlers(
 	sizeBetHandler *admin.SizeBetHandler,
 	gameCenterHandler *admin.GameCenterHandler,
 	loomexAgentHandler *admin.LoomexAgentHandler,
+	tokenRentalHandler *admin.TokenRentalHandler,
 	upstreamBillingProbe *service.UpstreamBillingProbeService,
 	ollamaCloudUsage *service.OllamaCloudUsageService,
 	opencodeGoUsage *service.OpenCodeGoUsageService,
@@ -115,6 +116,7 @@ func ProvideAdminHandlers(
 		SizeBet:                sizeBetHandler,
 		GameCenter:             gameCenterHandler,
 		LoomexAgent:            loomexAgentHandler,
+		TokenRental:            tokenRentalHandler,
 	}
 }
 
@@ -295,6 +297,7 @@ func ProvideHandlers(
 	sizeBetHandler *SizeBetHandler,
 	gameCenterHandler *GameCenterHandler,
 	loomexAgentHandler *LoomexAgentHandler,
+	tokenRentalHandler *TokenRentalHandler,
 	_ *service.IdempotencyCoordinator,
 	_ *service.IdempotencyCleanupService,
 	_ *service.OpenAIQuotaAutoResetService,
@@ -330,6 +333,7 @@ func ProvideHandlers(
 		SizeBet:          sizeBetHandler,
 		GameCenter:       gameCenterHandler,
 		LoomexAgent:      loomexAgentHandler,
+		TokenRental:      tokenRentalHandler,
 	}
 }
 
@@ -344,6 +348,8 @@ var ProviderSet = wire.NewSet(
 	admin.NewCheckinHandler,
 	NewLoomexAgentHandler,
 	admin.NewLoomexAgentHandler,
+	NewTokenRentalHandler,
+	admin.NewTokenRentalHandler,
 	NewMCPOAuthHandler,
 	NewAPIKeyHandler,
 	NewUsageHandler,

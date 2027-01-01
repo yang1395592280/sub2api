@@ -419,7 +419,7 @@ func normalizeGroupRole(role string) (string, error) {
 	if role == "" {
 		return GroupRoleStandard, nil
 	}
-	if role != GroupRoleStandard && role != GroupRoleSelfHostedPool {
+	if role != GroupRoleStandard && role != GroupRoleSelfHostedPool && role != GroupRoleTokenRental {
 		return "", infraerrors.Newf(http.StatusBadRequest, "INVALID_GROUP_ROLE", "unsupported group role %q", role)
 	}
 	return role, nil

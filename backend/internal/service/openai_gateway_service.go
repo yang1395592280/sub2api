@@ -339,6 +339,8 @@ type OpenAIForwardResult struct {
 	SearchCount int
 	// AudioUsage carries Voice billing units when present.
 	AudioUsage *AudioUsage
+	// RentalDispatch carries community token rental node metadata for seller frozen settlement.
+	RentalDispatch *RentalDispatchMeta
 
 	wsReplayInput                []json.RawMessage
 	wsReplayInputExists          bool
@@ -572,7 +574,8 @@ type OpenAIGatewayService struct {
 	openaiCodexTurnStateOrigins sync.Map
 	openaiCodexTurnStateWrites  atomic.Uint64
 	// openaiCodexTickets: accountID\x00model → *openAICodexTicket，292 长度门票。
-	openaiCodexTickets           sync.Map
+	openaiCodexTickets sync.Map
+	tokenRentalService *TokenRentalService
 	openaiCodexTicketFlight      singleflight.Group
 	openaiCodexTicketLifecycleMu sync.Mutex
 	openaiCodexTicketCancel      context.CancelFunc
@@ -1213,6 +1216,29 @@ func getAPIKeyIDFromContext(c *gin.Context) int64 {
 		return 0
 	}
 	return apiKey.ID
+}
+
+func getBuyerUserIDFromContext(c *gin.Context) int64 {
+	if c == nil {
+		return 0
+	}
+	v, exists := c.Get("api_key")
+	if !exists {
+		return 0
+	}
+	apiKey, ok := v.(*APIKey)
+	if !ok || apiKey == nil || apiKey.User == nil {
+		return 0
+	}
+	return apiKey.User.ID
+}
+
+// SetTokenRentalService 注入社区 Token 出租调度服务，用于转发 agent_rental_pool 虚拟上游账号流量。
+func (s *OpenAIGatewayService) SetTokenRentalService(svc *TokenRentalService) {
+	if s == nil {
+		return
+	}
+	s.tokenRentalService = svc
 }
 
 // isolateOpenAISessionID 将 apiKeyID 混入 session 标识符，

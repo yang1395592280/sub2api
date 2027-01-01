@@ -18,9 +18,12 @@ type User struct {
 	FrozenBalance     float64                   `json:"frozen_balance"`
 	CheckinBalance    float64                   `json:"checkin_balance"`
 	LiyuBalance       float64                   `json:"liyu_balance"`
-	GiftBalance       float64                   `json:"gift_balance"`
-	WelfareBalance    float64                   `json:"welfare_balance"`
-	AvailableBalance  float64                   `json:"available_balance"`
+	GiftBalance         float64                   `json:"gift_balance"`
+	WelfareBalance      float64                   `json:"welfare_balance"`
+	RentalBalance       float64                   `json:"rental_balance"`
+	RentalFrozenBalance float64                   `json:"rental_frozen_balance"`
+	RentalBanned        bool                      `json:"rental_banned"`
+	AvailableBalance    float64                   `json:"available_balance"`
 	WalletUsagePolicy service.WalletUsagePolicy `json:"wallet_usage_policy"`
 	Concurrency       int                       `json:"concurrency"`
 	Status            string                    `json:"status"`

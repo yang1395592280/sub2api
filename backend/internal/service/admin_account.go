@@ -699,7 +699,7 @@ func (s *adminServiceImpl) CreateAccount(ctx context.Context, input *CreateAccou
 	}
 
 	// 检查混合渠道风险（除非用户已确认）
-	if err := s.validateAccountGroupRoles(ctx, input.Platform, groupIDs); err != nil {
+	if err := s.validateAccountGroupRoles(ctx, input.Platform, input.Type, groupIDs); err != nil {
 		return nil, err
 	}
 	if len(groupIDs) > 0 && !input.SkipMixedChannelCheck {
@@ -1382,18 +1382,19 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 		cachedTargets = loaded
 	}
 	if input.GroupIDs != nil {
-		validatedPlatforms := make(map[string]struct{})
+		validatedPairs := make(map[string]struct{})
 		for _, target := range cachedTargets {
 			if target == nil {
 				continue
 			}
-			if _, ok := validatedPlatforms[target.Platform]; ok {
+			pairKey := target.Platform + ":" + target.Type
+			if _, ok := validatedPairs[pairKey]; ok {
 				continue
 			}
-			if err := s.validateAccountGroupRoles(ctx, target.Platform, *input.GroupIDs); err != nil {
+			if err := s.validateAccountGroupRoles(ctx, target.Platform, target.Type, *input.GroupIDs); err != nil {
 				return nil, err
 			}
-			validatedPlatforms[target.Platform] = struct{}{}
+			validatedPairs[pairKey] = struct{}{}
 		}
 	}
 	targetsByID := make(map[int64]*Account, len(cachedTargets))
@@ -2313,7 +2314,7 @@ func (s *adminServiceImpl) ForceAntigravityPrivacy(ctx context.Context, account 
 	return mode
 }
 
-func (s *adminServiceImpl) validateAccountGroupRoles(ctx context.Context, accountPlatform string, groupIDs []int64) error {
+func (s *adminServiceImpl) validateAccountGroupRoles(ctx context.Context, accountPlatform, accountType string, groupIDs []int64) error {
 	for _, groupID := range groupIDs {
 		group, err := s.groupRepo.GetByIDLite(ctx, groupID)
 		if err != nil {
@@ -2321,6 +2322,10 @@ func (s *adminServiceImpl) validateAccountGroupRoles(ctx context.Context, accoun
 		}
 		if group.IsSelfHostedPool() && accountPlatform != PlatformOpenAI {
 			return infraerrors.BadRequest("SELF_HOSTED_POOL_ACCOUNT_PLATFORM_MISMATCH", "only openai accounts can be added to a self-hosted account pool")
+		}
+		// 安全硬锁：社区算力出租镜像账号/虚拟池账号只能挂到社区出租专用分组（禁福利余额、不叠88折）
+		if IsTokenRentalAccountType(accountType) && !group.IsTokenRental() {
+			return ErrTokenRentalAccountGroupMismatch
 		}
 	}
 	return nil

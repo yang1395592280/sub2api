@@ -18,11 +18,14 @@ type User struct {
 	AvatarSHA256      string
 	PasswordHash      string
 	Role              string
-	Balance           float64
-	FrozenBalance     float64
-	CheckinBalance    float64
-	LiyuBalance       float64
-	GiftBalance       float64
+	Balance             float64
+	FrozenBalance       float64
+	CheckinBalance      float64
+	LiyuBalance         float64
+	GiftBalance         float64
+	RentalBalance       float64
+	RentalFrozenBalance float64
+	RentalBanned        bool
 	WalletUsagePolicy *WalletUsagePolicy
 	Concurrency       int
 	Status            string
@@ -77,6 +80,12 @@ type User struct {
 
 	APIKeys       []APIKey
 	Subscriptions []UserSubscription
+}
+
+type UserRentalBalanceSummary struct {
+	RentalBalance       float64
+	RentalFrozenBalance float64
+	RentalBanned        bool
 }
 
 type OpenAIAutoCheapestUser struct {

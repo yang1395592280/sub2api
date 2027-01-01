@@ -647,6 +647,7 @@ export default {
         subscriptions: 'Subscriptions',
         balance: 'Paid Balance',
         welfareBalance: 'Promotional Balance',
+        rentalBalance: 'Rental Earnings',
         agentInvites: 'Agent Invites',
         agentInvitesUnit: 'users',
         agentInvitesRewarded: 'Rewarded',

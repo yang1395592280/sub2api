@@ -87,6 +87,18 @@ func chargeWallet(ctx context.Context, q sqlExecutor, userID int64, amount float
 	return after, debit, before.Paid >= debit.Paid, err
 }
 
+// chargePaidOnlyWallet 仅扣减用户真实充值余额（users.balance），绝不动用签到/礼遇/赠送福利余额。
+func chargePaidOnlyWallet(ctx context.Context, q sqlExecutor, userID int64, amount float64, requestID string, apiKeyID int64) (service.WalletBalance, service.WalletBalance, bool, error) {
+	before, err := lockWallet(ctx, q, userID)
+	if err != nil {
+		return before, service.WalletBalance{}, false, err
+	}
+	debit := service.WalletBalance{Paid: service.QuantizeUsageBillingAmount(amount)}
+	delta := service.WalletBalance{Paid: -debit.Paid}
+	after, err := applyWalletDelta(ctx, q, userID, delta, "usage", requestID, apiKeyID, nil, "token_rental_paid_only")
+	return after, debit, before.Paid >= debit.Paid, err
+}
+
 func scanWalletHold(ctx context.Context, tx *sql.Tx, batchID string, userID int64) (service.WalletBalance, bool, error) {
 	var w service.WalletBalance
 	var settled bool

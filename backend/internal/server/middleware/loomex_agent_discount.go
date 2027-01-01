@@ -38,6 +38,13 @@ func LoomexAgentDiscountMiddleware(agentService *service.LoomexAgentService) gin
 
 		clientIP := SecurityClientIP(c)
 
+		// 社区算力出租分组本身为低价共享池，不叠加 Agent 88 折，保证平台抽成与防套利边界。
+		if apiKey.Group != nil && apiKey.Group.IsTokenRental() {
+			c.Header(service.LoomexAgentHeaderDiscount, "none")
+			c.Next()
+			return
+		}
+
 		// Exclusive CLI-only groups (e.g. Claude Code only) are never eligible for Loomex Agent discount.
 		if apiKey.Group != nil && apiKey.Group.ClaudeCodeOnly {
 			logger.FromContext(c.Request.Context()).Warn("loomex agent discount rejected",

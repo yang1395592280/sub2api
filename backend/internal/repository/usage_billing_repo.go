@@ -190,7 +190,17 @@ func (r *usageBillingRepository) applyUsageBillingEffects(ctx context.Context, t
 	}
 
 	if cmd.BalanceCost > 0 {
-		after, debit, sufficient, err := chargeWallet(ctx, tx, cmd.UserID, cmd.BalanceCost, cmd.RequestID, cmd.APIKeyID)
+		var (
+			after      service.WalletBalance
+			debit      service.WalletBalance
+			sufficient bool
+			err        error
+		)
+		if cmd.PaidBalanceOnly {
+			after, debit, sufficient, err = chargePaidOnlyWallet(ctx, tx, cmd.UserID, cmd.BalanceCost, cmd.RequestID, cmd.APIKeyID)
+		} else {
+			after, debit, sufficient, err = chargeWallet(ctx, tx, cmd.UserID, cmd.BalanceCost, cmd.RequestID, cmd.APIKeyID)
+		}
 		if err != nil {
 			return err
 		}

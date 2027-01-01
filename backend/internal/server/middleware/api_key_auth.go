@@ -272,6 +272,11 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 					return
 				}
 			} else {
+				// 社区 Token 出租分组仅允许使用真实充值余额（users.balance），严禁使用福利余额抵扣
+				if apiKey.Group != nil && apiKey.Group.IsTokenRental() && apiKeyBalanceBelowAuthThreshold(apiKey.User.Balance, cfg) {
+					AbortWithError(c, 403, "RENTAL_PAID_BALANCE_REQUIRED", "社区出租分组仅支持使用真实充值余额（不支持福利余额），请先充值或切换官方分组")
+					return
+				}
 				// 非订阅模式 或 订阅模式但 subscriptionService 未注入：回退到余额检查
 				if apiKeyBalanceBelowAuthThreshold(apiKey.User.Balance, cfg) {
 					AbortWithError(c, 403, "INSUFFICIENT_BALANCE", "Insufficient account balance")

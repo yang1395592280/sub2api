@@ -23,6 +23,12 @@ const MinUpstreamBalanceRefreshIntervalSeconds = 60
 const (
 	GroupRoleStandard       = "standard"
 	GroupRoleSelfHostedPool = "self_hosted_pool"
+	GroupRoleTokenRental    = "token_rental"
+)
+
+var ErrTokenRentalAccountGroupMismatch = infraerrors.BadRequest(
+	"TOKEN_RENTAL_ACCOUNT_GROUP_MISMATCH",
+	"社区算力出租池虚拟上游账号（agent_rental_pool）仅允许绑定到社区出租专用分组（group_role=token_rental），严禁挂入允许福利余额或 88 折的普通分组",
 )
 
 var ErrSelfHostedPoolNotAssignable = infraerrors.BadRequest(
@@ -186,6 +192,10 @@ func (g *Group) IsActive() bool {
 
 func (g *Group) IsSelfHostedPool() bool {
 	return g != nil && g.GroupRole == GroupRoleSelfHostedPool
+}
+
+func (g *Group) IsTokenRental() bool {
+	return g != nil && g.GroupRole == GroupRoleTokenRental
 }
 
 func validateDirectlyAssignableGroup(group *Group) error {

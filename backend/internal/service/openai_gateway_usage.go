@@ -682,6 +682,18 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	}
 	writeUsageLogBestEffort(ctx, s.usageLogRepo, usageLog, "service.openai_gateway")
 
+	// 社区 Token 出租订单：在买方真实充值余额扣费成功后，按后台抽成率与冻结时长写入卖方冻结账本
+	if s.tokenRentalService != nil && result.RentalDispatch != nil && cost != nil && cost.ActualCost > 0 {
+		var ulogID *int64
+		if usageLog != nil && usageLog.ID > 0 {
+			id := usageLog.ID
+			ulogID = &id
+		}
+		if rErr := s.tokenRentalService.SettleRentalDispatchFromUsage(ctx, result.RentalDispatch, user.ID, cost.ActualCost, ulogID); rErr != nil {
+			logger.LegacyPrintf("service.openai_gateway", "settle rental dispatch failed: dispatch=%s err=%v", result.RentalDispatch.DispatchID, rErr)
+		}
+	}
+
 	return nil
 }
 

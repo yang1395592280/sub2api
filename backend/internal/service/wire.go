@@ -1049,6 +1049,7 @@ var ProviderSet = wire.NewSet(
 	NewUserDailyStatsService,
 	ProvideCheckinService,
 	NewLoomexAgentService,
+	NewTokenRentalService,
 	NewFeedbackService,
 	NewSizeBetService,
 	NewSizeBetAdminService,

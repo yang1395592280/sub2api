@@ -377,6 +377,7 @@ func buildUsageBillingCommand(requestID string, usageLog *UsageLog, p *postUsage
 		UserID:             p.User.ID,
 		AccountID:          p.Account.ID,
 		AccountType:        p.Account.Type,
+		PaidBalanceOnly:    (p.APIKey != nil && p.APIKey.Group != nil && p.APIKey.Group.IsTokenRental()) || (p.Account != nil && IsTokenRentalAccountType(p.Account.Type)),
 		RequestPayloadHash: strings.TrimSpace(p.RequestPayloadHash),
 	}
 	if usageLog != nil {
