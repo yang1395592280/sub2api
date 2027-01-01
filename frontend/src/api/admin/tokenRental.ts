@@ -21,6 +21,7 @@ export interface TokenRentalSettings {
   vision_audit_model: string
   vision_audit_api_key?: string
   vision_audit_api_key_set?: boolean
+  block_same_ip: boolean
 }
 
 export interface RentalMarketGroupInfo {

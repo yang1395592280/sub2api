@@ -373,12 +373,26 @@
             <input v-model.number="settingsForm.max_accounts_per_user" type="number" min="1" max="100" class="input mt-1 w-full" />
           </div>
           <div>
-            <label class="block text-xs font-medium text-gray-600 dark:text-dark-300">接单 ACK 超时（ms）</label>
-            <input v-model.number="settingsForm.ack_timeout_ms" type="number" min="200" max="5000" class="input mt-1 w-full" />
+            <label class="block text-xs font-medium text-gray-600 dark:text-dark-300">接单 ACK 基础超时（ms）</label>
+            <input v-model.number="settingsForm.ack_timeout_ms" type="number" min="200" max="15000" class="input mt-1 w-full" />
+            <p class="mt-1 text-[11px] text-gray-400">小文本默认 500ms 秒切，大图大包服务端会自动按字节叠加放宽至最高 15s</p>
           </div>
           <div>
             <label class="block text-xs font-medium text-gray-600 dark:text-dark-300">首字超时秒切（ms）</label>
-            <input v-model.number="settingsForm.first_byte_timeout_ms" type="number" min="1500" max="30000" class="input mt-1 w-full" />
+            <input v-model.number="settingsForm.first_byte_timeout_ms" type="number" min="1500" max="120000" class="input mt-1 w-full" />
+            <p class="mt-1 text-[11px] text-gray-400">多节点场景用于快速切号，最后一个节点自动保底 45s</p>
+          </div>
+          <div>
+            <label class="block text-xs font-medium text-gray-600 dark:text-dark-300">单次请求体大小上限（KB）</label>
+            <input v-model.number="maxBodyKB" type="number" min="64" max="10240" step="64" class="input mt-1 w-full" />
+            <p class="mt-1 text-[11px] text-gray-400">默认 1536 KB（1.5 MB），超限直接拒绝且不扣图片预审费</p>
+          </div>
+          <div class="flex items-center justify-between rounded-lg border border-gray-200 px-3 py-2 dark:border-dark-700">
+            <div>
+              <div class="text-xs font-medium text-gray-700 dark:text-dark-200">禁止同出口 IP 互相租用（反自刷）</div>
+              <div class="text-[11px] text-gray-400">关闭后允许同 Wi-Fi 下不同账号互相租用，仍严禁同账号自刷</div>
+            </div>
+            <input v-model="settingsForm.block_same_ip" type="checkbox" class="h-4 w-4 rounded border-gray-300 text-primary-600" />
           </div>
         </div>
         <!-- 买方破限 & Cyber 防护配置区（仅作用于 token_rental 出租分组） -->
@@ -771,13 +785,22 @@ const settingsForm = reactive<TokenRentalSettings>({
   vision_audit_base_url: '',
   vision_audit_model: 'gpt-4o-mini',
   vision_audit_api_key: '',
-  vision_audit_api_key_set: false
+  vision_audit_api_key_set: false,
+  block_same_ip: true
 })
 
 const feePercent = computed({
   get: () => Math.round(settingsForm.platform_fee_rate * 100),
   set: (v: number) => {
     settingsForm.platform_fee_rate = Math.max(0.01, Math.min(0.6, (Number(v) || 10) / 100))
+  }
+})
+
+const maxBodyKB = computed({
+  get: () => Math.round((settingsForm.max_body_bytes || 1572864) / 1024),
+  set: (v: number) => {
+    const kb = Math.max(64, Math.min(10240, Math.round(Number(v) || 1536)))
+    settingsForm.max_body_bytes = kb * 1024
   }
 })
 

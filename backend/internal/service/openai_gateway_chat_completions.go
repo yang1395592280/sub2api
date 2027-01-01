@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -110,6 +111,9 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 	defaultMappedModel string,
 	compatPromptCacheTenantIsolated bool,
 ) (result *OpenAIForwardResult, err error) {
+	if account != nil && IsTokenRentalAccountType(account.Type) {
+		return s.forwardChatCompletionsViaTokenRental(ctx, c, account, body, promptCacheKey)
+	}
 	rememberOpenCodeInboundBody(c, body)
 	beginUpstreamResponseModelObservation(c)
 	ClearActualOpenAIUpstreamEndpoint(c)
@@ -639,6 +643,157 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 	}
 
 	return result, handleErr
+}
+
+// forwardChatCompletionsViaTokenRental 让外部 OpenAI SDK / ChatBox / Cursor 等 /v1/chat/completions 客户端
+// 也能无缝调用社区算力出租分组：先将 Chat Completions 转为标准 Responses 载荷交由 TokenRentalService
+// 执行完整安全/图片预审/粘性路由/反向隧道转发，再通过 io.Pipe 复用原生 Chat Completions 转换器输出。
+func (s *OpenAIGatewayService) forwardChatCompletionsViaTokenRental(
+	ctx context.Context,
+	c *gin.Context,
+	account *Account,
+	body []byte,
+	promptCacheKey string,
+) (*OpenAIForwardResult, error) {
+	if s.tokenRentalService == nil {
+		writeRentalJSON(c, http.StatusServiceUnavailable, gin.H{"error": gin.H{"type": "service_unavailable", "message": "社区算力出租服务尚未启用"}})
+		return nil, errors.New("token rental service not configured")
+	}
+
+	startTime := time.Now()
+	isResponsesShape := !gjson.GetBytes(body, "messages").Exists() && gjson.GetBytes(body, "input").Exists()
+	originalModel := strings.TrimSpace(gjson.GetBytes(body, "model").String())
+	if originalModel == "" {
+		originalModel = "gpt-5.4"
+	}
+	clientStream := gjson.GetBytes(body, "stream").Bool()
+
+	var responsesBody []byte
+	var reasoningEffort string
+	if isResponsesShape {
+		var err error
+		responsesBody, err = sjson.SetBytes(body, "stream", true)
+		if err != nil {
+			responsesBody = body
+		}
+		reasoningEffort = strings.TrimSpace(gjson.GetBytes(responsesBody, "reasoning.effort").String())
+	} else {
+		var chatReq apicompat.ChatCompletionsRequest
+		if err := parseChatRequestForBridge(body, PlatformOpenAI, &chatReq); err != nil {
+			writeRentalJSON(c, http.StatusBadRequest, gin.H{"error": gin.H{"type": "invalid_request_error", "message": "invalid chat completions request: " + err.Error()}})
+			return nil, err
+		}
+		if strings.TrimSpace(chatReq.Model) != "" {
+			originalModel = strings.TrimSpace(chatReq.Model)
+		}
+		clientStream = chatReq.Stream
+		responsesReq, err := chatCompletionsToResponses(s.cfg, &chatReq)
+		if err != nil {
+			writeChatInputAudioValidationError(c, err)
+			return nil, fmt.Errorf("convert chat completions to responses: %w", err)
+		}
+		responsesReq.Model = originalModel
+		responsesReq.Stream = true
+		normalizeResponsesRequestServiceTier(responsesReq)
+		if responsesReq.Reasoning != nil {
+			reasoningEffort = strings.TrimSpace(responsesReq.Reasoning.Effort)
+		}
+		responsesBody, err = json.Marshal(responsesReq)
+		if err != nil {
+			return nil, fmt.Errorf("marshal responses request: %w", err)
+		}
+	}
+
+	if strings.TrimSpace(promptCacheKey) != "" && strings.TrimSpace(gjson.GetBytes(responsesBody, "prompt_cache_key").String()) == "" {
+		if patched, sErr := sjson.SetBytes(responsesBody, "prompt_cache_key", strings.TrimSpace(promptCacheKey)); sErr == nil {
+			responsesBody = patched
+		}
+	}
+
+	buyerUserID := getBuyerUserIDFromContext(c)
+	buyerIP := ""
+	if c != nil {
+		buyerIP = c.ClientIP()
+	}
+
+	pr, pw := io.Pipe()
+	firstByteCh := make(chan struct{})
+	var firstByteOnce atomic.Bool
+	type rentalDone struct {
+		res *OpenAIForwardResult
+		err error
+	}
+	doneCh := make(chan rentalDone, 1)
+
+	go func() {
+		res, err := s.tokenRentalService.ForwardOpenAIToStreamSink(
+			ctx, c, account, responsesBody, buyerUserID, buyerIP, pw,
+			func() {
+				if firstByteOnce.CompareAndSwap(false, true) {
+					close(firstByteCh)
+				}
+			},
+		)
+		if err != nil {
+			_ = pw.CloseWithError(err)
+		} else {
+			_ = pw.Close()
+		}
+		doneCh <- rentalDone{res: res, err: err}
+	}()
+
+	select {
+	case <-firstByteCh:
+	case d := <-doneCh:
+		_ = pr.Close()
+		if d.err != nil {
+			return nil, d.err
+		}
+		return d.res, nil
+	case <-ctx.Done():
+		_ = pr.Close()
+		return nil, ctx.Err()
+	}
+
+	respHeaders := make(http.Header)
+	respHeaders.Set("Content-Type", "text/event-stream; charset=utf-8")
+	respHeaders.Set("X-Loomex-Rental-Node", "community")
+	fakeResp := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     respHeaders,
+		Body:       pr,
+	}
+
+	var (
+		chatRes   *OpenAIForwardResult
+		handleErr error
+	)
+	if clientStream {
+		chatRes, handleErr = s.handleChatStreamingResponse(fakeResp, c, account, originalModel, originalModel, originalModel, reasoningEffort, 0, startTime, len(body))
+	} else {
+		chatRes, handleErr = s.handleChatBufferedStreamingResponse(fakeResp, c, account, originalModel, originalModel, originalModel, startTime)
+	}
+	_ = pr.Close()
+	rentalOutcome := <-doneCh
+	if handleErr != nil {
+		return nil, handleErr
+	}
+	if rentalOutcome.err != nil && chatRes == nil {
+		return nil, rentalOutcome.err
+	}
+	if rentalOutcome.res != nil {
+		if chatRes == nil {
+			chatRes = rentalOutcome.res
+		} else {
+			// 使用服务端独立 Tokenizer 核验后的用量与出租归属元数据，确保账本结算与 /v1/responses 完全一致
+			chatRes.Usage = rentalOutcome.res.Usage
+			chatRes.RentalDispatch = rentalOutcome.res.RentalDispatch
+			if chatRes.FirstTokenMs == nil {
+				chatRes.FirstTokenMs = rentalOutcome.res.FirstTokenMs
+			}
+		}
+	}
+	return chatRes, nil
 }
 
 var responsesInputStringValidationError = regexp.MustCompile(`^['"]loc['"]\s*:\s*\(\s*['"]body['"]\s*,\s*['"]input['"]\s*,\s*['"]str['"]\s*\)$`)

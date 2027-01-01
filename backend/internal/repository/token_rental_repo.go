@@ -210,7 +210,7 @@ func (r *tokenRentalRepository) ListSellerRentalAccounts(ctx context.Context, se
 		SELECT `+rentalAccountSelectCols+`
 		FROM rental_accounts ra
 		LEFT JOIN users u ON u.id = ra.seller_user_id
-		WHERE ra.seller_user_id = $1
+		WHERE ra.seller_user_id = $1 AND ra.status <> 'archived'
 		ORDER BY ra.id ASC
 	`, sellerUserID)
 	if err != nil {
@@ -230,7 +230,7 @@ func (r *tokenRentalRepository) ListSellerRentalAccounts(ctx context.Context, se
 
 func (r *tokenRentalRepository) CountSellerRentalAccounts(ctx context.Context, sellerUserID int64) (int, error) {
 	var cnt int
-	err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM rental_accounts WHERE seller_user_id = $1`, sellerUserID).Scan(&cnt)
+	err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM rental_accounts WHERE seller_user_id = $1 AND status <> 'archived'`, sellerUserID).Scan(&cnt)
 	return cnt, err
 }
 
@@ -248,6 +248,8 @@ func (r *tokenRentalRepository) ListAllRentalAccounts(ctx context.Context, statu
 		where = append(where, fmt.Sprintf("ra.status = $%d", argIdx))
 		args = append(args, s)
 		argIdx++
+	} else {
+		where = append(where, "ra.status <> 'archived'")
 	}
 	if q := strings.TrimSpace(search); q != "" {
 		like := "%" + q + "%"
@@ -298,6 +300,146 @@ func (r *tokenRentalRepository) UpdateRentalAccountStatus(ctx context.Context, i
 		WHERE id = $1
 	`, id, status, strings.TrimSpace(banReason))
 	return err
+}
+
+// DeleteSellerRentalAccount 卖方下架挂牌账号：
+// 1. 严禁删除被风控封禁的账号（防规避风控留痕）；
+// 2. 停用并软删除对应的 1:1 镜像上游账号（accounts）；
+// 3. 若该账号存在历史收益账本，采用 archived 状态归档以保护不可篡改流水（防止 ON DELETE CASCADE 误删账本），无流水时才物理删除。
+func (r *tokenRentalRepository) DeleteSellerRentalAccount(ctx context.Context, sellerUserID, accountID int64) (bool, error) {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var ownerID int64
+	var status string
+	var upstreamAccID sql.NullInt64
+	err = tx.QueryRowContext(ctx, `
+		SELECT seller_user_id, status, upstream_account_id
+		FROM rental_accounts
+		WHERE id = $1
+		FOR UPDATE
+	`, accountID).Scan(&ownerID, &status, &upstreamAccID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, errors.New("挂牌账号不存在")
+	}
+	if err != nil {
+		return false, err
+	}
+	if ownerID != sellerUserID {
+		return false, errors.New("forbidden")
+	}
+	if status == service.RentalAccountStatusBanned {
+		return false, errors.New("该账号已被风控封禁，无法自行删除")
+	}
+
+	if upstreamAccID.Valid && upstreamAccID.Int64 > 0 {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE accounts
+			SET status = 'inactive', schedulable = FALSE, deleted_at = NOW(), updated_at = NOW()
+			WHERE id = $1
+		`, upstreamAccID.Int64); err != nil {
+			return false, err
+		}
+	}
+
+	var ledgerCount int64
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM rental_earning_ledgers WHERE rental_account_id = $1`, accountID).Scan(&ledgerCount); err != nil {
+		return false, err
+	}
+
+	archived := false
+	if ledgerCount > 0 {
+		archived = true
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE rental_accounts
+			SET status = 'archived', upstream_account_id = NULL, updated_at = NOW()
+			WHERE id = $1
+		`, accountID); err != nil {
+			return false, err
+		}
+	} else {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM rental_accounts WHERE id = $1`, accountID); err != nil {
+			return false, err
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return archived, nil
+}
+
+// TransferRentalBalanceToPaidTx 原子将卖方已解冻出租收益（users.rental_balance）划转至真实充值余额（users.balance），
+// 同步写入 wallet_transactions 审计流水，保障账务可核验。
+func (r *tokenRentalRepository) TransferRentalBalanceToPaidTx(ctx context.Context, userID int64, amount float64, operationID, notes string) (*service.RentalTransferResult, error) {
+	if r == nil || r.db == nil || userID <= 0 {
+		return nil, errors.New("invalid user")
+	}
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var rentalBal float64
+	var banned bool
+	if err := tx.QueryRowContext(ctx, `
+		SELECT COALESCE(rental_balance, 0)::double precision, COALESCE(rental_banned, FALSE)
+		FROM users
+		WHERE id = $1 AND deleted_at IS NULL
+		FOR UPDATE
+	`, userID).Scan(&rentalBal, &banned); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, service.ErrUserNotFound
+		}
+		return nil, err
+	}
+	if banned {
+		return nil, errors.New("当前账号的出租权限已被风控冻结，暂无法划转出租收益")
+	}
+
+	transferAmt := amount
+	if transferAmt <= 0 {
+		transferAmt = rentalBal
+	}
+	transferAmt = service.QuantizeUsageBillingAmount(transferAmt)
+	if transferAmt < 0.01 {
+		return nil, errors.New("可划转的已解冻收益不足（最低 $0.01）")
+	}
+	if transferAmt > rentalBal+1e-9 {
+		return nil, fmt.Errorf("划转金额 $%.4f 超过当前已解冻可用收益 $%.4f", transferAmt, rentalBal)
+	}
+	if transferAmt > rentalBal {
+		transferAmt = rentalBal
+	}
+
+	var rentalAfter float64
+	if err := tx.QueryRowContext(ctx, `
+		UPDATE users
+		SET rental_balance = GREATEST(0, COALESCE(rental_balance, 0) - $1),
+		    updated_at = NOW()
+		WHERE id = $2
+		RETURNING COALESCE(rental_balance, 0)::double precision
+	`, transferAmt, userID).Scan(&rentalAfter); err != nil {
+		return nil, err
+	}
+
+	afterWallet, err := applyWalletDelta(ctx, tx, userID, service.WalletBalance{Paid: transferAmt}, "rental_transfer", operationID, 0, &userID, notes)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return &service.RentalTransferResult{
+		TransferredAmount:  transferAmt,
+		RentalBalanceAfter: service.QuantizeUsageBillingAmount(rentalAfter),
+		PaidBalanceAfter:   service.QuantizeUsageBillingAmount(afterWallet.Paid),
+	}, nil
 }
 
 func (r *tokenRentalRepository) PauseAllSellerAccounts(ctx context.Context, sellerUserID int64) (int64, error) {

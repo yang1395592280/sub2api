@@ -26,6 +26,7 @@ const (
 	SettingKeyTokenRentalVisionAuditBaseURL       = "token_rental_vision_audit_base_url"
 	SettingKeyTokenRentalVisionAuditModel         = "token_rental_vision_audit_model"
 	SettingKeyTokenRentalVisionAuditAPIKey        = "token_rental_vision_audit_api_key"
+	SettingKeyTokenRentalBlockSameIP              = "token_rental_block_same_ip"
 )
 
 const (
@@ -44,6 +45,7 @@ const (
 	DefaultTokenRentalCyberImagePolicy         = "vision_audit" // vision_audit（默认：允许内联图但买方付费先过视觉预审）| block（紧急禁图）
 	DefaultTokenRentalCyberImageAuditFeeUSD    = 0.0020         // 默认每张图片安全预审费 $0.002（由请求买方从充值余额买单）
 	DefaultTokenRentalCyberImageMaxCount       = 4              // 单次请求最多允许 4 张图片
+	DefaultTokenRentalBlockSameIP              = true           // 默认禁止同出口 IP 互相租用（反自刷），可按需在后台关闭
 )
 
 const (
@@ -52,6 +54,7 @@ const (
 	RentalAccountStatusQuotaReached = "quota_reached"
 	RentalAccountStatusQualityFail  = "quality_failed"
 	RentalAccountStatusBanned       = "banned"
+	RentalAccountStatusArchived     = "archived"
 
 	RentalQualityPending  = "pending"
 	RentalQualityHealthy  = "healthy"
@@ -85,6 +88,14 @@ type TokenRentalSettings struct {
 	VisionAuditModel          string  `json:"vision_audit_model"`
 	VisionAuditAPIKey         string  `json:"vision_audit_api_key,omitempty"`
 	VisionAuditAPIKeySet      bool    `json:"vision_audit_api_key_set"`
+	BlockSameIP               bool    `json:"block_same_ip"`
+}
+
+// RentalTransferResult 卖方将已解冻出租收益（rental_balance）划转至站内充值余额（balance）的结果。
+type RentalTransferResult struct {
+	TransferredAmount  float64 `json:"transferred_amount"`
+	RentalBalanceAfter float64 `json:"rental_balance_after"`
+	PaidBalanceAfter   float64 `json:"paid_balance_after"`
 }
 
 // RentalAccount 卖方挂牌的单个自有账号记录（独立于 accounts 表）。
@@ -323,12 +334,14 @@ type TokenRentalRepository interface {
 	CountSellerRentalAccounts(ctx context.Context, sellerUserID int64) (int, error)
 	ListAllRentalAccounts(ctx context.Context, statusFilter, search string, limit, offset int) ([]RentalAccount, int64, error)
 	UpdateRentalAccountStatus(ctx context.Context, id int64, status, banReason string) error
+	DeleteSellerRentalAccount(ctx context.Context, sellerUserID, accountID int64) (archived bool, err error)
 	PauseAllSellerAccounts(ctx context.Context, sellerUserID int64) (int64, error)
 	UpdateRentalAccountWindowSnapshot(ctx context.Context, id int64, rem5h, rem7d *float64, models []string, planType string) error
 	UpdateRentalAccountQuality(ctx context.Context, id int64, qualityStatus string, score int, checkedAt time.Time) error
 
 	RecordFrozenEarningTx(ctx context.Context, ledger *RentalEarningLedger) (bool, error)
 	SettleDueFrozenEarnings(ctx context.Context, now time.Time, batchLimit int) (int, float64, error)
+	TransferRentalBalanceToPaidTx(ctx context.Context, userID int64, amount float64, operationID, notes string) (*RentalTransferResult, error)
 	ForfeitFrozenLedger(ctx context.Context, ledgerID int64, reason string) (*RentalEarningLedger, error)
 	SetUserRentalBanned(ctx context.Context, userID int64, banned bool, reason string) error
 	SetUserRentalBuyerBanned(ctx context.Context, userID int64, banned bool, reason string) error

@@ -599,3 +599,57 @@ func TestTokenRentalService_SSELineParser_Handles4KBChunkSplitResponseCompletedA
 		t.Fatalf("expected full response.completed object to be preserved, got len=%d", len(lastObj))
 	}
 }
+
+func TestTokenRentalService_DailyQuotaCrossDayResetAndSameIPToggle(t *testing.T) {
+	rem := 80.0
+	yesterday := time.Now().UTC().Add(-26 * time.Hour)
+	acc := RentalAccount{
+		ID:                 10,
+		SellerUserID:       42,
+		DeviceID:           "dev-a",
+		LocalAccountID:     "acc-10",
+		Status:             RentalAccountStatusActive,
+		QualityStatus:      RentalQualityHealthy,
+		PlanType:           "plus",
+		TotalQuotaCap:      50,
+		TotalQuotaUsed:     5,
+		DailyQuotaCap:      5,
+		DailyQuotaUsed:     5, // 昨天打满日上限
+		DailyQuotaResetAt:  yesterday,
+		Reserve5hPct:       20,
+		Reserve7dPct:       15,
+		MaxConcurrency:     2,
+		Last5hRemainingPct: &rem,
+		Last7dRemainingPct: &rem,
+		SupportedModels:    []string{"gpt-6.2-sol"},
+	}
+	// 跨 UTC 自然日后，即便内存快照尚未重新查库，日限额也必须自动视为 0 恢复可租额度
+	if eff := EstimateAccountEffectiveQuota(acc, true, false); eff <= 0 {
+		t.Fatalf("expected positive effective quota after UTC day rollover, got %v", eff)
+	}
+	// 若是今天打满，则应为 0
+	acc.DailyQuotaResetAt = time.Now().UTC()
+	if eff := EstimateAccountEffectiveQuota(acc, true, false); eff != 0 {
+		t.Fatalf("expected 0 effective quota when today's daily cap is reached, got %v", eff)
+	}
+
+	// 同 IP 开关测试：blockSameIP=true 时拦截同 IP，blockSameIP=false 时放行异账号同 IP（仍禁止同账号自刷）
+	acc.DailyQuotaUsed = 0
+	repo := &stubTokenRentalRepo{accounts: []RentalAccount{acc}}
+	svc := NewTokenRentalService(repo, nil)
+	_, _, cleanup, err := svc.RegisterNodeConnection(context.Background(), 42, "dev-a", "0.1.132", "203.0.113.10")
+	if err != nil {
+		t.Fatalf("RegisterNodeConnection failed: %v", err)
+	}
+	defer cleanup()
+
+	if cands := svc.selectCandidatesWithOptions("gpt-6.2-sol", 99, "203.0.113.10", 0, 0, false, true); len(cands) != 0 {
+		t.Fatalf("expected same IP blocked when blockSameIP=true, got %d", len(cands))
+	}
+	if cands := svc.selectCandidatesWithOptions("gpt-6.2-sol", 99, "203.0.113.10", 0, 0, false, false); len(cands) != 1 {
+		t.Fatalf("expected different user on same IP allowed when blockSameIP=false, got %d", len(cands))
+	}
+	if cands := svc.selectCandidatesWithOptions("gpt-6.2-sol", 42, "203.0.113.10", 0, 0, false, false); len(cands) != 0 {
+		t.Fatalf("expected same user always blocked even when blockSameIP=false, got %d", len(cands))
+	}
+}

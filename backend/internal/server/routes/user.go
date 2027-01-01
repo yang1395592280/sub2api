@@ -127,8 +127,10 @@ func RegisterUserRoutes(
 							rental.GET("/seller/dashboard", h.TokenRental.GetSellerDashboard)
 							rental.POST("/seller/accounts", h.TokenRental.UpsertSellerAccount)
 							rental.POST("/seller/accounts/:id/toggle", h.TokenRental.ToggleSellerAccount)
+							rental.DELETE("/seller/accounts/:id", h.TokenRental.DeleteSellerAccount)
 							rental.POST("/seller/accounts/pause-all", h.TokenRental.PauseAllSellerAccounts)
 							rental.POST("/seller/accounts/:id/probe", h.TokenRental.TriggerSellerAccountProbe)
+							rental.POST("/seller/transfer", h.TokenRental.TransferRentalBalance)
 							rental.GET("/seller/ledgers", h.TokenRental.ListSellerLedgers)
 						}
 					}

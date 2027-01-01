@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"net/http"
 	"sort"
@@ -391,6 +392,7 @@ func (s *TokenRentalService) GetSettings(ctx context.Context) TokenRentalSetting
 		CyberImagePolicy:         DefaultTokenRentalCyberImagePolicy,
 		CyberImageAuditFeeUSD:    DefaultTokenRentalCyberImageAuditFeeUSD,
 		CyberImageMaxCount:       DefaultTokenRentalCyberImageMaxCount,
+		BlockSameIP:              DefaultTokenRentalBlockSameIP,
 	}
 
 	if s.settingRepo != nil {
@@ -414,6 +416,7 @@ func (s *TokenRentalService) GetSettings(ctx context.Context) TokenRentalSetting
 			SettingKeyTokenRentalVisionAuditBaseURL,
 			SettingKeyTokenRentalVisionAuditModel,
 			SettingKeyTokenRentalVisionAuditAPIKey,
+			SettingKeyTokenRentalBlockSameIP,
 		}
 		if vals, err := s.settingRepo.GetMultiple(ctx, keys); err == nil {
 			if raw, ok := vals[SettingKeyTokenRentalEnabled]; ok && raw != "" {
@@ -499,6 +502,9 @@ func (s *TokenRentalService) GetSettings(ctx context.Context) TokenRentalSetting
 				// 后台接口脱敏展示，不回传明文 Key
 				cfg.VisionAuditAPIKey = ""
 			}
+			if raw, ok := vals[SettingKeyTokenRentalBlockSameIP]; ok && raw != "" {
+				cfg.BlockSameIP = strings.EqualFold(raw, "true") || raw == "1"
+			}
 		}
 	}
 
@@ -576,6 +582,7 @@ func (s *TokenRentalService) UpdateSettings(ctx context.Context, in TokenRentalS
 			SettingKeyTokenRentalCyberImageMaxCount:       strconv.Itoa(in.CyberImageMaxCount),
 			SettingKeyTokenRentalVisionAuditBaseURL:       strings.TrimSpace(in.VisionAuditBaseURL),
 			SettingKeyTokenRentalVisionAuditModel:         strings.TrimSpace(in.VisionAuditModel),
+			SettingKeyTokenRentalBlockSameIP:              strconv.FormatBool(in.BlockSameIP),
 		}
 		// 仅当管理员显式填入新 API Key 时覆盖保存；留空则保留原密钥
 		if trimmedKey := strings.TrimSpace(in.VisionAuditAPIKey); trimmedKey != "" {
@@ -653,7 +660,16 @@ func EstimateAccountEffectiveQuota(acc RentalAccount, online, selfBusy bool) flo
 		}
 	}
 	if acc.DailyQuotaCap > 0 {
-		remDaily := math.Max(0, acc.DailyQuotaCap-acc.DailyQuotaUsed)
+		dailyUsed := acc.DailyQuotaUsed
+		// 内存快照跨 UTC 自然日后自动将日已用视为 0，防止前一天打满日额的节点次日 0 点后永久卡死
+		if !acc.DailyQuotaResetAt.IsZero() {
+			ry, rm, rd := acc.DailyQuotaResetAt.UTC().Date()
+			ny, nm, nd := time.Now().UTC().Date()
+			if ry != ny || rm != nm || rd != nd {
+				dailyUsed = 0
+			}
+		}
+		remDaily := math.Max(0, acc.DailyQuotaCap-dailyUsed)
 		if remDaily < effective {
 			effective = remDaily
 		}
@@ -1081,6 +1097,39 @@ func (s *TokenRentalService) PauseAllSellerAccounts(ctx context.Context, sellerU
 	return affected, nil
 }
 
+// DeleteSellerAccount 卖方下架挂牌账号（无历史流水物理删除，有流水则归档保护账本，同时停用镜像上游账号与内存调度槽）。
+func (s *TokenRentalService) DeleteSellerAccount(ctx context.Context, sellerUserID, accountID int64) (bool, error) {
+	if sellerUserID <= 0 || accountID <= 0 {
+		return false, errors.New("invalid account id")
+	}
+	archived, err := s.repo.DeleteSellerRentalAccount(ctx, sellerUserID, accountID)
+	if err != nil {
+		return false, err
+	}
+	s.mu.Lock()
+	if devKey, ok := s.accountToKey[accountID]; ok {
+		if sess := s.sessions[devKey]; sess != nil {
+			delete(sess.accounts, accountID)
+		}
+		delete(s.accountToKey, accountID)
+	}
+	s.mu.Unlock()
+	return archived, nil
+}
+
+// TransferRentalBalanceToPaid 将卖方已解冻可用出租收益（rental_balance）原子划转至真实充值余额（users.balance）。
+func (s *TokenRentalService) TransferRentalBalanceToPaid(ctx context.Context, sellerUserID int64, amount float64) (*RentalTransferResult, error) {
+	if s == nil || s.repo == nil {
+		return nil, errors.New("token rental repository not initialized")
+	}
+	if sellerUserID <= 0 {
+		return nil, errors.New("unauthorized")
+	}
+	opID := "rental_transfer_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	notes := "社区算力出租收益划转至充值余额"
+	return s.repo.TransferRentalBalanceToPaidTx(ctx, sellerUserID, amount, opID, notes)
+}
+
 func (s *TokenRentalService) enrichAccountLiveMetrics(acc *RentalAccount) {
 	if acc == nil {
 		return
@@ -1419,14 +1468,18 @@ func extractPinnedRentalAccountID(account *Account) int64 {
 }
 
 func (s *TokenRentalService) selectCandidates(model string, buyerUserID int64, buyerIP string, allowSelf bool) []candidateNode {
-	return s.selectCandidatesWithPinAndSticky(model, buyerUserID, buyerIP, 0, 0, allowSelf)
+	return s.selectCandidatesWithOptions(model, buyerUserID, buyerIP, 0, 0, allowSelf, true)
 }
 
 func (s *TokenRentalService) selectCandidatesWithPin(model string, buyerUserID int64, buyerIP string, pinnedRentalAccountID int64, allowSelf bool) []candidateNode {
-	return s.selectCandidatesWithPinAndSticky(model, buyerUserID, buyerIP, pinnedRentalAccountID, 0, allowSelf)
+	return s.selectCandidatesWithOptions(model, buyerUserID, buyerIP, pinnedRentalAccountID, 0, allowSelf, true)
 }
 
 func (s *TokenRentalService) selectCandidatesWithPinAndSticky(model string, buyerUserID int64, buyerIP string, pinnedRentalAccountID int64, stickyRentalAccountID int64, allowSelf bool) []candidateNode {
+	return s.selectCandidatesWithOptions(model, buyerUserID, buyerIP, pinnedRentalAccountID, stickyRentalAccountID, allowSelf, true)
+}
+
+func (s *TokenRentalService) selectCandidatesWithOptions(model string, buyerUserID int64, buyerIP string, pinnedRentalAccountID int64, stickyRentalAccountID int64, allowSelf bool, blockSameIP bool) []candidateNode {
 	normModel := strings.ToLower(strings.TrimSpace(model))
 	normBuyerIP := strings.TrimSpace(buyerIP)
 	out := make([]candidateNode, 0, 8)
@@ -1436,12 +1489,12 @@ func (s *TokenRentalService) selectCandidatesWithPinAndSticky(model string, buye
 		if sess.draining || time.Since(sess.lastSeen) > 90*time.Second {
 			continue
 		}
-		// 反自刷：禁止买方调度到自己或同出口 IP 的卖方节点（非探针请求）
+		// 反自刷：始终禁止同账号自刷；同出口 IP 拦截可由后台 block_same_ip 开关控制（默认开启）
 		if !allowSelf {
 			if buyerUserID > 0 && sess.userID == buyerUserID {
 				continue
 			}
-			if normBuyerIP != "" && sess.lastIP != "" && normBuyerIP == sess.lastIP && !strings.HasPrefix(normBuyerIP, "127.") && normBuyerIP != "::1" {
+			if blockSameIP && normBuyerIP != "" && sess.lastIP != "" && normBuyerIP == sess.lastIP && !strings.HasPrefix(normBuyerIP, "127.") && normBuyerIP != "::1" {
 				continue
 			}
 		}
@@ -1722,6 +1775,16 @@ func formatRental502Failure(lastErr error) (code string, message string) {
 // ForwardOpenAI 通过在线卖方 Agent 反向隧道流式转发 OpenAI/Codex 请求，
 // 支持仅限社区出租分组的严格破限/Cyber 筛查 + 动态接单 ACK 秒切 + 首字超时无缝 Failover + 服务端独立 Tokenizer 核验。
 func (s *TokenRentalService) ForwardOpenAI(ctx context.Context, c *gin.Context, account *Account, body []byte, buyerUserID int64, buyerIP string) (*OpenAIForwardResult, error) {
+	return s.forwardOpenAIInternal(ctx, c, account, body, buyerUserID, buyerIP, nil, nil)
+}
+
+// ForwardOpenAIToStreamSink 供 /v1/chat/completions 桥接调用：将卖家回传的 Responses SSE 原始字节流写入 streamSink，
+// 首个正常字节到达时触发 onFirstByte，供外层复用原生 Chat Completions 转换器（流式/非流式均兼容）。
+func (s *TokenRentalService) ForwardOpenAIToStreamSink(ctx context.Context, c *gin.Context, account *Account, body []byte, buyerUserID int64, buyerIP string, streamSink io.Writer, onFirstByte func()) (*OpenAIForwardResult, error) {
+	return s.forwardOpenAIInternal(ctx, c, account, body, buyerUserID, buyerIP, streamSink, onFirstByte)
+}
+
+func (s *TokenRentalService) forwardOpenAIInternal(ctx context.Context, c *gin.Context, account *Account, body []byte, buyerUserID int64, buyerIP string, streamSink io.Writer, onFirstByte func()) (*OpenAIForwardResult, error) {
 	settings := s.GetSettings(ctx)
 	if !settings.Enabled {
 		writeRentalJSON(c, http.StatusServiceUnavailable, gin.H{"error": gin.H{"type": "service_unavailable", "message": "社区算力出租市场暂未开放"}})
@@ -1781,7 +1844,7 @@ func (s *TokenRentalService) ForwardOpenAI(ctx context.Context, c *gin.Context, 
 	stickyKey, cacheKeyUUID := deriveRentalPromptCacheKey(c, body, buyerUserID, reqModel)
 	stickyRentalID := s.getStickyRentalAccountID(stickyKey, time.Now())
 	pinnedRentalID := extractPinnedRentalAccountID(account)
-	candidates := s.selectCandidatesWithPinAndSticky(reqModel, buyerUserID, buyerIP, pinnedRentalID, stickyRentalID, false)
+	candidates := s.selectCandidatesWithOptions(reqModel, buyerUserID, buyerIP, pinnedRentalID, stickyRentalID, false, settings.BlockSameIP)
 	if len(candidates) == 0 {
 		writeRentalJSON(c, http.StatusServiceUnavailable, gin.H{"error": gin.H{"type": "rental_pool_exhausted", "message": "当前暂无可用在线社区出租节点（可能已达限额、离线或与您的账号同源），请稍后重试或切换官方分组"}})
 		return nil, errors.New("no eligible online rental node available")
@@ -1846,7 +1909,7 @@ func (s *TokenRentalService) ForwardOpenAI(ctx context.Context, c *gin.Context, 
 		if isLastAttempt && attemptSettings.FirstByteTimeoutMS < 45000 {
 			attemptSettings.FirstByteTimeoutMS = 45000
 		}
-		res, committed, cyberBlocked, err := s.dispatchToCandidate(ctx, c, cand, reqModel, payloadB64, body, clientStream, attemptSettings, buyerUserID, buyerIP)
+		res, committed, cyberBlocked, err := s.dispatchToCandidate(ctx, c, cand, reqModel, payloadB64, body, clientStream, attemptSettings, buyerUserID, buyerIP, streamSink, onFirstByte)
 		if err == nil {
 			s.setStickyRentalAccountID(stickyKey, cand.rentalAccountID, time.Now())
 			return res, nil
@@ -1930,6 +1993,8 @@ func (s *TokenRentalService) dispatchToCandidate(
 	settings TokenRentalSettings,
 	buyerUserID int64,
 	buyerIP string,
+	streamSink io.Writer,
+	onFirstByte func(),
 ) (*OpenAIForwardResult, bool, bool, error) {
 	dispatchID := "rent_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 	task := &rentalInflightTask{
@@ -2159,7 +2224,11 @@ func (s *TokenRentalService) dispatchToCandidate(
 			if !committed {
 				firstByteMS = int(time.Since(startTime).Milliseconds())
 				firstTimer.Stop()
-				if clientStream && c != nil {
+				if streamSink != nil {
+					if onFirstByte != nil {
+						onFirstByte()
+					}
+				} else if clientStream && c != nil {
 					c.Header("Content-Type", "text/event-stream; charset=utf-8")
 					c.Header("Cache-Control", "no-cache")
 					c.Header("Connection", "keep-alive")
@@ -2169,7 +2238,12 @@ func (s *TokenRentalService) dispatchToCandidate(
 				}
 				committed = true
 			}
-			if clientStream && c != nil {
+			if streamSink != nil {
+				if _, wErr := streamSink.Write(ev.Data); wErr != nil {
+					cancelRemote()
+					return nil, true, false, wErr
+				}
+			} else if clientStream && c != nil {
 				_, _ = c.Writer.Write(ev.Data)
 				c.Writer.Flush()
 			}
@@ -2187,7 +2261,7 @@ func (s *TokenRentalService) dispatchToCandidate(
 			if ev.ClaimedCached > claimedCached {
 				claimedCached = ev.ClaimedCached
 			}
-			if !clientStream && c != nil {
+			if streamSink == nil && !clientStream && c != nil {
 				c.Header("X-Loomex-Rental-Node", "community")
 				if len(lastCompletedObj) > 0 {
 					c.Data(http.StatusOK, "application/json", lastCompletedObj)

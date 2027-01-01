@@ -114,6 +114,44 @@ func (h *TokenRentalHandler) ToggleSellerAccount(c *gin.Context) {
 	response.Success(c, acc)
 }
 
+// DeleteSellerAccount DELETE /api/v1/agent/rental/seller/accounts/:id
+func (h *TokenRentalHandler) DeleteSellerAccount(c *gin.Context) {
+	userID, ok := requireAuthUserID(c)
+	if !ok {
+		return
+	}
+	accID, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || accID <= 0 {
+		response.BadRequest(c, "invalid account id")
+		return
+	}
+	archived, err := h.rentalService.DeleteSellerAccount(c.Request.Context(), userID, accID)
+	if err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	response.Success(c, gin.H{"deleted": true, "archived": archived})
+}
+
+// TransferRentalBalance POST /api/v1/agent/rental/seller/transfer
+// 将已解冻可用出租收益（rental_balance）原子划转至真实充值余额（users.balance）用于站内消费。
+func (h *TokenRentalHandler) TransferRentalBalance(c *gin.Context) {
+	userID, ok := requireAuthUserID(c)
+	if !ok {
+		return
+	}
+	var req struct {
+		Amount float64 `json:"amount"`
+	}
+	_ = c.ShouldBindJSON(&req)
+	res, err := h.rentalService.TransferRentalBalanceToPaid(c.Request.Context(), userID, req.Amount)
+	if err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	response.Success(c, res)
+}
+
 // PauseAllSellerAccounts POST /api/v1/agent/rental/seller/accounts/pause-all
 func (h *TokenRentalHandler) PauseAllSellerAccounts(c *gin.Context) {
 	userID, ok := requireAuthUserID(c)
