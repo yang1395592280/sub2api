@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -21,6 +22,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 	"github.com/tiktoken-go/tokenizer"
 	"go.uber.org/zap"
 )
@@ -121,6 +123,16 @@ func (t *rentalInflightTask) closeEvents() {
 	}
 }
 
+const (
+	rentalStickyNodeTTL        = 30 * time.Minute
+	rentalStickyNodeMaxEntries = 4096
+)
+
+type rentalStickyBinding struct {
+	rentalAccountID int64
+	expiresAt       time.Time
+}
+
 // TokenRentalService 统一管理社区 Token 出租的在线节点调度、反向隧道转发、
 // 服务端独立 Tokenizer 核算、冻结账本结算与暗桩降智体检。
 type TokenRentalService struct {
@@ -134,6 +146,12 @@ type TokenRentalService struct {
 	cachedSettings *TokenRentalSettings
 	settingsExpiry time.Time
 
+	imageAuditMu    sync.RWMutex
+	imageAuditCache map[string]time.Time // buyerID|model|sha256 -> expiresAt（仅缓存已安全放行的图片）
+
+	stickyMu    sync.RWMutex
+	stickyNodes map[string]rentalStickyBinding // buyerID|model|cacheKeyUUID -> rentalAccountID（提升跨轮次 Prompt Cache 命中率）
+
 	codecOnce sync.Once
 	codec     tokenizer.Codec
 
@@ -142,11 +160,13 @@ type TokenRentalService struct {
 
 func NewTokenRentalService(repo TokenRentalRepository, settingRepo SettingRepository) *TokenRentalService {
 	return &TokenRentalService{
-		repo:         repo,
-		settingRepo:  settingRepo,
-		sessions:     make(map[string]*rentalNodeSession),
-		accountToKey: make(map[int64]string),
-		inflight:     make(map[string]*rentalInflightTask),
+		repo:            repo,
+		settingRepo:     settingRepo,
+		sessions:        make(map[string]*rentalNodeSession),
+		accountToKey:    make(map[int64]string),
+		inflight:        make(map[string]*rentalInflightTask),
+		imageAuditCache: make(map[string]time.Time),
+		stickyNodes:     make(map[string]rentalStickyBinding),
 	}
 }
 
@@ -419,7 +439,7 @@ func (s *TokenRentalService) GetSettings(ctx context.Context) TokenRentalSetting
 				cfg.MinAgentVersion = strings.TrimSpace(raw)
 			}
 			if raw, ok := vals[SettingKeyTokenRentalAckTimeoutMS]; ok && raw != "" {
-				if v, err := strconv.Atoi(raw); err == nil && v >= 200 && v <= 5000 {
+				if v, err := strconv.Atoi(raw); err == nil && v >= 200 && v <= 15000 {
 					cfg.AckTimeoutMS = v
 				}
 			}
@@ -1395,10 +1415,14 @@ func extractPinnedRentalAccountID(account *Account) int64 {
 }
 
 func (s *TokenRentalService) selectCandidates(model string, buyerUserID int64, buyerIP string, allowSelf bool) []candidateNode {
-	return s.selectCandidatesWithPin(model, buyerUserID, buyerIP, 0, allowSelf)
+	return s.selectCandidatesWithPinAndSticky(model, buyerUserID, buyerIP, 0, 0, allowSelf)
 }
 
 func (s *TokenRentalService) selectCandidatesWithPin(model string, buyerUserID int64, buyerIP string, pinnedRentalAccountID int64, allowSelf bool) []candidateNode {
+	return s.selectCandidatesWithPinAndSticky(model, buyerUserID, buyerIP, pinnedRentalAccountID, 0, allowSelf)
+}
+
+func (s *TokenRentalService) selectCandidatesWithPinAndSticky(model string, buyerUserID int64, buyerIP string, pinnedRentalAccountID int64, stickyRentalAccountID int64, allowSelf bool) []candidateNode {
 	normModel := strings.ToLower(strings.TrimSpace(model))
 	normBuyerIP := strings.TrimSpace(buyerIP)
 	out := make([]candidateNode, 0, 8)
@@ -1446,7 +1470,15 @@ func (s *TokenRentalService) selectCandidatesWithPin(model string, buyerUserID i
 	s.mu.RUnlock()
 
 	sort.Slice(out, func(i, j int) bool {
-		// 若命中 1:1 镜像账号（agent_rental_node），优先精确路由至该卖家节点，失败时再按健康分无缝 Failover
+		// 1. 最高优先级：命中同会话 30 分钟粘性绑定节点，保持多轮落在同一卖家 ChatGPT 账号以最大化 Prompt Cache 命中率
+		if stickyRentalAccountID > 0 {
+			iSticky := out[i].rentalAccountID == stickyRentalAccountID
+			jSticky := out[j].rentalAccountID == stickyRentalAccountID
+			if iSticky != jSticky {
+				return iSticky
+			}
+		}
+		// 2. 次优先级：命中 1:1 镜像账号（agent_rental_node），优先精确路由至该卖家节点，失败时再按健康分无缝 Failover
 		if pinnedRentalAccountID > 0 {
 			iPin := out[i].rentalAccountID == pinnedRentalAccountID
 			jPin := out[j].rentalAccountID == pinnedRentalAccountID
@@ -1460,6 +1492,82 @@ func (s *TokenRentalService) selectCandidatesWithPin(model string, buyerUserID i
 		return out[i].effectiveUSD > out[j].effectiveUSD
 	})
 	return out
+}
+
+// deriveRentalPromptCacheKey 从买方请求提取会话键，并派生匿名、按买方+模型隔离的标准 UUID 格式 prompt_cache_key。
+// 不向卖家暴露买方真实会话 ID，不同买方零冲突，同会话切换模型时自动隔离推理副本 turn_state。
+func deriveRentalPromptCacheKey(c *gin.Context, body []byte, buyerUserID int64, reqModel string) (stickyKey string, cacheKeyUUID string) {
+	rawKey := strings.TrimSpace(gjson.GetBytes(body, "prompt_cache_key").String())
+	if rawKey == "" && c != nil {
+		for _, hdr := range []string{"session-id", "session_id", "conversation_id", "x-client-request-id"} {
+			if v := strings.TrimSpace(c.GetHeader(hdr)); v != "" {
+				rawKey = v
+				break
+			}
+		}
+	}
+	if rawKey == "" {
+		var seed strings.Builder
+		if inst := strings.TrimSpace(gjson.GetBytes(body, "instructions").String()); inst != "" {
+			seed.WriteString(truncateStr(inst, 512))
+			seed.WriteByte('|')
+		}
+		if firstInput := gjson.GetBytes(body, "input.0"); firstInput.Exists() {
+			seed.WriteString(truncateStr(firstInput.Raw, 512))
+		} else if firstMsg := gjson.GetBytes(body, "messages.0"); firstMsg.Exists() {
+			seed.WriteString(truncateStr(firstMsg.Raw, 512))
+		}
+		if seed.Len() == 0 {
+			return "", ""
+		}
+		rawKey = "fp:" + seed.String()
+	}
+	normModel := strings.ToLower(strings.TrimSpace(reqModel))
+	sum := sha256.Sum256([]byte(fmt.Sprintf("loomex-rental-pck-v1:%d:%s:%s", buyerUserID, normModel, rawKey)))
+	b := sum[:16]
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	cacheKeyUUID = fmt.Sprintf("%08x-%04x-%04x-%04x-%012x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+	stickyKey = fmt.Sprintf("%d|%s|%s", buyerUserID, normModel, cacheKeyUUID)
+	return stickyKey, cacheKeyUUID
+}
+
+func (s *TokenRentalService) getStickyRentalAccountID(stickyKey string, now time.Time) int64 {
+	if s == nil || stickyKey == "" {
+		return 0
+	}
+	s.stickyMu.RLock()
+	binding, ok := s.stickyNodes[stickyKey]
+	s.stickyMu.RUnlock()
+	if !ok || !now.Before(binding.expiresAt) {
+		return 0
+	}
+	return binding.rentalAccountID
+}
+
+func (s *TokenRentalService) setStickyRentalAccountID(stickyKey string, rentalAccountID int64, now time.Time) {
+	if s == nil || stickyKey == "" || rentalAccountID <= 0 {
+		return
+	}
+	s.stickyMu.Lock()
+	if s.stickyNodes == nil {
+		s.stickyNodes = make(map[string]rentalStickyBinding)
+	}
+	if len(s.stickyNodes) >= rentalStickyNodeMaxEntries {
+		for k, v := range s.stickyNodes {
+			if !now.Before(v.expiresAt) {
+				delete(s.stickyNodes, k)
+			}
+		}
+		if len(s.stickyNodes) >= rentalStickyNodeMaxEntries {
+			s.stickyNodes = make(map[string]rentalStickyBinding)
+		}
+	}
+	s.stickyNodes[stickyKey] = rentalStickyBinding{
+		rentalAccountID: rentalAccountID,
+		expiresAt:       now.Add(rentalStickyNodeTTL),
+	}
+	s.stickyMu.Unlock()
 }
 
 func rentalAccountSupportsModel(models []string, normModel string) bool {
@@ -1504,8 +1612,111 @@ func writeRentalJSON(c *gin.Context, status int, payload any) {
 	MarkResponseCommitted(c)
 }
 
+type rentalDispatchError struct {
+	code       string // rental_node_ack_timeout | rental_node_first_byte_timeout | rental_node_upstream_error | rental_node_stream_closed | rental_node_unavailable | rental_upstream_client_error
+	statusCode int
+	detail     string
+	fatal      bool // true 表示属于买方请求体本身不被上游接受的 4xx，无需 Failover 也不应触发 502 重试
+}
+
+func (e *rentalDispatchError) Error() string {
+	if e == nil {
+		return ""
+	}
+	if e.detail != "" {
+		return fmt.Sprintf("%s: %s", e.code, e.detail)
+	}
+	return e.code
+}
+
+// effectiveRentalAckTimeoutMS 根据下发帧字节数与是否最后一个候选节点动态计算 ACK 超时，
+// 避免图片等多模态大包（经 gzip+base64 后常达 300KB~2MB）在公网/代理 SSE 传输阶段被固定 500ms 误杀。
+func effectiveRentalAckTimeoutMS(baseMS int, payloadBytes int, isLastAttempt bool) int {
+	if baseMS < 200 {
+		baseMS = DefaultTokenRentalAckTimeoutMS
+	}
+	extraMS := 0
+	if payloadBytes > 32*1024 {
+		extraBytes := payloadBytes - 32*1024
+		chunks64K := (extraBytes + 64*1024 - 1) / (64 * 1024)
+		extraMS = 500 + chunks64K*500
+	}
+	effective := baseMS + extraMS
+	if isLastAttempt {
+		minLast := 3000 + extraMS
+		if effective < minLast {
+			effective = minLast
+		}
+	}
+	if effective > 15000 {
+		effective = 15000
+	}
+	return effective
+}
+
+// isRentalUpstreamClientBadRequest 判断卖家上游返回的 4xx 是否属于买方请求参数/图片格式本身的问题，
+// 排除账号鉴权、额度、限流等卖家侧故障，避免对必败请求做无效 Failover 和客户端多轮重试。
+func isRentalUpstreamClientBadRequest(statusCode int, errMsg string) bool {
+	if statusCode != http.StatusBadRequest && statusCode != http.StatusRequestEntityTooLarge && statusCode != http.StatusUnprocessableEntity {
+		return false
+	}
+	lower := strings.ToLower(errMsg)
+	sellerSideHints := []string{
+		"unauthorized", "invalid_api_key", "authentication", "token expired",
+		"quota", "rate_limit", "rate limit", "too many requests",
+		"account", "deactivated", "suspended", "billing", "subscription",
+		"insufficient", "limit reached", "usage_limit",
+	}
+	for _, hint := range sellerSideHints {
+		if strings.Contains(lower, hint) {
+			return false
+		}
+	}
+	return true
+}
+
+func extractUpstreamReadableErrorMessage(raw string, statusCode int) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed != "" {
+		if msg := strings.TrimSpace(gjson.Get(trimmed, "error.message").String()); msg != "" {
+			return truncateStr(msg, 320)
+		}
+		if msg := strings.TrimSpace(gjson.Get(trimmed, "detail").String()); msg != "" {
+			return truncateStr(msg, 320)
+		}
+		if msg := strings.TrimSpace(gjson.Get(trimmed, "message").String()); msg != "" {
+			return truncateStr(msg, 320)
+		}
+		return truncateStr(trimmed, 320)
+	}
+	return fmt.Sprintf("上游模型拒绝了该请求 (HTTP %d)", statusCode)
+}
+
+func formatRental502Failure(lastErr error) (code string, message string) {
+	const baseMsg = "社区出租节点响应超时或繁忙，请稍后重试或切换官方分组"
+	var dErr *rentalDispatchError
+	if errors.As(lastErr, &dErr) && dErr != nil {
+		switch dErr.code {
+		case "rental_node_ack_timeout":
+			return dErr.code, baseMsg + "（原因：节点接单确认超时）"
+		case "rental_node_first_byte_timeout":
+			return dErr.code, baseMsg + "（原因：节点等待上游首字超时）"
+		case "rental_node_stream_closed":
+			return dErr.code, baseMsg + "（原因：节点回传流异常中断）"
+		case "rental_node_upstream_error":
+			if dErr.statusCode > 0 {
+				return dErr.code, fmt.Sprintf("%s（原因：节点上游返回 HTTP %d）", baseMsg, dErr.statusCode)
+			}
+			return dErr.code, baseMsg + "（原因：节点上游调用失败）"
+		default:
+			return dErr.code, baseMsg
+		}
+	}
+	return "upstream_error", baseMsg
+}
+
 // ForwardOpenAI 通过在线卖方 Agent 反向隧道流式转发 OpenAI/Codex 请求，
-// 支持仅限社区出租分组的严格破限/Cyber 筛查 + 500ms 接单 ACK 秒切 + 首字超时无缝 Failover + 服务端独立 Tokenizer 核验。
+// 支持仅限社区出租分组的严格破限/Cyber 筛查 + 动态接单 ACK 秒切 + 首字超时无缝 Failover + 服务端独立 Tokenizer 核验。
 func (s *TokenRentalService) ForwardOpenAI(ctx context.Context, c *gin.Context, account *Account, body []byte, buyerUserID int64, buyerIP string) (*OpenAIForwardResult, error) {
 	settings := s.GetSettings(ctx)
 	if !settings.Enabled {
@@ -1528,7 +1739,7 @@ func (s *TokenRentalService) ForwardOpenAI(ctx context.Context, c *gin.Context, 
 		}
 	}
 
-	// Cyber 护盾第 2 层（仅限 token_rental 分组）：多阶段严格破限（Jailbreak/反混淆/编码解码）+ MITRE ATT&CK Cyber 筛查
+	// Cyber 护盾第 2 层（仅限 token_rental 分组）：零成本多阶段严格破限（Jailbreak/反混淆/编码解码）+ MITRE ATT&CK Cyber 筛查
 	if settings.CyberGuardEnabled {
 		if scan := ScanTokenRentalPromptForCyberAndJailbreak(body); scan.Blocked {
 			if buyerUserID > 0 && s.repo != nil {
@@ -1551,7 +1762,28 @@ func (s *TokenRentalService) ForwardOpenAI(ctx context.Context, c *gin.Context, 
 		}
 	}
 
-	// Cyber 护盾第 2B 层（仅限 token_rental 分组）：图片破限与 Cyber 视觉预审（买方从真实充值余额实时买单！）
+	// 先校验请求体大小与可用在线节点，再执行收费的视觉预审，避免超限或无节点时白扣买方图片预审费
+	if len(body) > settings.MaxBodyBytes {
+		writeRentalJSON(c, http.StatusRequestEntityTooLarge, gin.H{"error": gin.H{"type": "invalid_request_error", "message": fmt.Sprintf("社区出租分组单次请求体不得超过 %d KB，大上下文/多图请求请切换官方分组", settings.MaxBodyBytes/1024)}})
+		return nil, errors.New("rental request body exceeds limit")
+	}
+
+	reqModel := strings.TrimSpace(gjson.GetBytes(body, "model").String())
+	if reqModel == "" {
+		reqModel = "gpt-5.4"
+	}
+	clientStream := gjson.GetBytes(body, "stream").Bool()
+
+	stickyKey, cacheKeyUUID := deriveRentalPromptCacheKey(c, body, buyerUserID, reqModel)
+	stickyRentalID := s.getStickyRentalAccountID(stickyKey, time.Now())
+	pinnedRentalID := extractPinnedRentalAccountID(account)
+	candidates := s.selectCandidatesWithPinAndSticky(reqModel, buyerUserID, buyerIP, pinnedRentalID, stickyRentalID, false)
+	if len(candidates) == 0 {
+		writeRentalJSON(c, http.StatusServiceUnavailable, gin.H{"error": gin.H{"type": "rental_pool_exhausted", "message": "当前暂无可用在线社区出租节点（可能已达限额、离线或与您的账号同源），请稍后重试或切换官方分组"}})
+		return nil, errors.New("no eligible online rental node available")
+	}
+
+	// Cyber 护盾第 2B 层（仅限 token_rental 分组）：图片破限与 Cyber 视觉预审（买方从真实充值余额实时买单，带短时安全放行缓存）
 	if settings.CyberGuardEnabled {
 		imgOutcome := s.AuditRentalImagesWithBuyerBilling(ctx, body, buyerUserID, settings)
 		if imgOutcome.ChargedFeeUSD > 0 && c != nil {
@@ -1582,25 +1814,14 @@ func (s *TokenRentalService) ForwardOpenAI(ctx context.Context, c *gin.Context, 
 		}
 	}
 
-	if len(body) > settings.MaxBodyBytes {
-		writeRentalJSON(c, http.StatusRequestEntityTooLarge, gin.H{"error": gin.H{"type": "invalid_request_error", "message": fmt.Sprintf("社区出租分组单次请求体不得超过 %d KB，大上下文/多图请求请切换官方分组", settings.MaxBodyBytes/1024)}})
-		return nil, errors.New("rental request body exceeds limit")
+	dispatchBody := body
+	if cacheKeyUUID != "" {
+		if updated, sErr := sjson.SetBytes(dispatchBody, "prompt_cache_key", cacheKeyUUID); sErr == nil {
+			dispatchBody = updated
+		}
 	}
 
-	reqModel := strings.TrimSpace(gjson.GetBytes(body, "model").String())
-	if reqModel == "" {
-		reqModel = "gpt-5.4"
-	}
-	clientStream := gjson.GetBytes(body, "stream").Bool()
-
-	pinnedRentalID := extractPinnedRentalAccountID(account)
-	candidates := s.selectCandidatesWithPin(reqModel, buyerUserID, buyerIP, pinnedRentalID, false)
-	if len(candidates) == 0 {
-		writeRentalJSON(c, http.StatusServiceUnavailable, gin.H{"error": gin.H{"type": "rental_pool_exhausted", "message": "当前暂无可用在线社区出租节点（可能已达限额、离线或与您的账号同源），请稍后重试或切换官方分组"}})
-		return nil, errors.New("no eligible online rental node available")
-	}
-
-	payloadB64, err := gzipEncodeBase64(body)
+	payloadB64, err := gzipEncodeBase64(dispatchBody)
 	if err != nil {
 		return nil, err
 	}
@@ -1613,13 +1834,17 @@ func (s *TokenRentalService) ForwardOpenAI(ctx context.Context, c *gin.Context, 
 	var lastErr error
 	for attempt := 0; attempt < maxAttempts; attempt++ {
 		cand := candidates[attempt]
+		isLastAttempt := attempt == maxAttempts-1
 		attemptSettings := settings
+		// 动态放宽大包（如带图多模态请求）与最后候选节点的 ACK 超时，防止 300KB~2MB SSE 帧下载途中被 500ms 误杀
+		attemptSettings.AckTimeoutMS = effectiveRentalAckTimeoutMS(attemptSettings.AckTimeoutMS, len(payloadB64), isLastAttempt)
 		// 若已是最后一个候选节点（例如当前仅 1 个在线卖家），无备选节点可切，放宽首字超时至至少 45s，避免高思考强度长上下文模型在思考期被误杀
-		if attempt == maxAttempts-1 && attemptSettings.FirstByteTimeoutMS < 45000 {
+		if isLastAttempt && attemptSettings.FirstByteTimeoutMS < 45000 {
 			attemptSettings.FirstByteTimeoutMS = 45000
 		}
 		res, committed, cyberBlocked, err := s.dispatchToCandidate(ctx, c, cand, reqModel, payloadB64, body, clientStream, attemptSettings, buyerUserID, buyerIP)
 		if err == nil {
+			s.setStickyRentalAccountID(stickyKey, cand.rentalAccountID, time.Now())
 			return res, nil
 		}
 		lastErr = err
@@ -1627,9 +1852,15 @@ func (s *TokenRentalService) ForwardOpenAI(ctx context.Context, c *gin.Context, 
 		if cyberBlocked || committed {
 			return nil, err
 		}
+		var dErr *rentalDispatchError
+		if errors.As(err, &dErr) && dErr != nil && dErr.fatal {
+			return nil, err
+		}
 		logger.FromContext(ctx).Warn("token rental failover before first byte",
 			zap.Int("attempt", attempt+1),
 			zap.Int64("rental_account_id", cand.rentalAccountID),
+			zap.Int("payload_b64_bytes", len(payloadB64)),
+			zap.Int("ack_timeout_ms", attemptSettings.AckTimeoutMS),
 			zap.Error(err),
 		)
 	}
@@ -1637,7 +1868,8 @@ func (s *TokenRentalService) ForwardOpenAI(ctx context.Context, c *gin.Context, 
 	if lastErr == nil {
 		lastErr = errors.New("all rental nodes failed")
 	}
-	writeRentalJSON(c, http.StatusBadGateway, gin.H{"error": gin.H{"type": "upstream_error", "message": "社区出租节点响应超时或繁忙，请稍后重试或切换官方分组"}})
+	errCode, errMsg := formatRental502Failure(lastErr)
+	writeRentalJSON(c, http.StatusBadGateway, gin.H{"error": gin.H{"type": "upstream_error", "code": errCode, "message": errMsg}})
 	return nil, lastErr
 }
 
@@ -1782,14 +2014,14 @@ func (s *TokenRentalService) dispatchToCandidate(
 		}
 	}
 
-	// 1. 等待 500ms 接单 ACK（休眠/死连接秒切）
+	// 1. 等待接单 ACK（休眠/死连接秒切，大包按字节数动态放宽）
 	ackTimer := time.NewTimer(time.Duration(settings.AckTimeoutMS) * time.Millisecond)
 	select {
 	case <-task.ackCh:
 		ackTimer.Stop()
 	case <-ackTimer.C:
 		cancelRemote()
-		return nil, false, false, errors.New("node ack timeout")
+		return nil, false, false, &rentalDispatchError{code: "rental_node_ack_timeout", detail: fmt.Sprintf("node ack timeout (%dms)", settings.AckTimeoutMS)}
 	case <-ctx.Done():
 		ackTimer.Stop()
 		cancelRemote()
@@ -1815,7 +2047,7 @@ func (s *TokenRentalService) dispatchToCandidate(
 			case ev, ok = <-task.eventCh:
 			case <-firstTimer.C:
 				cancelRemote()
-				return nil, false, false, errors.New("node first byte timeout")
+				return nil, false, false, &rentalDispatchError{code: "rental_node_first_byte_timeout", detail: fmt.Sprintf("node first byte timeout (%dms)", settings.FirstByteTimeoutMS)}
 			case <-ctx.Done():
 				cancelRemote()
 				return nil, false, false, ctx.Err()
@@ -1830,7 +2062,7 @@ func (s *TokenRentalService) dispatchToCandidate(
 		}
 		if !ok {
 			if !committed {
-				return nil, false, false, errors.New("node stream closed before output")
+				return nil, false, false, &rentalDispatchError{code: "rental_node_stream_closed", detail: "node stream closed before output"}
 			}
 			break
 		}
@@ -1860,7 +2092,32 @@ func (s *TokenRentalService) dispatchToCandidate(
 				return nil, committed, true, fmt.Errorf("openai cyber_policy: %s", cyberMsg)
 			}
 			if !committed {
-				return nil, false, false, fmt.Errorf("node upstream error (%d): %s", ev.StatusCode, ev.ErrMessage)
+				// 若上游明确返回买方请求参数/图片格式类 4xx（非卖家鉴权/额度故障），直接透传，不盲切不惩罚卖家、不触发客户端 502 重试反复扣图审费
+				if isRentalUpstreamClientBadRequest(ev.StatusCode, ev.ErrMessage) {
+					innocentCyberSkipPenalty = true
+					readable := extractUpstreamReadableErrorMessage(ev.ErrMessage, ev.StatusCode)
+					if c != nil {
+						writeRentalJSON(c, ev.StatusCode, gin.H{
+							"error": gin.H{
+								"type":    "invalid_request_error",
+								"code":    "rental_upstream_client_error",
+								"message": readable,
+							},
+						})
+						committed = true
+					}
+					return nil, committed, false, &rentalDispatchError{
+						code:       "rental_upstream_client_error",
+						statusCode: ev.StatusCode,
+						detail:     readable,
+						fatal:      true,
+					}
+				}
+				return nil, false, false, &rentalDispatchError{
+					code:       "rental_node_upstream_error",
+					statusCode: ev.StatusCode,
+					detail:     fmt.Sprintf("node upstream error (%d): %s", ev.StatusCode, truncateStr(ev.ErrMessage, 240)),
+				}
 			}
 			return nil, true, false, fmt.Errorf("node mid-stream error: %s", ev.ErrMessage)
 		case "chunk":

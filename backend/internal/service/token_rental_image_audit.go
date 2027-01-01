@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"compress/zlib"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +19,58 @@ import (
 	"github.com/google/uuid"
 	"github.com/tidwall/gjson"
 )
+
+const (
+	rentalImageAuditCacheTTL        = 15 * time.Minute
+	rentalImageAuditCacheMaxEntries = 2048
+)
+
+func rentalImageAuditCacheKey(buyerUserID int64, auditModel string, img extractedRentalImage) string {
+	var sum [32]byte
+	if len(img.RawBytes) > 0 {
+		sum = sha256.Sum256(img.RawBytes)
+	} else {
+		sum = sha256.Sum256([]byte(img.DataURL))
+	}
+	return fmt.Sprintf("%d|%s|%s", buyerUserID, strings.ToLower(strings.TrimSpace(auditModel)), hex.EncodeToString(sum[:]))
+}
+
+func (s *TokenRentalService) isImageAuditCachedSafe(key string, now time.Time) bool {
+	if s == nil || key == "" {
+		return false
+	}
+	s.imageAuditMu.RLock()
+	exp, ok := s.imageAuditCache[key]
+	s.imageAuditMu.RUnlock()
+	return ok && now.Before(exp)
+}
+
+func (s *TokenRentalService) markImagesAuditSafe(keys []string, now time.Time) {
+	if s == nil || len(keys) == 0 {
+		return
+	}
+	exp := now.Add(rentalImageAuditCacheTTL)
+	s.imageAuditMu.Lock()
+	if s.imageAuditCache == nil {
+		s.imageAuditCache = make(map[string]time.Time)
+	}
+	if len(s.imageAuditCache)+len(keys) > rentalImageAuditCacheMaxEntries {
+		for k, v := range s.imageAuditCache {
+			if !now.Before(v) {
+				delete(s.imageAuditCache, k)
+			}
+		}
+		if len(s.imageAuditCache)+len(keys) > rentalImageAuditCacheMaxEntries {
+			s.imageAuditCache = make(map[string]time.Time)
+		}
+	}
+	for _, k := range keys {
+		if k != "" {
+			s.imageAuditCache[k] = exp
+		}
+	}
+	s.imageAuditMu.Unlock()
+}
 
 var ErrInsufficientBalanceForImageAudit = errors.New("真实充值余额不足以支付图片安全预审费用，请先充值后再传图")
 
@@ -377,15 +431,34 @@ func (s *TokenRentalService) AuditRentalImagesWithBuyerBilling(
 		}
 	}
 
-	// 5. 先向买方预扣「图片安全预审费」（仅扣真实充值余额，余额不足直接拒绝，防白嫖视觉审核 API）
+	// 4B. 同一买方在 15 分钟内已安全通过视觉预审的相同图片（如自动重试或多轮对话携带历史原图）直接命中短缓存，避免重复等待与重复扣费
+	now := time.Now()
+	uncachedImages := make([]extractedRentalImage, 0, len(images))
+	uncachedKeys := make([]string, 0, len(images))
+	for _, img := range images {
+		key := rentalImageAuditCacheKey(buyerUserID, auditModel, img)
+		if buyerUserID > 0 && s.isImageAuditCachedSafe(key, now) {
+			continue
+		}
+		uncachedImages = append(uncachedImages, img)
+		uncachedKeys = append(uncachedKeys, key)
+	}
+	if len(uncachedImages) == 0 {
+		return rentalImageAuditOutcome{
+			ImageCount: len(images),
+			Blocked:    false,
+		}
+	}
+
+	// 5. 先向买方预扣「图片安全预审费」（仅对未命中安全缓存的新图扣费，仅扣真实充值余额，余额不足直接拒绝）
 	feePerImage := settings.CyberImageAuditFeeUSD
 	if feePerImage < 0 {
 		feePerImage = DefaultTokenRentalCyberImageAuditFeeUSD
 	}
-	totalFee := QuantizeUsageBillingAmount(float64(len(images)) * feePerImage)
+	totalFee := QuantizeUsageBillingAmount(float64(len(uncachedImages)) * feePerImage)
 	if totalFee > 0 && buyerUserID > 0 && s.repo != nil {
 		auditOpID := "img_audit_" + strings.ReplaceAll(uuid.NewString(), "-", "")
-		notes := fmt.Sprintf("token_rental_image_audit: %d images x $%.4f (%s)", len(images), feePerImage, auditModel)
+		notes := fmt.Sprintf("token_rental_image_audit: %d images x $%.4f (%s)", len(uncachedImages), feePerImage, auditModel)
 		if _, err := s.repo.ChargeBuyerPaidBalanceForImageAudit(ctx, buyerUserID, totalFee, auditOpID, notes); err != nil {
 			status := http.StatusPaymentRequired
 			if !errors.Is(err, ErrInsufficientBalanceForImageAudit) {
@@ -396,13 +469,13 @@ func (s *TokenRentalService) AuditRentalImagesWithBuyerBilling(
 				Blocked:         true,
 				BlockCode:       "rental_image_audit_balance_insufficient",
 				BlockHTTPStatus: status,
-				BlockMessage:    fmt.Sprintf("社区出租分组传图需预先支付图片安全预审费（当前 %d 张合计 $%.4f，仅扣真实充值余额）：%s", len(images), totalFee, err.Error()),
+				BlockMessage:    fmt.Sprintf("社区出租分组传图需预先支付图片安全预审费（当前 %d 张合计 $%.4f，仅扣真实充值余额）：%s", len(uncachedImages), totalFee, err.Error()),
 			}
 		}
 	}
 
 	// 6. 调用视觉审核模型执行 OCR + 破限/Cyber 视觉审查（Fail-Closed）
-	verdict, _, err := callVisionSafetyAuditor(ctx, auditURL, auditModel, auditKey, images)
+	verdict, _, err := callVisionSafetyAuditor(ctx, auditURL, auditModel, auditKey, uncachedImages)
 	if err != nil {
 		return rentalImageAuditOutcome{
 			ImageCount:      len(images),
@@ -442,6 +515,10 @@ func (s *TokenRentalService) AuditRentalImagesWithBuyerBilling(
 			BlockMessage:    fmt.Sprintf("图片安全预审未通过：检测到图片内包含破限越狱或 Cyber 攻防违规内容，请求已被拦截（未触达任何卖家账号，本次视觉预审费 $%.4f 已从充值余额扣除）。", totalFee),
 			RiskDetail:      fmt.Sprintf("vision_audit blocked (%d images, fee=$%.4f): %s", len(images), totalFee, truncateStr(reason, 280)),
 		}
+	}
+
+	if buyerUserID > 0 {
+		s.markImagesAuditSafe(uncachedKeys, time.Now())
 	}
 
 	return rentalImageAuditOutcome{

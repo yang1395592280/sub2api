@@ -438,3 +438,119 @@ func TestTokenRentalService_ForwardOpenAI_MarksResponseCommittedOnPoolExhausted(
 		t.Fatalf("expected rental_pool_exhausted payload, got %q", rec.Body.String())
 	}
 }
+
+func TestTokenRentalService_DynamicAckTimeoutAndErrorClassification(t *testing.T) {
+	// 小文本包：非最后节点保持 500ms 秒切，最后节点保底 3000ms
+	if got := effectiveRentalAckTimeoutMS(500, 4*1024, false); got != 500 {
+		t.Fatalf("small payload non-last ack timeout = %d, want 500", got)
+	}
+	if got := effectiveRentalAckTimeoutMS(500, 4*1024, true); got != 3000 {
+		t.Fatalf("small payload last ack timeout = %d, want 3000", got)
+	}
+	// 360KB 图片包：必须显著放宽以避免公网 SSE 传输中被 500ms 误杀
+	if got := effectiveRentalAckTimeoutMS(500, 360*1024, false); got < 3500 {
+		t.Fatalf("360KB image payload non-last ack timeout = %d, want >= 3500", got)
+	}
+	if got := effectiveRentalAckTimeoutMS(500, 360*1024, true); got < 6000 {
+		t.Fatalf("360KB image payload last ack timeout = %d, want >= 6000", got)
+	}
+	// 超大包封顶 15000ms
+	if got := effectiveRentalAckTimeoutMS(500, 4*1024*1024, true); got != 15000 {
+		t.Fatalf("huge payload ack timeout = %d, want 15000", got)
+	}
+
+	// 客户端参数/图片格式错误应被识别为无需 Failover 的 4xx
+	if !isRentalUpstreamClientBadRequest(http.StatusBadRequest, `{"error":{"message":"Invalid image format"}}`) {
+		t.Fatalf("expected invalid image format 400 to be classified as client bad request")
+	}
+	// 卖家账号额度/鉴权问题不应被当成买方 4xx，应允许 Failover 切换其他卖家
+	if isRentalUpstreamClientBadRequest(http.StatusBadRequest, `{"error":{"message":"account quota limit reached"}}`) {
+		t.Fatalf("expected seller quota error to remain failover-eligible")
+	}
+
+	code, msg := formatRental502Failure(&rentalDispatchError{code: "rental_node_ack_timeout"})
+	if code != "rental_node_ack_timeout" || !strings.Contains(msg, "节点接单确认超时") {
+		t.Fatalf("unexpected formatted 502 error: code=%q msg=%q", code, msg)
+	}
+}
+
+func TestTokenRentalService_ImageAuditSafeCache(t *testing.T) {
+	svc := NewTokenRentalService(&stubTokenRentalRepo{}, nil)
+	img := extractedRentalImage{
+		DataURL:  "data:image/png;base64,iVBORw0KGgo=",
+		MimeType: "image/png",
+		RawBytes: []byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4},
+	}
+	now := time.Now()
+	key := rentalImageAuditCacheKey(101, "gpt-4o-mini", img)
+	if svc.isImageAuditCachedSafe(key, now) {
+		t.Fatalf("expected cold cache miss")
+	}
+	svc.markImagesAuditSafe([]string{key}, now)
+	if !svc.isImageAuditCachedSafe(key, now.Add(5*time.Minute)) {
+		t.Fatalf("expected warm cache hit within TTL")
+	}
+	if svc.isImageAuditCachedSafe(key, now.Add(rentalImageAuditCacheTTL+time.Second)) {
+		t.Fatalf("expected expired cache miss after TTL")
+	}
+}
+
+func TestTokenRentalService_PromptCacheKeyAndStickyNodeRouting(t *testing.T) {
+	body := []byte(`{"model":"gpt-6.2-sol","prompt_cache_key":"sess-abc","input":[{"role":"user","content":"hi"}]}`)
+	sticky1, uuid1 := deriveRentalPromptCacheKey(nil, body, 101, "gpt-6.2-sol")
+	sticky2, uuid2 := deriveRentalPromptCacheKey(nil, body, 101, "gpt-6.2-sol")
+	if sticky1 == "" || uuid1 == "" || sticky1 != sticky2 || uuid1 != uuid2 {
+		t.Fatalf("expected deterministic cache key, got (%q,%q) vs (%q,%q)", sticky1, uuid1, sticky2, uuid2)
+	}
+	if len(uuid1) != 36 || strings.Contains(uuid1, "sess-abc") {
+		t.Fatalf("expected anonymized UUID format prompt_cache_key, got %q", uuid1)
+	}
+	// 同会话切换模型应隔离 cache key（避免串上游推理集群 turn_state）
+	_, uuidOtherModel := deriveRentalPromptCacheKey(nil, body, 101, "gpt-6.3-astra")
+	if uuidOtherModel == uuid1 {
+		t.Fatalf("expected different model to produce isolated prompt_cache_key")
+	}
+	// 不同买方应隔离 cache key
+	_, uuidOtherBuyer := deriveRentalPromptCacheKey(nil, body, 202, "gpt-6.2-sol")
+	if uuidOtherBuyer == uuid1 {
+		t.Fatalf("expected different buyer to produce isolated prompt_cache_key")
+	}
+
+	// 验证粘性节点优先级高于普通健康分/外层镜像节点
+	rem := 80.0
+	repo := &stubTokenRentalRepo{
+		accounts: []RentalAccount{
+			{
+				ID: 1, SellerUserID: 42, DeviceID: "dev-a", LocalAccountID: "acc-1",
+				Status: RentalAccountStatusActive, QualityStatus: RentalQualityHealthy,
+				TotalQuotaCap: 20, DailyQuotaCap: 20, Reserve5hPct: 10, Reserve7dPct: 10,
+				MaxConcurrency: 2, Last5hRemainingPct: &rem, Last7dRemainingPct: &rem,
+				SupportedModels: []string{"gpt-6.2-sol"},
+			},
+			{
+				ID: 2, SellerUserID: 43, DeviceID: "dev-b", LocalAccountID: "acc-2",
+				Status: RentalAccountStatusActive, QualityStatus: RentalQualityHealthy,
+				TotalQuotaCap: 50, DailyQuotaCap: 50, Reserve5hPct: 10, Reserve7dPct: 10,
+				MaxConcurrency: 2, Last5hRemainingPct: &rem, Last7dRemainingPct: &rem,
+				SupportedModels: []string{"gpt-6.2-sol"},
+			},
+		},
+	}
+	svc := NewTokenRentalService(repo, nil)
+	_, _, c1, _ := svc.RegisterNodeConnection(context.Background(), 42, "dev-a", "0.1.131", "203.0.113.10")
+	defer c1()
+	_, _, c2, _ := svc.RegisterNodeConnection(context.Background(), 43, "dev-b", "0.1.131", "203.0.113.11")
+	defer c2()
+
+	now := time.Now()
+	svc.setStickyRentalAccountID(sticky1, 1, now)
+	stickyID := svc.getStickyRentalAccountID(sticky1, now.Add(time.Minute))
+	if stickyID != 1 {
+		t.Fatalf("expected sticky account 1, got %d", stickyID)
+	}
+	// 即使 pinned=2 且节点 2 额度更高，粘性节点 1 仍排第一以保 Prompt Cache
+	cands := svc.selectCandidatesWithPinAndSticky("gpt-6.2-sol", 101, "198.51.100.8", 2, stickyID, false)
+	if len(cands) != 2 || cands[0].rentalAccountID != 1 {
+		t.Fatalf("expected sticky node #1 first, got %+v", cands)
+	}
+}
