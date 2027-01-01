@@ -44,6 +44,13 @@ func RegisterUserRoutes(
 		if h.TokenRental != nil {
 			wsGroup.GET("/rental/ws", h.TokenRental.NodeWebSocket)
 			wsGroup.GET("/rental/stream", h.TokenRental.NodeEventStream)
+			// 卖方节点数据面高频/流式回传接口：保留 JWT 鉴权，必须绕过 auditLog（避免 io.ReadAll 整包缓冲阻塞流式首字）与面板限流
+			wsGroup.POST("/rental/node/sync", h.TokenRental.NodeSync)
+			wsGroup.POST("/rental/node/heartbeat", h.TokenRental.NodeHeartbeat)
+			wsGroup.POST("/rental/node/drain", h.TokenRental.NodeDrain)
+			wsGroup.POST("/rental/tasks/:dispatch_id/ack", h.TokenRental.TaskAck)
+			wsGroup.POST("/rental/tasks/:dispatch_id/stream", h.TokenRental.TaskStreamUpload)
+			wsGroup.POST("/rental/tasks/:dispatch_id/error", h.TokenRental.TaskError)
 		}
 	}
 
@@ -123,12 +130,6 @@ func RegisterUserRoutes(
 							rental.POST("/seller/accounts/pause-all", h.TokenRental.PauseAllSellerAccounts)
 							rental.POST("/seller/accounts/:id/probe", h.TokenRental.TriggerSellerAccountProbe)
 							rental.GET("/seller/ledgers", h.TokenRental.ListSellerLedgers)
-							rental.POST("/node/sync", h.TokenRental.NodeSync)
-							rental.POST("/node/heartbeat", h.TokenRental.NodeHeartbeat)
-							rental.POST("/node/drain", h.TokenRental.NodeDrain)
-							rental.POST("/tasks/:dispatch_id/ack", h.TokenRental.TaskAck)
-							rental.POST("/tasks/:dispatch_id/stream", h.TokenRental.TaskStreamUpload)
-							rental.POST("/tasks/:dispatch_id/error", h.TokenRental.TaskError)
 						}
 					}
 				}

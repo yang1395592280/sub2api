@@ -424,7 +424,7 @@ func (s *TokenRentalService) GetSettings(ctx context.Context) TokenRentalSetting
 				}
 			}
 			if raw, ok := vals[SettingKeyTokenRentalFirstByteTimeoutMS]; ok && raw != "" {
-				if v, err := strconv.Atoi(raw); err == nil && v >= 1500 && v <= 30000 {
+				if v, err := strconv.Atoi(raw); err == nil && v >= 1500 && v <= 120000 {
 					cfg.FirstByteTimeoutMS = v
 				}
 			}
@@ -1611,7 +1611,12 @@ func (s *TokenRentalService) ForwardOpenAI(ctx context.Context, c *gin.Context, 
 	var lastErr error
 	for attempt := 0; attempt < maxAttempts; attempt++ {
 		cand := candidates[attempt]
-		res, committed, cyberBlocked, err := s.dispatchToCandidate(ctx, c, cand, reqModel, payloadB64, body, clientStream, settings, buyerUserID, buyerIP)
+		attemptSettings := settings
+		// 若已是最后一个候选节点（例如当前仅 1 个在线卖家），无备选节点可切，放宽首字超时至至少 45s，避免高思考强度长上下文模型在思考期被误杀
+		if attempt == maxAttempts-1 && attemptSettings.FirstByteTimeoutMS < 45000 {
+			attemptSettings.FirstByteTimeoutMS = 45000
+		}
+		res, committed, cyberBlocked, err := s.dispatchToCandidate(ctx, c, cand, reqModel, payloadB64, body, clientStream, attemptSettings, buyerUserID, buyerIP)
 		if err == nil {
 			return res, nil
 		}
