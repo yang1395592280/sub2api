@@ -1469,8 +1469,13 @@ func rentalAccountSupportsModel(models []string, normModel string) bool {
 			return true
 		}
 	}
-	// 默认兼容常见 Codex 模型族
-	return strings.HasPrefix(normModel, "gpt-5") || strings.Contains(normModel, "codex")
+	// 默认兼容全部 OpenAI / Codex 模型族（含 gpt-6.x-sol/astra/terra、gpt-5.x、o3/o4、codex）
+	return strings.HasPrefix(normModel, "gpt-6") ||
+		strings.HasPrefix(normModel, "gpt-5") ||
+		strings.HasPrefix(normModel, "gpt-4") ||
+		strings.HasPrefix(normModel, "o3") ||
+		strings.HasPrefix(normModel, "o4") ||
+		strings.Contains(normModel, "codex")
 }
 
 func gzipEncodeBase64(raw []byte) (string, error) {
@@ -2098,6 +2103,136 @@ func (s *TokenRentalService) SettleRentalDispatchFromUsage(ctx context.Context, 
 		s.RefreshLiveAccountRecord(ctx, meta.RentalAccountID)
 	}
 	return nil
+}
+
+// TestMirroredRentalNode 为后台「账号管理 -> 测试账号连接」提供 agent_rental_node 真实隧道连通性测试（不扣费、不写入收益账本）。
+func (s *TokenRentalService) TestMirroredRentalNode(
+	ctx context.Context,
+	account *Account,
+	testModel string,
+	prompt string,
+	onDelta func(text string),
+) (string, error) {
+	if s == nil || s.repo == nil {
+		return "", errors.New("社区算力出租服务未初始化")
+	}
+	rentalAccID := extractPinnedRentalAccountID(account)
+	if rentalAccID <= 0 {
+		return "", errors.New("该镜像账号未绑定有效的 rental_account_id")
+	}
+	acc, err := s.repo.GetRentalAccountByID(ctx, rentalAccID)
+	if err != nil || acc == nil {
+		return "", fmt.Errorf("未找到对应的卖方挂牌节点 (#%d)", rentalAccID)
+	}
+	devKey := rentalDeviceKey(acc.SellerUserID, acc.DeviceID)
+	s.mu.RLock()
+	sess := s.sessions[devKey]
+	s.mu.RUnlock()
+	if sess == nil || sess.draining || time.Since(sess.lastSeen) > 90*time.Second {
+		return "", errors.New("卖家 Loomex Agent 反向隧道当前未在线，请提醒卖家打开 Loomex Agent 并保持联网后再试")
+	}
+
+	model := strings.TrimSpace(testModel)
+	if model == "" {
+		model = "gpt-5.4"
+		if len(acc.SupportedModels) > 0 && strings.TrimSpace(acc.SupportedModels[0]) != "" {
+			model = acc.SupportedModels[0]
+		}
+	}
+	textPrompt := strings.TrimSpace(prompt)
+	if textPrompt == "" {
+		textPrompt = "hi"
+	}
+
+	testReq, _ := json.Marshal(map[string]any{
+		"model":  model,
+		"stream": true,
+		"input": []map[string]any{
+			{
+				"role": "user",
+				"content": []map[string]any{
+					{
+						"type": "input_text",
+						"text": textPrompt,
+					},
+				},
+			},
+		},
+	})
+	payloadB64, err := gzipEncodeBase64(testReq)
+	if err != nil {
+		return "", err
+	}
+
+	dispatchID := "admtest_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	task := &rentalInflightTask{
+		dispatchID:      dispatchID,
+		rentalAccountID: acc.ID,
+		sellerUserID:    acc.SellerUserID,
+		deviceKey:       devKey,
+		ackCh:           make(chan struct{}),
+		eventCh:         make(chan RentalChunkEvent, 32),
+	}
+
+	s.mu.Lock()
+	s.inflight[dispatchID] = task
+	outbound := sess.outbound
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.inflight, dispatchID)
+		s.mu.Unlock()
+		task.closeEvents()
+	}()
+
+	select {
+	case outbound <- RentalDispatchFrame{
+		Type:              "task.dispatch",
+		DispatchID:        dispatchID,
+		LocalAccountID:    acc.LocalAccountID,
+		Model:             model,
+		PayloadGzipBase64: payloadB64,
+		FirstByteTimeout:  15000,
+		Timestamp:         time.Now().UnixMilli(),
+	}:
+	default:
+		return "", errors.New("卖家节点派单队列繁忙，请稍后再试")
+	}
+
+	var visible strings.Builder
+	var lastObj []byte
+	var cIn, cOut, cReason, cCache int
+	timeout := time.NewTimer(30 * time.Second)
+	defer timeout.Stop()
+
+	for {
+		select {
+		case ev, ok := <-task.eventCh:
+			if !ok {
+				return strings.TrimSpace(visible.String()), nil
+			}
+			switch ev.Type {
+			case "chunk":
+				beforeLen := visible.Len()
+				extractVisibleAndUsageFromSSEChunk(ev.Data, &visible, &lastObj, &cIn, &cOut, &cReason, &cCache)
+				if onDelta != nil && visible.Len() > beforeLen {
+					onDelta(visible.String()[beforeLen:])
+				}
+			case "done":
+				return strings.TrimSpace(visible.String()), nil
+			case "error":
+				msg := strings.TrimSpace(ev.ErrMessage)
+				if msg == "" {
+					msg = fmt.Sprintf("卖家本地代理返回错误 (HTTP %d)", ev.StatusCode)
+				}
+				return "", errors.New(msg)
+			}
+		case <-timeout.C:
+			return "", errors.New("测试连接超时（30s）：卖家本地代理未返回响应")
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
 }
 
 // RunQualityProbe 对指定在线出租账号发起隐蔽暗桩/降智体检（不可识别真实请求格式）。

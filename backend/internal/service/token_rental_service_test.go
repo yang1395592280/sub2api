@@ -400,6 +400,12 @@ func TestTokenRentalService_NormalizeVisionEndpointAndDryRunTest(t *testing.T) {
 	if err != nil || !res2.Blocked || res2.Stage != "external_url" {
 		t.Fatalf("expected external_url block, got res=%+v err=%v", res2, err)
 	}
+	// 3. gpt-6.2-sol / gpt-6.3-astra 必须被 OpenAI/Codex 卖家节点放行匹配
+	for _, m := range []string{"gpt-6.2-sol", "gpt-6.3-astra", "gpt-6.1-sol", "gpt-5.4", "gpt-5.3-codex"} {
+		if !rentalAccountSupportsModel([]string{"gpt-5.4", "gpt-5.3-codex"}, m) {
+			t.Fatalf("expected rentalAccountSupportsModel to accept %s", m)
+		}
+	}
 }
 
 func TestTokenRentalService_ForwardOpenAI_MarksResponseCommittedOnPoolExhausted(t *testing.T) {

@@ -1121,6 +1121,31 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 			return s.testOpenAIChatCompletionsConnection(c, account, testModelID, prompt, normalizedBaseURL, authToken)
 		}
 		apiURL = buildOpenAIResponsesURLForPlatform(credentialAccount.Platform, normalizedBaseURL)
+	} else if IsTokenRentalAccountType(credentialAccount.Type) {
+		if s.openaiGatewayService == nil || s.openaiGatewayService.tokenRentalService == nil {
+			return s.sendErrorAndEnd(c, "社区算力出租服务未启用")
+		}
+		c.Writer.Header().Set("Content-Type", "text/event-stream")
+		c.Writer.Header().Set("Cache-Control", "no-cache")
+		c.Writer.Header().Set("Connection", "keep-alive")
+		c.Writer.Header().Set("X-Accel-Buffering", "no")
+		c.Writer.Flush()
+
+		s.sendEvent(c, TestEvent{Type: "test_start", Model: testModelID})
+		_, testErr := s.openaiGatewayService.tokenRentalService.TestMirroredRentalNode(
+			ctx,
+			account,
+			testModelID,
+			prompt,
+			func(delta string) {
+				s.sendEvent(c, TestEvent{Type: "content", Text: delta})
+			},
+		)
+		if testErr != nil {
+			return s.sendErrorAndEnd(c, testErr.Error())
+		}
+		s.sendEvent(c, TestEvent{Type: "test_complete", Success: true})
+		return nil
 	} else {
 		return s.sendErrorAndEnd(c, fmt.Sprintf("Unsupported account type: %s", account.Type))
 	}
