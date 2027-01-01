@@ -2,8 +2,13 @@ package service
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/gin-gonic/gin"
 )
 
 type stubTokenRentalRepo struct {
@@ -394,5 +399,36 @@ func TestTokenRentalService_NormalizeVisionEndpointAndDryRunTest(t *testing.T) {
 	})
 	if err != nil || !res2.Blocked || res2.Stage != "external_url" {
 		t.Fatalf("expected external_url block, got res=%+v err=%v", res2, err)
+	}
+}
+
+func TestTokenRentalService_ForwardOpenAI_MarksResponseCommittedOnPoolExhausted(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"model":"gpt-5.4","stream":true}`))
+
+	svc := NewTokenRentalService(&stubTokenRentalRepo{}, nil)
+	svc.mu.Lock()
+	svc.cachedSettings = &TokenRentalSettings{
+		Enabled:           true,
+		MaxBodyBytes:      DefaultTokenRentalMaxBodyBytes,
+		CyberGuardEnabled: false,
+	}
+	svc.settingsExpiry = time.Now().Add(time.Minute)
+	svc.mu.Unlock()
+
+	res, err := svc.ForwardOpenAI(context.Background(), c, &Account{Type: "token_rental"}, []byte(`{"model":"gpt-5.4","stream":true}`), 101, "198.51.100.8")
+	if res != nil || err == nil {
+		t.Fatalf("expected pool exhausted error, got res=%+v err=%v", res, err)
+	}
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected HTTP 503, got %d", rec.Code)
+	}
+	if !IsResponseCommitted(c) {
+		t.Fatalf("expected MarkResponseCommitted(c) to be set after writing rental_pool_exhausted JSON")
+	}
+	if !strings.Contains(rec.Body.String(), `"rental_pool_exhausted"`) {
+		t.Fatalf("expected rental_pool_exhausted payload, got %q", rec.Body.String())
 	}
 }

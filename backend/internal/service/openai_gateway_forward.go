@@ -23,7 +23,7 @@ import (
 func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, account *Account, body []byte) (*OpenAIForwardResult, error) {
 	if account != nil && IsTokenRentalAccountType(account.Type) {
 		if s.tokenRentalService == nil {
-			c.JSON(http.StatusServiceUnavailable, gin.H{"error": gin.H{"type": "service_unavailable", "message": "社区算力出租服务尚未启用"}})
+			writeRentalJSON(c, http.StatusServiceUnavailable, gin.H{"error": gin.H{"type": "service_unavailable", "message": "社区算力出租服务尚未启用"}})
 			return nil, errors.New("token rental service not configured")
 		}
 		buyerUserID := getBuyerUserIDFromContext(c)

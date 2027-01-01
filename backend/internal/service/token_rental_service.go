@@ -1489,12 +1489,20 @@ func gzipEncodeBase64(raw []byte) (string, error) {
 	return base64.StdEncoding.EncodeToString(buf.Bytes()), nil
 }
 
+func writeRentalJSON(c *gin.Context, status int, payload any) {
+	if c == nil {
+		return
+	}
+	c.JSON(status, payload)
+	MarkResponseCommitted(c)
+}
+
 // ForwardOpenAI 通过在线卖方 Agent 反向隧道流式转发 OpenAI/Codex 请求，
 // 支持仅限社区出租分组的严格破限/Cyber 筛查 + 500ms 接单 ACK 秒切 + 首字超时无缝 Failover + 服务端独立 Tokenizer 核验。
 func (s *TokenRentalService) ForwardOpenAI(ctx context.Context, c *gin.Context, account *Account, body []byte, buyerUserID int64, buyerIP string) (*OpenAIForwardResult, error) {
 	settings := s.GetSettings(ctx)
 	if !settings.Enabled {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": gin.H{"type": "service_unavailable", "message": "社区算力出租市场暂未开放"}})
+		writeRentalJSON(c, http.StatusServiceUnavailable, gin.H{"error": gin.H{"type": "service_unavailable", "message": "社区算力出租市场暂未开放"}})
 		return nil, errors.New("token rental market disabled")
 	}
 
@@ -1502,7 +1510,7 @@ func (s *TokenRentalService) ForwardOpenAI(ctx context.Context, c *gin.Context, 
 	// 校验买方是否已被本分组 Cyber 风控禁买
 	if settings.CyberGuardEnabled && buyerUserID > 0 && s.repo != nil {
 		if blocked, reason, chkErr := s.repo.CheckBuyerCyberEligibility(ctx, buyerUserID, 0); chkErr == nil && blocked {
-			c.JSON(http.StatusForbidden, gin.H{
+			writeRentalJSON(c, http.StatusForbidden, gin.H{
 				"error": gin.H{
 					"type":    "permission_error",
 					"code":    "rental_buyer_cyber_blocked",
@@ -1525,7 +1533,7 @@ func (s *TokenRentalService) ForwardOpenAI(ctx context.Context, c *gin.Context, 
 					Detail:      fmt.Sprintf("rental-only strict jailbreak/cyber pre-flight blocked (%s)", scan.Summary),
 				})
 			}
-			c.JSON(http.StatusBadRequest, gin.H{
+			writeRentalJSON(c, http.StatusBadRequest, gin.H{
 				"error": gin.H{
 					"type":    "invalid_request_error",
 					"code":    "rental_cyber_jailbreak_blocked",
@@ -1556,7 +1564,7 @@ func (s *TokenRentalService) ForwardOpenAI(ctx context.Context, c *gin.Context, 
 			if httpStatus == 0 {
 				httpStatus = http.StatusBadRequest
 			}
-			c.JSON(httpStatus, gin.H{
+			writeRentalJSON(c, httpStatus, gin.H{
 				"error": gin.H{
 					"type":    "invalid_request_error",
 					"code":    imgOutcome.BlockCode,
@@ -1568,7 +1576,7 @@ func (s *TokenRentalService) ForwardOpenAI(ctx context.Context, c *gin.Context, 
 	}
 
 	if len(body) > settings.MaxBodyBytes {
-		c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": gin.H{"type": "invalid_request_error", "message": fmt.Sprintf("社区出租分组单次请求体不得超过 %d KB，大上下文/多图请求请切换官方分组", settings.MaxBodyBytes/1024)}})
+		writeRentalJSON(c, http.StatusRequestEntityTooLarge, gin.H{"error": gin.H{"type": "invalid_request_error", "message": fmt.Sprintf("社区出租分组单次请求体不得超过 %d KB，大上下文/多图请求请切换官方分组", settings.MaxBodyBytes/1024)}})
 		return nil, errors.New("rental request body exceeds limit")
 	}
 
@@ -1581,7 +1589,7 @@ func (s *TokenRentalService) ForwardOpenAI(ctx context.Context, c *gin.Context, 
 	pinnedRentalID := extractPinnedRentalAccountID(account)
 	candidates := s.selectCandidatesWithPin(reqModel, buyerUserID, buyerIP, pinnedRentalID, false)
 	if len(candidates) == 0 {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": gin.H{"type": "rental_pool_exhausted", "message": "当前暂无可用在线社区出租节点（可能已达限额、离线或与您的账号同源），请稍后重试或切换官方分组"}})
+		writeRentalJSON(c, http.StatusServiceUnavailable, gin.H{"error": gin.H{"type": "rental_pool_exhausted", "message": "当前暂无可用在线社区出租节点（可能已达限额、离线或与您的账号同源），请稍后重试或切换官方分组"}})
 		return nil, errors.New("no eligible online rental node available")
 	}
 
@@ -1617,7 +1625,7 @@ func (s *TokenRentalService) ForwardOpenAI(ctx context.Context, c *gin.Context, 
 	if lastErr == nil {
 		lastErr = errors.New("all rental nodes failed")
 	}
-	c.JSON(http.StatusBadGateway, gin.H{"error": gin.H{"type": "upstream_error", "message": "社区出租节点响应超时或繁忙，请稍后重试或切换官方分组"}})
+	writeRentalJSON(c, http.StatusBadGateway, gin.H{"error": gin.H{"type": "upstream_error", "message": "社区出租节点响应超时或繁忙，请稍后重试或切换官方分组"}})
 	return nil, lastErr
 }
 
@@ -1828,7 +1836,7 @@ func (s *TokenRentalService) dispatchToCandidate(
 				innocentCyberSkipPenalty = true
 				s.handleRentalCyberHit(ctx, c, cand, dispatchID, buyerUserID, settings, ev.StatusCode, errBytes, cyberMsg, claimedIn, claimedOut)
 				if !committed && c != nil {
-					c.JSON(http.StatusBadRequest, gin.H{
+					writeRentalJSON(c, http.StatusBadRequest, gin.H{
 						"error": gin.H{
 							"type":    "invalid_request_error",
 							"code":    "cyber_policy",
@@ -1857,12 +1865,13 @@ func (s *TokenRentalService) dispatchToCandidate(
 						c.Header("Content-Type", "text/event-stream; charset=utf-8")
 						c.Header("Cache-Control", "no-cache")
 						c.Status(http.StatusOK)
+						MarkResponseCommitted(c)
 						committed = true
 					}
 					_, _ = c.Writer.Write(ev.Data)
 					c.Writer.Flush()
 				} else if !committed && c != nil {
-					c.JSON(http.StatusBadRequest, gin.H{
+					writeRentalJSON(c, http.StatusBadRequest, gin.H{
 						"error": gin.H{
 							"type":    "invalid_request_error",
 							"code":    "cyber_policy",
@@ -1882,6 +1891,7 @@ func (s *TokenRentalService) dispatchToCandidate(
 					c.Header("Connection", "keep-alive")
 					c.Header("X-Loomex-Rental-Node", "community")
 					c.Status(http.StatusOK)
+					MarkResponseCommitted(c)
 				}
 				committed = true
 			}
@@ -1907,8 +1917,9 @@ func (s *TokenRentalService) dispatchToCandidate(
 				c.Header("X-Loomex-Rental-Node", "community")
 				if len(lastCompletedObj) > 0 {
 					c.Data(http.StatusOK, "application/json", lastCompletedObj)
+					MarkResponseCommitted(c)
 				} else {
-					c.JSON(http.StatusOK, gin.H{
+					writeRentalJSON(c, http.StatusOK, gin.H{
 						"id":     dispatchID,
 						"object": "response",
 						"model":  reqModel,
