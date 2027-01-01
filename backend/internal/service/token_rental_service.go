@@ -256,6 +256,10 @@ func extractReadablePromptText(reqBody []byte) string {
 		sb.WriteString(inst)
 		sb.WriteByte('\n')
 	}
+	if toolsVal := gjson.GetBytes(reqBody, "tools"); toolsVal.Exists() && toolsVal.Raw != "" && toolsVal.Raw != "[]" {
+		sb.WriteString(toolsVal.Raw)
+		sb.WriteByte('\n')
+	}
 	inputVal := gjson.GetBytes(reqBody, "input")
 	if inputVal.Exists() {
 		if inputVal.Type == gjson.String {
@@ -2036,6 +2040,7 @@ func (s *TokenRentalService) dispatchToCandidate(
 	var visibleBuf strings.Builder
 	var lastCompletedObj []byte
 	var claimedIn, claimedOut, claimedReasoning, claimedCached int
+	sseParser := newRentalSSELineParser(&visibleBuf, &lastCompletedObj, &claimedIn, &claimedOut, &claimedReasoning, &claimedCached)
 
 	for {
 		var (
@@ -2124,10 +2129,10 @@ func (s *TokenRentalService) dispatchToCandidate(
 			if len(ev.Data) == 0 {
 				continue
 			}
-			// 检测流式 SSE 帧中的 cyber_policy（如 response.failed / error）
-			if streamCyberHit, streamCyberMsg, streamCyberRaw := detectCyberPolicyInSSEChunk(ev.Data); streamCyberHit {
+			// 跨 4KB chunk 重组完整 SSE 行，同时检测 cyber_policy 与提取 response.completed 中的 usage / cached_tokens
+			streamCyberHit, streamCyberMsg, streamCyberRaw := sseParser.Feed(ev.Data)
+			if streamCyberHit {
 				innocentCyberSkipPenalty = true
-				extractVisibleAndUsageFromSSEChunk(ev.Data, &visibleBuf, &lastCompletedObj, &claimedIn, &claimedOut, &claimedReasoning, &claimedCached)
 				s.handleRentalCyberHit(ctx, c, cand, dispatchID, buyerUserID, settings, http.StatusOK, streamCyberRaw, streamCyberMsg, claimedIn, claimedOut)
 				if clientStream && c != nil {
 					if !committed {
@@ -2164,12 +2169,12 @@ func (s *TokenRentalService) dispatchToCandidate(
 				}
 				committed = true
 			}
-			extractVisibleAndUsageFromSSEChunk(ev.Data, &visibleBuf, &lastCompletedObj, &claimedIn, &claimedOut, &claimedReasoning, &claimedCached)
 			if clientStream && c != nil {
 				_, _ = c.Writer.Write(ev.Data)
 				c.Writer.Flush()
 			}
 		case "done":
+			_, _, _ = sseParser.Flush()
 			if ev.ClaimedIn > claimedIn {
 				claimedIn = ev.ClaimedIn
 			}
@@ -2203,11 +2208,19 @@ func (s *TokenRentalService) dispatchToCandidate(
 	}
 
 FINISHED:
+	_, _, _ = sseParser.Flush()
 	if !committed {
 		return nil, false, false, errors.New("empty response from rental node")
 	}
 	succeeded = true
 	effIn, effOut, serverIn, serverOut, inflated := s.VerifyRentalTokenCounts(rawBody, visibleBuf.String(), claimedIn, claimedOut, claimedReasoning)
+	effCached := claimedCached
+	if effCached < 0 {
+		effCached = 0
+	}
+	if effCached > effIn {
+		effCached = effIn
+	}
 	if inflated {
 		sellerID := cand.sellerUserID
 		buyerID := buyerUserID
@@ -2235,7 +2248,7 @@ FINISHED:
 		Usage: OpenAIUsage{
 			InputTokens:          effIn,
 			OutputTokens:         effOut,
-			CacheReadInputTokens: claimedCached,
+			CacheReadInputTokens: effCached,
 		},
 		RentalDispatch: &RentalDispatchMeta{
 			DispatchID:          dispatchID,
@@ -2249,6 +2262,103 @@ FINISHED:
 			BuyerIP:             buyerIP,
 		},
 	}, true, false, nil
+}
+
+const rentalMaxSSELineBytes = 8 * 1024 * 1024
+
+// rentalSSELineParser 跨 HTTP chunk 重组完整的 SSE 行，防止长达数十 KB 的 response.completed
+// 事件被 4KB 读缓冲切碎后丢失 usage 与 input_tokens_details.cached_tokens。
+type rentalSSELineParser struct {
+	pending          bytes.Buffer
+	oversizedLine    bool
+	visibleBuf       *strings.Builder
+	lastCompletedObj *[]byte
+	claimedIn        *int
+	claimedOut       *int
+	claimedReasoning *int
+	claimedCached    *int
+}
+
+func newRentalSSELineParser(visibleBuf *strings.Builder, lastCompleted *[]byte, cIn, cOut, cReason, cCache *int) *rentalSSELineParser {
+	return &rentalSSELineParser{
+		visibleBuf:       visibleBuf,
+		lastCompletedObj: lastCompleted,
+		claimedIn:        cIn,
+		claimedOut:       cOut,
+		claimedReasoning: cReason,
+		claimedCached:    cCache,
+	}
+}
+
+func (p *rentalSSELineParser) Feed(chunk []byte) (cyberHit bool, cyberMsg string, cyberRaw []byte) {
+	if p == nil || len(chunk) == 0 {
+		return false, "", nil
+	}
+	for len(chunk) > 0 {
+		nl := bytes.IndexByte(chunk, '\n')
+		if nl < 0 {
+			if !p.oversizedLine {
+				if p.pending.Len()+len(chunk) > rentalMaxSSELineBytes {
+					p.pending.Reset()
+					p.oversizedLine = true
+				} else {
+					_, _ = p.pending.Write(chunk)
+				}
+			}
+			break
+		}
+		seg := chunk[:nl]
+		chunk = chunk[nl+1:]
+		if p.oversizedLine {
+			p.oversizedLine = false
+			continue
+		}
+		var lineBytes []byte
+		if p.pending.Len() > 0 {
+			_, _ = p.pending.Write(seg)
+			lineBytes = p.pending.Bytes()
+		} else {
+			lineBytes = seg
+		}
+		hit, msg, raw := p.processLine(lineBytes)
+		p.pending.Reset()
+		if hit && !cyberHit {
+			cyberHit, cyberMsg, cyberRaw = hit, msg, raw
+		}
+	}
+	return cyberHit, cyberMsg, cyberRaw
+}
+
+func (p *rentalSSELineParser) Flush() (cyberHit bool, cyberMsg string, cyberRaw []byte) {
+	if p == nil || p.oversizedLine || p.pending.Len() == 0 {
+		if p != nil {
+			p.pending.Reset()
+			p.oversizedLine = false
+		}
+		return false, "", nil
+	}
+	hit, msg, raw := p.processLine(p.pending.Bytes())
+	p.pending.Reset()
+	return hit, msg, raw
+}
+
+func (p *rentalSSELineParser) processLine(rawLine []byte) (cyberHit bool, cyberMsg string, cyberRaw []byte) {
+	line := strings.TrimSpace(string(rawLine))
+	if !strings.HasPrefix(line, "data:") {
+		return false, "", nil
+	}
+	payload := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+	if payload == "" || payload == "[DONE]" {
+		return false, "", nil
+	}
+	payloadBytes := []byte(payload)
+	if bytes.Contains(bytes.ToLower(payloadBytes), []byte("cyber_policy")) {
+		if hit, _, msg := detectOpenAICyberPolicy(payloadBytes); hit {
+			cyberHit, cyberMsg, cyberRaw = true, msg, payloadBytes
+		}
+	}
+	extractVisibleAndUsageFromSSEPayload(payload, p.visibleBuf, p.lastCompletedObj, p.claimedIn, p.claimedOut, p.claimedReasoning, p.claimedCached)
+	return cyberHit, cyberMsg, cyberRaw
 }
 
 func detectCyberPolicyInSSEChunk(chunk []byte) (bool, string, []byte) {
@@ -2273,8 +2383,7 @@ func detectCyberPolicyInSSEChunk(chunk []byte) (bool, string, []byte) {
 }
 
 func extractVisibleAndUsageFromSSEChunk(chunk []byte, visibleBuf *strings.Builder, lastCompleted *[]byte, cIn, cOut, cReason, cCache *int) {
-	lines := strings.Split(string(chunk), "\n")
-	for _, line := range lines {
+	for _, line := range strings.Split(string(chunk), "\n") {
 		line = strings.TrimSpace(line)
 		if !strings.HasPrefix(line, "data:") {
 			continue
@@ -2283,45 +2392,76 @@ func extractVisibleAndUsageFromSSEChunk(chunk []byte, visibleBuf *strings.Builde
 		if payload == "" || payload == "[DONE]" {
 			continue
 		}
-		evType := gjson.Get(payload, "type").String()
-		switch evType {
-		case "response.output_text.delta":
-			if d := gjson.Get(payload, "delta").String(); d != "" {
-				visibleBuf.WriteString(d)
-			}
-		case "response.function_call_arguments.delta":
-			if d := gjson.Get(payload, "delta").String(); d != "" {
-				visibleBuf.WriteString(d)
-			}
-		case "response.completed":
-			if resp := gjson.Get(payload, "response"); resp.Exists() {
-				*lastCompleted = []byte(resp.Raw)
-				if u := resp.Get("usage"); u.Exists() {
-					if v := int(u.Get("input_tokens").Int()); v > *cIn {
-						*cIn = v
-					}
-					if v := int(u.Get("output_tokens").Int()); v > *cOut {
-						*cOut = v
-					}
-					if v := int(u.Get("output_tokens_details.reasoning_tokens").Int()); v > *cReason {
-						*cReason = v
-					}
-					if v := int(u.Get("input_tokens_details.cached_tokens").Int()); v > *cCache {
-						*cCache = v
-					}
+		extractVisibleAndUsageFromSSEPayload(payload, visibleBuf, lastCompleted, cIn, cOut, cReason, cCache)
+	}
+}
+
+func extractVisibleAndUsageFromSSEPayload(payload string, visibleBuf *strings.Builder, lastCompleted *[]byte, cIn, cOut, cReason, cCache *int) {
+	evType := gjson.Get(payload, "type").String()
+	switch evType {
+	case "response.output_text.delta":
+		if d := gjson.Get(payload, "delta").String(); d != "" && visibleBuf != nil {
+			visibleBuf.WriteString(d)
+		}
+	case "response.function_call_arguments.delta":
+		if d := gjson.Get(payload, "delta").String(); d != "" && visibleBuf != nil {
+			visibleBuf.WriteString(d)
+		}
+	case "response.completed", "response.done", "response.incomplete":
+		if resp := gjson.Get(payload, "response"); resp.Exists() {
+			if evType == "response.completed" || evType == "response.done" {
+				if lastCompleted != nil {
+					*lastCompleted = []byte(resp.Raw)
 				}
 			}
-		default:
-			if d := gjson.Get(payload, "choices.0.delta.content").String(); d != "" {
-				visibleBuf.WriteString(d)
-			}
-			if u := gjson.Get(payload, "usage"); u.Exists() {
-				if v := int(u.Get("prompt_tokens").Int()); v > *cIn {
+			if u := resp.Get("usage"); u.Exists() {
+				if v := int(u.Get("input_tokens").Int()); v > *cIn {
 					*cIn = v
 				}
-				if v := int(u.Get("completion_tokens").Int()); v > *cOut {
+				if v := int(u.Get("output_tokens").Int()); v > *cOut {
 					*cOut = v
 				}
+				if v := int(u.Get("output_tokens_details.reasoning_tokens").Int()); v > *cReason {
+					*cReason = v
+				}
+				cached := int(u.Get("input_tokens_details.cached_tokens").Int())
+				if v := int(u.Get("prompt_tokens_details.cached_tokens").Int()); v > cached {
+					cached = v
+				}
+				if v := int(u.Get("cache_read_input_tokens").Int()); v > cached {
+					cached = v
+				}
+				if cached > *cCache {
+					*cCache = cached
+				}
+			}
+		}
+	default:
+		if d := gjson.Get(payload, "choices.0.delta.content").String(); d != "" && visibleBuf != nil {
+			visibleBuf.WriteString(d)
+		}
+		if u := gjson.Get(payload, "usage"); u.Exists() {
+			if v := int(u.Get("prompt_tokens").Int()); v > *cIn {
+				*cIn = v
+			}
+			if v := int(u.Get("input_tokens").Int()); v > *cIn {
+				*cIn = v
+			}
+			if v := int(u.Get("completion_tokens").Int()); v > *cOut {
+				*cOut = v
+			}
+			if v := int(u.Get("output_tokens").Int()); v > *cOut {
+				*cOut = v
+			}
+			cached := int(u.Get("prompt_tokens_details.cached_tokens").Int())
+			if v := int(u.Get("input_tokens_details.cached_tokens").Int()); v > cached {
+				cached = v
+			}
+			if v := int(u.Get("cache_read_input_tokens").Int()); v > cached {
+				cached = v
+			}
+			if cached > *cCache {
+				*cCache = cached
 			}
 		}
 	}
@@ -2466,6 +2606,7 @@ func (s *TokenRentalService) TestMirroredRentalNode(
 	var visible strings.Builder
 	var lastObj []byte
 	var cIn, cOut, cReason, cCache int
+	sseParser := newRentalSSELineParser(&visible, &lastObj, &cIn, &cOut, &cReason, &cCache)
 	timeout := time.NewTimer(30 * time.Second)
 	defer timeout.Stop()
 
@@ -2473,16 +2614,18 @@ func (s *TokenRentalService) TestMirroredRentalNode(
 		select {
 		case ev, ok := <-task.eventCh:
 			if !ok {
+				_, _, _ = sseParser.Flush()
 				return strings.TrimSpace(visible.String()), nil
 			}
 			switch ev.Type {
 			case "chunk":
 				beforeLen := visible.Len()
-				extractVisibleAndUsageFromSSEChunk(ev.Data, &visible, &lastObj, &cIn, &cOut, &cReason, &cCache)
+				_, _, _ = sseParser.Feed(ev.Data)
 				if onDelta != nil && visible.Len() > beforeLen {
 					onDelta(visible.String()[beforeLen:])
 				}
 			case "done":
+				_, _, _ = sseParser.Flush()
 				return strings.TrimSpace(visible.String()), nil
 			case "error":
 				msg := strings.TrimSpace(ev.ErrMessage)
@@ -2589,6 +2732,7 @@ func (s *TokenRentalService) RunQualityProbe(ctx context.Context, accountID int6
 	var visible strings.Builder
 	var lastObj []byte
 	var cIn, cOut, cReason, cCache int
+	sseParser := newRentalSSELineParser(&visible, &lastObj, &cIn, &cOut, &cReason, &cCache)
 	ttftMS := 0
 	probeErr := ""
 
@@ -2599,6 +2743,7 @@ loop:
 		select {
 		case ev, ok := <-task.eventCh:
 			if !ok {
+				_, _, _ = sseParser.Flush()
 				break loop
 			}
 			switch ev.Type {
@@ -2606,8 +2751,9 @@ loop:
 				if ttftMS == 0 {
 					ttftMS = int(time.Since(started).Milliseconds())
 				}
-				extractVisibleAndUsageFromSSEChunk(ev.Data, &visible, &lastObj, &cIn, &cOut, &cReason, &cCache)
+				_, _, _ = sseParser.Feed(ev.Data)
 			case "done":
+				_, _, _ = sseParser.Flush()
 				break loop
 			case "error":
 				probeErr = ev.ErrMessage

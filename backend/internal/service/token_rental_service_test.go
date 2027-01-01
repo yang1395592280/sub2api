@@ -554,3 +554,48 @@ func TestTokenRentalService_PromptCacheKeyAndStickyNodeRouting(t *testing.T) {
 		t.Fatalf("expected sticky node #1 first, got %+v", cands)
 	}
 }
+
+func TestTokenRentalService_SSELineParser_Handles4KBChunkSplitResponseCompletedAndCachedTokens(t *testing.T) {
+	// 构造超过 24KB 的 response.completed SSE 事件（模拟带长 instructions/tools/encrypted_content 的真实 Codex 响应）
+	padding := strings.Repeat("x", 24*1024)
+	sseStream := strings.Join([]string{
+		`event: response.output_text.delta`,
+		`data: {"type":"response.output_text.delta","delta":"hello "}`,
+		``,
+		`event: response.output_text.delta`,
+		`data: {"type":"response.output_text.delta","delta":"world"}`,
+		``,
+		`event: response.completed`,
+		`data: {"type":"response.completed","response":{"id":"resp_123","status":"completed","instructions":"` + padding + `","usage":{"input_tokens":342647,"input_tokens_details":{"cached_tokens":330000},"output_tokens":278,"output_tokens_details":{"reasoning_tokens":120}}}}`,
+		``,
+		``,
+	}, "\n")
+
+	var visible strings.Builder
+	var lastObj []byte
+	var cIn, cOut, cReason, cCache int
+	parser := newRentalSSELineParser(&visible, &lastObj, &cIn, &cOut, &cReason, &cCache)
+
+	// 按与 TaskStreamUpload 完全一致的 4096 字节切块喂入
+	raw := []byte(sseStream)
+	for off := 0; off < len(raw); off += 4096 {
+		end := off + 4096
+		if end > len(raw) {
+			end = len(raw)
+		}
+		if hit, _, _ := parser.Feed(raw[off:end]); hit {
+			t.Fatalf("unexpected cyber_policy hit")
+		}
+	}
+	_, _, _ = parser.Flush()
+
+	if visible.String() != "hello world" {
+		t.Fatalf("visible text = %q, want %q", visible.String(), "hello world")
+	}
+	if cIn != 342647 || cCache != 330000 || cOut != 278 || cReason != 120 {
+		t.Fatalf("parsed usage mismatch: in=%d cache=%d out=%d reason=%d", cIn, cCache, cOut, cReason)
+	}
+	if len(lastObj) < 24*1024 {
+		t.Fatalf("expected full response.completed object to be preserved, got len=%d", len(lastObj))
+	}
+}
