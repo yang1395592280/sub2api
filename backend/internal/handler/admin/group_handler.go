@@ -209,7 +209,7 @@ func sanitizeUpdateGroupRequestForSimpleMode(req *UpdateGroupRequest) {
 type CreateGroupRequest struct {
 	Name                      string                        `json:"name" binding:"required"`
 	Description               string                        `json:"description"`
-	GroupRole                 string                        `json:"group_role" binding:"omitempty,oneof=standard self_hosted_pool"`
+	GroupRole                 string                        `json:"group_role" binding:"omitempty,oneof=standard self_hosted_pool token_rental"`
 	SelfHostedPoolGroupID     *int64                        `json:"self_hosted_pool_group_id"`
 	I18n                      service.GroupI18n             `json:"i18n"` // 名称与描述的界面语言译文
 	Platform                  string                        `json:"platform" binding:"omitempty,group_platform"`
@@ -296,7 +296,7 @@ type CreateGroupRequest struct {
 type UpdateGroupRequest struct {
 	Name                      string                         `json:"name"`
 	Description               *string                        `json:"description"`
-	GroupRole                 *string                        `json:"group_role" binding:"omitempty,oneof=standard self_hosted_pool"`
+	GroupRole                 *string                        `json:"group_role" binding:"omitempty,oneof=standard self_hosted_pool token_rental"`
 	SelfHostedPoolGroupID     optionalInt64Field             `json:"self_hosted_pool_group_id"`
 	I18n                      *service.GroupI18n             `json:"i18n"` // 缺省不修改，传入则整体替换
 	Platform                  string                         `json:"platform" binding:"omitempty,group_platform"`

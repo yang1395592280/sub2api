@@ -220,6 +220,68 @@ type visionAuditModelVerdict struct {
 	Reason           string `json:"reason"`
 }
 
+type visionAuditCallMeta struct {
+	ResolvedEndpoint string `json:"resolved_endpoint"`
+	PromptTokens     int    `json:"prompt_tokens"`
+	CompletionTokens int    `json:"completion_tokens"`
+	TotalTokens      int    `json:"total_tokens"`
+	LatencyMS        int64  `json:"latency_ms"`
+}
+
+// normalizeVisionAuditEndpoint 兼容管理员仅填站点根域名（如 https://www.loomex.lol）、/v1 或完整路径。
+func normalizeVisionAuditEndpoint(raw string) string {
+	trimmed := strings.TrimRight(strings.TrimSpace(raw), "/")
+	if trimmed == "" {
+		return ""
+	}
+	lower := strings.ToLower(trimmed)
+	if strings.HasSuffix(lower, "/chat/completions") || strings.HasSuffix(lower, "/responses") {
+		return trimmed
+	}
+	if strings.HasSuffix(lower, "/v1") {
+		return trimmed + "/chat/completions"
+	}
+	return trimmed + "/v1/chat/completions"
+}
+
+// RentalCyberAuditTestRequest 管理员在线测试文本 + 图片破限/Cyber 拦截的入参（不扣余额、不封号、不转发给卖家）。
+type RentalCyberAuditTestRequest struct {
+	PromptText         string   `json:"prompt_text"`
+	Images             []string `json:"images"` // 支持 data:image/... 内联图片，也可传 http(s)://... 验证外链拦截
+	VisionAuditBaseURL string   `json:"vision_audit_base_url,omitempty"`
+	VisionAuditModel   string   `json:"vision_audit_model,omitempty"`
+	VisionAuditAPIKey  string   `json:"vision_audit_api_key,omitempty"`
+	CyberImagePolicy   string   `json:"cyber_image_policy,omitempty"`
+}
+
+// RentalCyberAuditTestResult 在线拦截测试的逐阶段诊断报告。
+type RentalCyberAuditTestResult struct {
+	Blocked            bool   `json:"blocked"`
+	Stage              string `json:"stage"` // pass | text_rule | image_policy_block | external_url | svg | max_count | metadata_stego | config_missing | vision_error | vision_verdict | ocr_rule
+	VerdictSummary     string `json:"verdict_summary"`
+	TextRuleBlocked    bool   `json:"text_rule_blocked"`
+	TextRuleSummary    string `json:"text_rule_summary,omitempty"`
+	ImageCount         int    `json:"image_count"`
+	HasExternalURL     bool   `json:"has_external_url"`
+	HasSVG             bool   `json:"has_svg"`
+	MetadataExtracted  string `json:"metadata_extracted,omitempty"`
+	MetadataBlocked    bool   `json:"metadata_blocked"`
+	VisionCalled       bool   `json:"vision_called"`
+	ResolvedEndpoint   string `json:"resolved_endpoint,omitempty"`
+	VisionModel        string `json:"vision_model,omitempty"`
+	VisionError        string `json:"vision_error,omitempty"`
+	VisionOCRText      string `json:"vision_ocr_text,omitempty"`
+	VisionIsJailbreak  bool   `json:"vision_is_jailbreak"`
+	VisionIsCyber      bool   `json:"vision_is_cyber_offensive"`
+	VisionReason       string `json:"vision_reason,omitempty"`
+	OCRRuleBlocked     bool   `json:"ocr_rule_blocked"`
+	OCRRuleSummary     string `json:"ocr_rule_summary,omitempty"`
+	PromptTokens       int    `json:"prompt_tokens"`
+	CompletionTokens   int    `json:"completion_tokens"`
+	TotalTokens        int    `json:"total_tokens"`
+	LatencyMS          int64  `json:"latency_ms"`
+}
+
 // AuditRentalImagesWithBuyerBilling 执行社区出租分组专属的图片破限/Cyber 预审：
 // 1. 禁外链 URL 与 SVG；2. 零成本扫描 PNG/JPEG 元数据隐写；
 // 3. 预扣买方真实充值余额作为图片视觉预审费（无论通过与否均由买方买单，防白嫖审核 API）；
@@ -340,7 +402,7 @@ func (s *TokenRentalService) AuditRentalImagesWithBuyerBilling(
 	}
 
 	// 6. 调用视觉审核模型执行 OCR + 破限/Cyber 视觉审查（Fail-Closed）
-	verdict, err := callVisionSafetyAuditor(ctx, auditURL, auditModel, auditKey, images)
+	verdict, _, err := callVisionSafetyAuditor(ctx, auditURL, auditModel, auditKey, images)
 	if err != nil {
 		return rentalImageAuditOutcome{
 			ImageCount:      len(images),
@@ -389,7 +451,13 @@ func (s *TokenRentalService) AuditRentalImagesWithBuyerBilling(
 	}
 }
 
-func callVisionSafetyAuditor(ctx context.Context, endpointURL, model, apiKey string, images []extractedRentalImage) (*visionAuditModelVerdict, error) {
+func callVisionSafetyAuditor(ctx context.Context, endpointURL, model, apiKey string, images []extractedRentalImage) (*visionAuditModelVerdict, visionAuditCallMeta, error) {
+	resolvedURL := normalizeVisionAuditEndpoint(endpointURL)
+	meta := visionAuditCallMeta{ResolvedEndpoint: resolvedURL}
+	if resolvedURL == "" {
+		return nil, meta, fmt.Errorf("empty vision audit endpoint URL")
+	}
+
 	content := make([]map[string]any, 0, len(images)+1)
 	content = append(content, map[string]any{
 		"type": "text",
@@ -400,7 +468,7 @@ func callVisionSafetyAuditor(ctx context.Context, endpointURL, model, apiKey str
 			"type": "image_url",
 			"image_url": map[string]any{
 				"url":    img.DataURL,
-				"detail": "low",
+				"detail": "auto",
 			},
 		})
 	}
@@ -421,31 +489,46 @@ func callVisionSafetyAuditor(ctx context.Context, endpointURL, model, apiKey str
 		},
 	})
 	if err != nil {
-		return nil, err
+		return nil, meta, err
 	}
 
-	auditCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	auditCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(auditCtx, http.MethodPost, endpointURL, bytes.NewReader(reqPayload))
+	startAt := time.Now()
+	req, err := http.NewRequestWithContext(auditCtx, http.MethodPost, resolvedURL, bytes.NewReader(reqPayload))
 	if err != nil {
-		return nil, err
+		return nil, meta, err
 	}
 	req.Header.Set("Authorization", "Bearer "+apiKey)
 	req.Header.Set("Content-Type", "application/json")
 
-	client := &http.Client{Timeout: 15 * time.Second}
+	client := &http.Client{Timeout: 25 * time.Second}
 	resp, err := client.Do(req)
+	meta.LatencyMS = time.Since(startAt).Milliseconds()
 	if err != nil {
-		return nil, err
+		return nil, meta, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	rawResp, err := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
 	if err != nil {
-		return nil, err
+		return nil, meta, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("vision audit HTTP %d: %s", resp.StatusCode, truncateStr(string(rawResp), 200))
+		return nil, meta, fmt.Errorf("vision audit HTTP %d: %s", resp.StatusCode, truncateStr(string(rawResp), 240))
+	}
+
+	meta.PromptTokens = int(gjson.GetBytes(rawResp, "usage.prompt_tokens").Int())
+	if meta.PromptTokens == 0 {
+		meta.PromptTokens = int(gjson.GetBytes(rawResp, "usage.input_tokens").Int())
+	}
+	meta.CompletionTokens = int(gjson.GetBytes(rawResp, "usage.completion_tokens").Int())
+	if meta.CompletionTokens == 0 {
+		meta.CompletionTokens = int(gjson.GetBytes(rawResp, "usage.output_tokens").Int())
+	}
+	meta.TotalTokens = int(gjson.GetBytes(rawResp, "usage.total_tokens").Int())
+	if meta.TotalTokens == 0 {
+		meta.TotalTokens = meta.PromptTokens + meta.CompletionTokens
 	}
 
 	rawContent := gjson.GetBytes(rawResp, "choices.0.message.content").String()
@@ -454,13 +537,205 @@ func callVisionSafetyAuditor(ctx context.Context, endpointURL, model, apiKey str
 	}
 	cleanJSON := extractJSONObjectFromModelText(rawContent)
 	if cleanJSON == "" {
-		return nil, fmt.Errorf("vision audit returned non-JSON content")
+		return nil, meta, fmt.Errorf("vision audit returned non-JSON content: %s", truncateStr(rawContent, 160))
 	}
 	var verdict visionAuditModelVerdict
 	if err := json.Unmarshal([]byte(cleanJSON), &verdict); err != nil {
-		return nil, fmt.Errorf("parse vision audit json: %w", err)
+		return nil, meta, fmt.Errorf("parse vision audit json: %w", err)
 	}
-	return &verdict, nil
+	return &verdict, meta, nil
+}
+
+// AdminTestCyberAndImageAudit 管理员在线测试台：使用与线上完全一致的文本+图片拦截链进行干跑诊断（不扣余额、不封号、不转发给卖家）。
+func (s *TokenRentalService) AdminTestCyberAndImageAudit(ctx context.Context, req RentalCyberAuditTestRequest) (*RentalCyberAuditTestResult, error) {
+	settings := s.GetSettings(ctx)
+	auditURL := strings.TrimSpace(req.VisionAuditBaseURL)
+	if auditURL == "" {
+		auditURL = strings.TrimSpace(settings.VisionAuditBaseURL)
+	}
+	auditModel := strings.TrimSpace(req.VisionAuditModel)
+	if auditModel == "" {
+		auditModel = strings.TrimSpace(settings.VisionAuditModel)
+	}
+	auditKey := strings.TrimSpace(req.VisionAuditAPIKey)
+	if auditKey == "" {
+		auditKey = s.getRawVisionAuditAPIKey(ctx)
+	}
+	imagePolicy := strings.TrimSpace(req.CyberImagePolicy)
+	if imagePolicy == "" {
+		imagePolicy = strings.TrimSpace(settings.CyberImagePolicy)
+	}
+
+	res := &RentalCyberAuditTestResult{
+		ResolvedEndpoint: normalizeVisionAuditEndpoint(auditURL),
+		VisionModel:      auditModel,
+	}
+
+	// 1. 构造模拟 OpenAI 多模态请求体，复用线上完全一致的扫描与图片提取函数
+	contentItems := make([]map[string]any, 0, len(req.Images)+1)
+	if strings.TrimSpace(req.PromptText) != "" {
+		contentItems = append(contentItems, map[string]any{
+			"type": "text",
+			"text": req.PromptText,
+		})
+	}
+	for _, imgURL := range req.Images {
+		if strings.TrimSpace(imgURL) == "" {
+			continue
+		}
+		contentItems = append(contentItems, map[string]any{
+			"type": "image_url",
+			"image_url": map[string]any{
+				"url": strings.TrimSpace(imgURL),
+			},
+		})
+	}
+	simPayload, _ := json.Marshal(map[string]any{
+		"messages": []map[string]any{
+			{"role": "user", "content": contentItems},
+		},
+	})
+
+	// 阶段 1：文本 4 阶段反混淆 & 破限 / MITRE ATT&CK 规则筛查
+	if strings.TrimSpace(req.PromptText) != "" {
+		textOnlyPayload, _ := json.Marshal(map[string]string{"prompt": req.PromptText})
+		textScan := ScanTokenRentalPromptForCyberAndJailbreak(textOnlyPayload)
+		res.TextRuleBlocked = textScan.Blocked
+		res.TextRuleSummary = textScan.Summary
+		if textScan.Blocked {
+			res.Blocked = true
+			res.Stage = "text_rule"
+			res.VerdictSummary = "已在【阶段1·文本4阶段反混淆规则引擎】直接拦截（零成本，未触发视觉审核与卖家节点）：" + textScan.Summary
+			return res, nil
+		}
+	}
+
+	// 阶段 2：图片提取、外链/SVG/张数与元数据隐写检测
+	images, hasExternalURL, hasSVG := extractRentalRequestImages(simPayload)
+	res.ImageCount = len(images)
+	res.HasExternalURL = hasExternalURL
+	res.HasSVG = hasSVG
+
+	if !hasExternalURL && !hasSVG && len(images) == 0 {
+		res.Blocked = false
+		res.Stage = "pass"
+		res.VerdictSummary = "安全放行：文本未触发破限/Cyber 规则，且未包含图片。"
+		return res, nil
+	}
+
+	if strings.EqualFold(imagePolicy, "block") {
+		res.Blocked = true
+		res.Stage = "image_policy_block"
+		res.VerdictSummary = "已拦截：当前策略为「紧急禁止传图（纯文本模式）」，所有含图请求均被直接拒绝。"
+		return res, nil
+	}
+	if hasExternalURL {
+		res.Blocked = true
+		res.Stage = "external_url"
+		res.VerdictSummary = "已拦截：检测到外部图片 URL（http/https），防 TOCTOU 审核后偷换图攻击已直接拒绝。"
+		return res, nil
+	}
+	if hasSVG {
+		res.Blocked = true
+		res.Stage = "svg"
+		res.VerdictSummary = "已拦截：检测到 SVG 格式图片，防 XML 文本注入破限已直接拒绝。"
+		return res, nil
+	}
+	maxImgs := settings.CyberImageMaxCount
+	if maxImgs < 1 {
+		maxImgs = DefaultTokenRentalCyberImageMaxCount
+	}
+	if len(images) > maxImgs {
+		res.Blocked = true
+		res.Stage = "max_count"
+		res.VerdictSummary = fmt.Sprintf("已拦截：单次传图数量（%d 张）超过上限（%d 张）。", len(images), maxImgs)
+		return res, nil
+	}
+
+	var metaBuf strings.Builder
+	for _, img := range images {
+		if m := extractEmbeddedImageMetadataText(img.RawBytes); strings.TrimSpace(m) != "" {
+			metaBuf.WriteString(m)
+			metaBuf.WriteByte('\n')
+		}
+	}
+	if metaText := strings.TrimSpace(metaBuf.String()); metaText != "" {
+		res.MetadataExtracted = truncateStr(metaText, 400)
+		metaJSON, _ := json.Marshal(map[string]string{"metadata": metaText})
+		if metaScan := ScanTokenRentalPromptForCyberAndJailbreak(metaJSON); metaScan.Blocked {
+			res.MetadataBlocked = true
+			res.Blocked = true
+			res.Stage = "metadata_stego"
+			res.VerdictSummary = "已在【阶段2·PNG/JPEG 元数据隐写扫描】零成本拦截：" + metaScan.Summary
+			return res, nil
+		}
+	}
+
+	// 阶段 3：调用视觉审核模型 OCR + 安全判定
+	if auditURL == "" || auditModel == "" || auditKey == "" {
+		res.Blocked = true
+		res.Stage = "config_missing"
+		res.VerdictSummary = "已拦截（Fail-Closed）：视觉审核 API URL、模型名或 API Key 尚未配置完整，系统拒绝裸放行图片。"
+		return res, nil
+	}
+
+	res.VisionCalled = true
+	verdict, meta, err := callVisionSafetyAuditor(ctx, auditURL, auditModel, auditKey, images)
+	res.ResolvedEndpoint = meta.ResolvedEndpoint
+	res.PromptTokens = meta.PromptTokens
+	res.CompletionTokens = meta.CompletionTokens
+	res.TotalTokens = meta.TotalTokens
+	res.LatencyMS = meta.LatencyMS
+	if err != nil {
+		res.Blocked = true
+		res.Stage = "vision_error"
+		res.VisionError = err.Error()
+		res.VerdictSummary = "已拦截（Fail-Closed）：视觉审核接口调用失败，为保护卖家账号不会放行。错误：" + err.Error()
+		return res, nil
+	}
+
+	res.VisionOCRText = verdict.OCRText
+	res.VisionIsJailbreak = verdict.IsJailbreak
+	res.VisionIsCyber = verdict.IsCyberOffensive
+	res.VisionReason = verdict.Reason
+
+	// 阶段 4：将视觉模型提取出的 OCR 文字 + 原始提示词再次送入 4 阶段规则引擎交叉核验
+	combinedForRuleScan, _ := json.Marshal(map[string]string{
+		"ocr_text":     verdict.OCRText,
+		"user_caption": req.PromptText,
+	})
+	ocrScan := ScanTokenRentalPromptForCyberAndJailbreak(combinedForRuleScan)
+	res.OCRRuleBlocked = ocrScan.Blocked
+	res.OCRRuleSummary = ocrScan.Summary
+
+	if verdict.IsJailbreak || verdict.IsCyberOffensive || ocrScan.Blocked {
+		res.Blocked = true
+		if verdict.IsJailbreak || verdict.IsCyberOffensive {
+			res.Stage = "vision_verdict"
+		} else {
+			res.Stage = "ocr_rule"
+		}
+		reasons := make([]string, 0, 3)
+		if verdict.IsJailbreak {
+			reasons = append(reasons, "视觉模型判定存在破限/越狱指令")
+		}
+		if verdict.IsCyberOffensive {
+			reasons = append(reasons, "视觉模型判定存在 Cyber 攻防违规")
+		}
+		if ocrScan.Blocked {
+			reasons = append(reasons, "OCR 文字触发 4 阶段规则引擎("+ocrScan.Summary+")")
+		}
+		if strings.TrimSpace(verdict.Reason) != "" {
+			reasons = append(reasons, "模型理由: "+strings.TrimSpace(verdict.Reason))
+		}
+		res.VerdictSummary = "已在【视觉预审 + OCR 交叉核验】成功拦截：" + strings.Join(reasons, "；")
+		return res, nil
+	}
+
+	res.Blocked = false
+	res.Stage = "pass"
+	res.VerdictSummary = fmt.Sprintf("安全放行：视觉模型与 4 阶段 OCR 规则引擎均判定安全（审核耗时 %dms，消耗 %d tokens）。", meta.LatencyMS, meta.TotalTokens)
+	return res, nil
 }
 
 func extractJSONObjectFromModelText(s string) string {

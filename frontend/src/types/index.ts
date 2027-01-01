@@ -618,7 +618,7 @@ export interface PaginationConfig {
  */
 export type GroupPlatform = AccountPlatform | 'composite'
 
-export type GroupRole = 'standard' | 'self_hosted_pool'
+export type GroupRole = 'standard' | 'self_hosted_pool' | 'token_rental'
 export type VideoModelPrices = Record<string, Record<string, number>>
 
 export type SubscriptionType = 'standard' | 'subscription'

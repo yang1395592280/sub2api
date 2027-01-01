@@ -100,6 +100,7 @@ func RegisterAdminRoutes(
 			rentalAdmin.GET("/overview", h.Admin.TokenRental.GetOverview)
 			rentalAdmin.PUT("/settings", h.Admin.TokenRental.UpdateSettings)
 			rentalAdmin.POST("/bootstrap", h.Admin.TokenRental.BootstrapPoolAndGroup)
+			rentalAdmin.POST("/cyber-test", h.Admin.TokenRental.TestCyberAudit)
 			rentalAdmin.GET("/accounts", h.Admin.TokenRental.ListAccounts)
 			rentalAdmin.POST("/accounts/:id/status", h.Admin.TokenRental.UpdateAccountStatus)
 			rentalAdmin.POST("/accounts/:id/probe", h.Admin.TokenRental.ProbeAccount)

@@ -1342,7 +1342,17 @@ func (s *TokenRentalService) AdminListRiskEvents(ctx context.Context, limit int)
 
 func (s *TokenRentalService) AdminEnsureBootstrap(ctx context.Context) (*RentalBootstrapResult, error) {
 	settings := s.GetSettings(ctx)
-	return s.repo.EnsureBootstrapPoolAndGroup(ctx, settings.DefaultGroupRate)
+	res, err := s.repo.EnsureBootstrapPoolAndGroup(ctx, settings.DefaultGroupRate)
+	if err != nil {
+		return nil, err
+	}
+	// 将当前已在线的卖家账号镜像状态立即刷新为可调度
+	if allAccs, _, listErr := s.repo.ListAllRentalAccounts(ctx, "active", "", 200, 0); listErr == nil {
+		for i := range allAccs {
+			s.RefreshLiveAccountRecord(ctx, allAccs[i].ID)
+		}
+	}
+	return res, nil
 }
 
 // candidateNode 一次调度选出的候选节点。

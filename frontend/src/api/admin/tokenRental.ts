@@ -193,7 +193,48 @@ export async function setBuyerRentalBan(userId: number, banned: boolean, reason 
   await apiClient.post(`/admin/token-rental/buyers/${userId}/ban`, { banned, reason })
 }
 
+export interface RentalCyberAuditTestRequest {
+  prompt_text: string
+  images: string[]
+  vision_audit_base_url?: string
+  vision_audit_model?: string
+  vision_audit_api_key?: string
+  cyber_image_policy?: 'vision_audit' | 'block'
+}
+
+export interface RentalCyberAuditTestResult {
+  blocked: boolean
+  stage: string
+  verdict_summary: string
+  text_rule_blocked: boolean
+  text_rule_summary?: string
+  image_count: number
+  has_external_url: boolean
+  has_svg: boolean
+  metadata_extracted?: string
+  metadata_blocked: boolean
+  vision_called: boolean
+  resolved_endpoint?: string
+  vision_model?: string
+  vision_error?: string
+  vision_ocr_text?: string
+  vision_is_jailbreak: boolean
+  vision_is_cyber_offensive: boolean
+  vision_reason?: string
+  ocr_rule_blocked: boolean
+  ocr_rule_summary?: string
+  prompt_tokens: number
+  completion_tokens: number
+  total_tokens: number
+  latency_ms: number
+}
+
 export async function listTokenRentalRiskEvents(limit = 50): Promise<{ items: RentalRiskEventItem[] }> {
   const { data } = await apiClient.get('/admin/token-rental/risk-events', { params: { limit } })
+  return data
+}
+
+export async function testTokenRentalCyberAudit(payload: RentalCyberAuditTestRequest): Promise<RentalCyberAuditTestResult> {
+  const { data } = await apiClient.post<RentalCyberAuditTestResult>('/admin/token-rental/cyber-test', payload)
   return data
 }

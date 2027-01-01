@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"log/slog"
 	"strconv"
 	"strings"
 
@@ -46,6 +47,7 @@ func (h *TokenRentalHandler) UpdateSettings(c *gin.Context) {
 func (h *TokenRentalHandler) BootstrapPoolAndGroup(c *gin.Context) {
 	res, err := h.rentalService.AdminEnsureBootstrap(c.Request.Context())
 	if err != nil {
+		slog.Error("token_rental_bootstrap_failed", "error", err)
 		response.ErrorFrom(c, err)
 		return
 	}
@@ -229,4 +231,21 @@ func (h *TokenRentalHandler) ListRiskEvents(c *gin.Context) {
 		return
 	}
 	response.Success(c, gin.H{"items": items})
+}
+
+// TestCyberAudit POST /api/v1/admin/token-rental/cyber-test
+// 管理员在线干跑测试文本与图片破限/Cyber 拦截链路（不扣费、不封号、不转发卖家）。
+func (h *TokenRentalHandler) TestCyberAudit(c *gin.Context) {
+	var req service.RentalCyberAuditTestRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "invalid test payload: "+err.Error())
+		return
+	}
+	res, err := h.rentalService.AdminTestCyberAndImageAudit(c.Request.Context(), req)
+	if err != nil {
+		slog.Error("token_rental_cyber_test_failed", "error", err)
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, res)
 }
