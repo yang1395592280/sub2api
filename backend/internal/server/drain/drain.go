@@ -38,7 +38,9 @@ func Draining() bool {
 // they stay open indefinitely and reconnect automatically.
 func TrackWebSocketSessions() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		if !isWebSocketUpgrade(c.Request) || strings.HasPrefix(c.Request.URL.Path, "/api/v1/admin/") {
+		if !isWebSocketUpgrade(c.Request) ||
+			strings.HasPrefix(c.Request.URL.Path, "/api/v1/admin/") ||
+			strings.HasPrefix(c.Request.URL.Path, "/api/v1/agent/rental/") {
 			c.Next()
 			return
 		}

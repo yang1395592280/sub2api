@@ -786,8 +786,8 @@ func (s *TokenRentalService) syncSessionMirrorsAsync(accounts map[int64]*rentalL
 	}()
 }
 
-// HandleNodeHeartbeat 更新节点心跳延迟与在线时间。
-func (s *TokenRentalService) HandleNodeHeartbeat(userID int64, deviceID string, clientTS int64, lastIP string) {
+// HandleNodeHeartbeat 更新节点心跳延迟与在线时间；返回 true 表示当前进程中存在该设备的活跃隧道会话。
+func (s *TokenRentalService) HandleNodeHeartbeat(userID int64, deviceID string, clientTS int64, lastIP string) bool {
 	devKey := rentalDeviceKey(userID, deviceID)
 	now := time.Now()
 	s.mu.Lock()
@@ -807,7 +807,9 @@ func (s *TokenRentalService) HandleNodeHeartbeat(userID int64, deviceID string, 
 				}
 			}
 		}
+		return true
 	}
+	return false
 }
 
 // HandleNodeDrain 卖方电脑休眠/合盖/暂停出租时立即摘流，并同步关闭镜像上游账号可调度标志。

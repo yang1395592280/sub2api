@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
+	"github.com/Wei-Shaw/sub2api/internal/server/drain"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
@@ -262,6 +263,11 @@ func (h *TokenRentalHandler) NodeEventStream(c *gin.Context) {
 	}
 	clientIP := middleware.SecurityClientIP(c)
 
+	if drain.Draining() {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"code": 503, "message": "server draining, please reconnect"})
+		return
+	}
+
 	sid, outbound, cleanup, err := h.rentalService.RegisterNodeConnection(c.Request.Context(), userID, deviceID, appVersion, clientIP)
 	if err != nil {
 		response.BadRequest(c, err.Error())
@@ -293,11 +299,19 @@ func (h *TokenRentalHandler) NodeEventStream(c *gin.Context) {
 
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
+	// 蓝绿平滑热更新感知：旧进程进入 drain 状态后 1 秒内主动优雅关闭 SSE，促使卖家 Agent 2 秒内自动无缝重连到新进程
+	drainCheck := time.NewTicker(1 * time.Second)
+	defer drainCheck.Stop()
 
 	for {
 		select {
 		case <-c.Request.Context().Done():
 			return
+		case <-drainCheck.C:
+			if drain.Draining() {
+				writeEvent("reconnect", gin.H{"reason": "server_draining", "ts": time.Now().UnixMilli()})
+				return
+			}
 		case <-ticker.C:
 			if !writeEvent("ping", gin.H{"ts": time.Now().UnixMilli()}) {
 				return
@@ -398,10 +412,17 @@ func (h *TokenRentalHandler) NodeWebSocket(c *gin.Context) {
 
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
+	drainCheck := time.NewTicker(1 * time.Second)
+	defer drainCheck.Stop()
 	for {
 		select {
 		case <-done:
 			return
+		case <-drainCheck.C:
+			if drain.Draining() {
+				_ = conn.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseGoingAway, "server draining"))
+				return
+			}
 		case <-ticker.C:
 			if wErr := conn.WriteMessage(websocket.PingMessage, nil); wErr != nil {
 				return
@@ -452,8 +473,11 @@ func (h *TokenRentalHandler) NodeHeartbeat(c *gin.Context) {
 		response.BadRequest(c, "device_id is required")
 		return
 	}
-	h.rentalService.HandleNodeHeartbeat(userID, req.DeviceID, req.Timestamp, middleware.SecurityClientIP(c))
-	response.Success(c, gin.H{"server_ts": time.Now().UnixMilli()})
+	if !h.rentalService.HandleNodeHeartbeat(userID, req.DeviceID, req.Timestamp, middleware.SecurityClientIP(c)) {
+		c.JSON(http.StatusGone, gin.H{"code": 410, "message": "rental tunnel session not found on this server, please reconnect"})
+		return
+	}
+	response.Success(c, gin.H{"server_ts": time.Now().UnixMilli(), "connected": true})
 }
 
 // NodeDrain POST /api/v1/agent/rental/node/drain
